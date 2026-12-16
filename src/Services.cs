@@ -1,0 +1,3539 @@
+// Services.cs —— 本地存储引擎、JWT 解析、纯 C# RFC 6238 TOTP、多格式导入/导出、尾部快速额度扫描、实例与自检服务
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+namespace CodexPanel
+{
+    internal static class PrivacyHelper
+    {
+        public static string MaskEmail(string email, bool mask)
+        {
+            if (!mask || string.IsNullOrEmpty(email)) return email ?? "";
+            int at = email.IndexOf('@');
+            if (at <= 0) return email.Length > 3 ? email.Substring(0, 2) + "•••" : "•••";
+            string local = email.Substring(0, at);
+            string domain = email.Substring(at);
+            if (local.Length <= 2) return local[0] + "•••" + domain;
+            if (local.Length <= 5) return local.Substring(0, 2) + "•••" + domain;
+            return local.Substring(0, 2) + "•••" + local.Substring(local.Length - 2) + domain;
+        }
+
+        public static string MaskSecret(string secret, bool mask)
+        {
+            if (string.IsNullOrEmpty(secret)) return "—";
+            if (mask) return "•••• ••••";
+            if (secret.Length > 10) return secret.Substring(0, 4) + "…" + secret.Substring(secret.Length - 4);
+            return secret;
+        }
+
+        public static string MaskToken(string token, bool mask)
+        {
+            if (string.IsNullOrEmpty(token)) return "—";
+            if (mask) return "eyJ••••••（已脱敏）";
+            return token.Length > 30 ? token.Substring(0, 30) + "…" : token;
+        }
+    }
+
+    // 纯 C# RFC 6238 TOTP 验证码生成器（零外部依赖、纯离线）
+    internal static class TotpEngine
+    {
+        const string Base32Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+        public static string NormalizeSecret(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return "";
+            string text = raw.Trim();
+            if (text.StartsWith("otpauth://", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    var m = Regex.Match(text, @"[?&]secret=([^&]+)", RegexOptions.IgnoreCase);
+                    if (m.Success) text = Uri.UnescapeDataString(m.Groups[1].Value);
+                }
+                catch { }
+            }
+            var sb = new StringBuilder();
+            foreach (char ch in text)
+            {
+                if (!char.IsWhiteSpace(ch) && ch != '-') sb.Append(char.ToUpperInvariant(ch));
+            }
+            return sb.ToString();
+        }
+
+        public static bool IsValidSecret(string raw)
+        {
+            string norm = NormalizeSecret(raw);
+            if (string.IsNullOrEmpty(norm)) return false;
+            string body = norm.TrimEnd('=');
+            if (body.Length < 8) return false;
+            for (int i = 0; i < body.Length; i++)
+            {
+                if (Base32Alphabet.IndexOf(body[i]) < 0) return false;
+            }
+            return true;
+        }
+
+        static byte[] Base32Decode(string input)
+        {
+            string clean = NormalizeSecret(input).TrimEnd('=');
+            if (clean.Length == 0) return new byte[0];
+            int outLen = clean.Length * 5 / 8;
+            byte[] output = new byte[outLen];
+            int buffer = 0, bitsLeft = 0, idx = 0;
+            foreach (char c in clean)
+            {
+                int val = Base32Alphabet.IndexOf(c);
+                if (val < 0) throw new FormatException("Invalid Base32 char");
+                buffer = (buffer << 5) | val;
+                bitsLeft += 5;
+                if (bitsLeft >= 8)
+                {
+                    output[idx++] = (byte)((buffer >> (bitsLeft - 8)) & 0xFF);
+                    bitsLeft -= 8;
+                }
+            }
+            return output;
+        }
+
+        public static string GenerateCode(string rawSecret, out int secondsRemaining)
+        {
+            long unixSeconds = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
+            secondsRemaining = 30 - (int)(unixSeconds % 30);
+            if (string.IsNullOrEmpty(rawSecret) || !IsValidSecret(rawSecret)) return "";
+            try
+            {
+                byte[] key = Base32Decode(rawSecret);
+                long counter = unixSeconds / 30;
+                byte[] msg = new byte[8];
+                for (int i = 7; i >= 0; i--)
+                {
+                    msg[i] = (byte)(counter & 0xFF);
+                    counter >>= 8;
+                }
+                using (var hmac = new HMACSHA1(key))
+                {
+                    byte[] hash = hmac.ComputeHash(msg);
+                    int offset = hash[hash.Length - 1] & 0x0F;
+                    int binary = ((hash[offset] & 0x7F) << 24)
+                               | ((hash[offset + 1] & 0xFF) << 16)
+                               | ((hash[offset + 2] & 0xFF) << 8)
+                               | (hash[offset + 3] & 0xFF);
+                    int otp = binary % 1000000;
+                    return otp.ToString("D6", CultureInfo.InvariantCulture);
+                }
+            }
+            catch
+            {
+                return "";
+            }
+        }
+    }
+
+    internal sealed class CodexService
+    {
+        public static readonly Regex LabelRe = new Regex(@"^[\w\u4e00-\u9fa5.\-]{1,40}$");
+
+        readonly object _stateLock = new object();
+        readonly Dictionary<string, AccountMeta> _metaByAccountId = new Dictionary<string, AccountMeta>(StringComparer.OrdinalIgnoreCase);
+
+        static JavaScriptSerializer NewJson()
+        {
+            return new JavaScriptSerializer { MaxJsonLength = 32 * 1024 * 1024 };
+        }
+
+        public string CodexHome { get; private set; }
+        public AppSettings Settings { get; private set; }
+
+        public string AccDir { get { return Path.Combine(CodexHome, "accs"); } }
+        public string AuthPath { get { return Path.Combine(CodexHome, "auth.json"); } }
+        public string LastPath { get { return Path.Combine(AccDir, "_last.json"); } }
+        public string InstDir { get { return Path.Combine(CodexHome, "instances"); } }
+        public string PanelDir { get { return Path.Combine(CodexHome, "panel"); } }
+        public string SessionsDir { get { return Path.Combine(CodexHome, "sessions"); } }
+        public string ConfigPath { get { return Path.Combine(CodexHome, "config.toml"); } }
+        public string MetaPath { get { return Path.Combine(PanelDir, "meta.json"); } }
+        public string SettingsPath { get { return Path.Combine(PanelDir, "settings.json"); } }
+        public string LoginStorePath { get { return Path.Combine(PanelDir, "login_accounts.json"); } }
+        public string HistoryPath { get { return Path.Combine(PanelDir, "twofa_history.log"); } }
+        public string SwitchLogPath { get { return Path.Combine(PanelDir, "switch_log.json"); } }
+        public string TrashDir { get { return Path.Combine(CodexHome, "trash"); } }
+        public string TrashManifestPath { get { return Path.Combine(TrashDir, "manifest.json"); } }
+
+        readonly List<SwitchRecord> _switchLog = new List<SwitchRecord>();
+
+        public CodexService()
+        {
+            CodexHome = Environment.GetEnvironmentVariable("CODEX_HOME");
+            if (string.IsNullOrEmpty(CodexHome))
+                CodexHome = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex");
+            Settings = new AppSettings();
+            LoadSettings();
+            LoadMeta();
+            LoadSwitchLog();
+        }
+
+        public void EnsureDirs()
+        {
+            try { Directory.CreateDirectory(AccDir); } catch { }
+            try { Directory.CreateDirectory(PanelDir); } catch { }
+        }
+
+        // ────────────────────────────── 原子文件操作（带短暂重试） ──────────────────────────────
+
+        public void AtomicWriteText(string dest, string content)
+        {
+            string dir = Path.GetDirectoryName(dest);
+            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+            string tmp = dest + ".tmp-" + Guid.NewGuid().ToString("N");
+            File.WriteAllText(tmp, content ?? "", new UTF8Encoding(false));
+            ReplaceWithRetry(tmp, dest);
+        }
+
+        public void AtomicCopy(string source, string dest)
+        {
+            string dir = Path.GetDirectoryName(dest);
+            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+            string tmp = dest + ".tmp-" + Guid.NewGuid().ToString("N");
+            File.Copy(source, tmp, true);
+            ReplaceWithRetry(tmp, dest);
+        }
+
+        static void ReplaceWithRetry(string tmp, string dest)
+        {
+            string bak = dest + ".bak-" + Guid.NewGuid().ToString("N");
+            Exception lastEx = null;
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                try
+                {
+                    if (File.Exists(dest))
+                    {
+                        File.Replace(tmp, dest, bak, true);
+                        try { if (File.Exists(bak)) File.Delete(bak); } catch { }
+                    }
+                    else
+                    {
+                        File.Move(tmp, dest);
+                    }
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    lastEx = ex;
+                    Thread.Sleep(60 * (attempt + 1));
+                }
+            }
+            try
+            {
+                File.Copy(tmp, dest, true);
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                try { if (File.Exists(bak)) File.Delete(bak); } catch { }
+                return;
+            }
+            catch
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                try { if (File.Exists(bak)) File.Delete(bak); } catch { }
+                throw lastEx;
+            }
+        }
+
+        // ────────────────────────────── 设置与元数据持久化 ──────────────────────────────
+
+        public void LoadSettings()
+        {
+            Settings = new AppSettings();
+            try
+            {
+                if (!File.Exists(SettingsPath)) return;
+                var d = NewJson().Deserialize<Dictionary<string, object>>(File.ReadAllText(SettingsPath, Encoding.UTF8));
+                if (d == null) return;
+                Settings.MinimizeToTray = BoolVal(d, "minimize_to_tray", true);
+                Settings.CloseToTray = BoolVal(d, "close_to_tray", false);
+                Settings.ShowTrayBalloon = BoolVal(d, "show_tray_balloon", true);
+                Settings.PrivacyMode = BoolVal(d, "privacy_mode", false);
+                Settings.AutoRefreshSeconds = Math.Max(0, Math.Min(600, IntVal(d, "auto_refresh_seconds", 30)));
+        Settings.DefaultProxy = Str(d, "default_proxy") ?? "";
+        Settings.ProxyPoolText = Str(d, "proxy_pool_text") ?? "";
+        Settings.UseSystemProxy = BoolVal(d, "use_system_proxy", true);
+        Settings.DefaultLocale = Str(d, "default_locale") ?? "auto";
+        if (string.IsNullOrEmpty(Settings.DefaultLocale)) Settings.DefaultLocale = "auto";
+                Settings.DelayMinSeconds = Math.Max(0, Math.Min(60, NumVal(d, "delay_min_seconds", 3.0)));
+                Settings.DelayMaxSeconds = Math.Max(Settings.DelayMinSeconds, Math.Min(120, NumVal(d, "delay_max_seconds", 8.0)));
+                Settings.CircuitBreakerLimit = Math.Max(0, Math.Min(10, IntVal(d, "circuit_breaker_limit", 2)));
+        Settings.RequestTimeoutSeconds = Math.Max(10, Math.Min(120, IntVal(d, "request_timeout_seconds", 40)));
+        Settings.Workers = Math.Max(1, Math.Min(8, IntVal(d, "workers", 1)));
+                Settings.EnableSwitchCooldownGuard = BoolVal(d, "enable_switch_cooldown_guard", true);
+                Settings.SwitchCooldownSeconds = Math.Max(0, Math.Min(600, IntVal(d, "switch_cooldown_seconds", 60)));
+                Settings.MaxSwitchesPer10Min = Math.Max(1, Math.Min(30, IntVal(d, "max_switches_per_10min", 3)));
+                Settings.AutoCloseBeforeSwitch = BoolVal(d, "auto_close_before_switch", true);
+                Settings.AutoLaunchAfterSwitch = BoolVal(d, "auto_launch_after_switch", true);
+                Settings.LaunchTargetMode = Str(d, "launch_target_mode") ?? "desktop";
+                Settings.CustomCodexDesktopExe = Str(d, "custom_codex_desktop_exe") ?? "";
+                Settings.CustomCodexExe = Str(d, "custom_codex_exe") ?? "";
+                Settings.CustomPythonExe = Str(d, "custom_python_exe") ?? "";
+                Settings.RebindClearChats = BoolVal(d, "rebind_clear_chats", true);
+                Settings.RebindKeepSession = BoolVal(d, "rebind_keep_session", false);
+                Settings.ThemeMode = Str(d, "theme_mode") ?? "dark";
+                Settings.WindowWidth = Math.Max(980, Math.Min(2560, IntVal(d, "window_width", 1240)));
+                Settings.WindowHeight = Math.Max(660, Math.Min(1600, IntVal(d, "window_height", 820)));
+            }
+            catch { }
+        }
+
+        public void SaveSettings()
+        {
+            try
+            {
+                var d = new Dictionary<string, object>();
+                d["version"] = 2;
+                d["minimize_to_tray"] = Settings.MinimizeToTray;
+                d["close_to_tray"] = Settings.CloseToTray;
+                d["show_tray_balloon"] = Settings.ShowTrayBalloon;
+                d["privacy_mode"] = Settings.PrivacyMode;
+                d["auto_refresh_seconds"] = Settings.AutoRefreshSeconds;
+        d["default_proxy"] = Settings.DefaultProxy ?? "";
+        d["proxy_pool_text"] = Settings.ProxyPoolText ?? "";
+        d["use_system_proxy"] = Settings.UseSystemProxy;
+        d["default_locale"] = Settings.DefaultLocale ?? "auto";
+                d["delay_min_seconds"] = Settings.DelayMinSeconds;
+                d["delay_max_seconds"] = Settings.DelayMaxSeconds;
+                d["circuit_breaker_limit"] = Settings.CircuitBreakerLimit;
+        d["request_timeout_seconds"] = Settings.RequestTimeoutSeconds;
+        d["workers"] = Settings.Workers;
+                d["enable_switch_cooldown_guard"] = Settings.EnableSwitchCooldownGuard;
+                d["switch_cooldown_seconds"] = Settings.SwitchCooldownSeconds;
+                d["max_switches_per_10min"] = Settings.MaxSwitchesPer10Min;
+                d["auto_close_before_switch"] = Settings.AutoCloseBeforeSwitch;
+                d["auto_launch_after_switch"] = Settings.AutoLaunchAfterSwitch;
+                d["launch_target_mode"] = Settings.LaunchTargetMode ?? "desktop";
+                d["custom_codex_desktop_exe"] = Settings.CustomCodexDesktopExe ?? "";
+                d["custom_codex_exe"] = Settings.CustomCodexExe ?? "";
+                d["custom_python_exe"] = Settings.CustomPythonExe ?? "";
+                d["rebind_clear_chats"] = Settings.RebindClearChats;
+                d["rebind_keep_session"] = Settings.RebindKeepSession;
+                d["theme_mode"] = Settings.ThemeMode ?? "dark";
+                d["window_width"] = Settings.WindowWidth;
+                d["window_height"] = Settings.WindowHeight;
+                AtomicWriteText(SettingsPath, NewJson().Serialize(d));
+            }
+            catch { }
+        }
+
+        public void LoadMeta()
+        {
+            lock (_stateLock)
+            {
+                _metaByAccountId.Clear();
+                try
+                {
+                    if (!File.Exists(MetaPath)) return;
+                    var root = NewJson().Deserialize<Dictionary<string, object>>(File.ReadAllText(MetaPath, Encoding.UTF8));
+                    var items = GetChildDict(root, "accounts");
+                    if (items == null) return;
+                    foreach (var kv in items)
+                    {
+                        var d = kv.Value as Dictionary<string, object>;
+                        if (d == null) continue;
+                        var m = new AccountMeta();
+                        m.Note = Str(d, "note") ?? "";
+                        m.Tag = Str(d, "tag") ?? "";
+                        m.Pinned = BoolVal(d, "pinned", false);
+                        object v5;
+                        if (d.TryGetValue("cached_5h_used", out v5) && v5 != null) m.Cached5hUsed = Num(v5);
+                        m.Cached5hResetsAt = Str(d, "cached_5h_resets_at") ?? "";
+                        object vw;
+                        if (d.TryGetValue("cached_week_used", out vw) && vw != null) m.CachedWeekUsed = Num(vw);
+                        m.CachedWeekResetsAt = Str(d, "cached_week_resets_at") ?? "";
+                        m.CachedQuotaAt = Str(d, "cached_quota_at") ?? "";
+                        m.SubscriptionUntil = Str(d, "subscription_until") ?? "";
+                        m.AuthStatus = Str(d, "auth_status") ?? "";
+                        m.AuthStatusDetail = Str(d, "auth_status_detail") ?? "";
+                        _metaByAccountId[kv.Key] = m;
+                    }
+                }
+                catch { }
+            }
+        }
+
+        public void SaveMeta()
+        {
+            lock (_stateLock)
+            {
+                try
+                {
+                    var map = new Dictionary<string, object>();
+                    foreach (var kv in _metaByAccountId)
+                    {
+                        var m = kv.Value;
+                        var d = new Dictionary<string, object>();
+                        d["note"] = m.Note ?? "";
+                        d["tag"] = m.Tag ?? "";
+                        d["pinned"] = m.Pinned;
+                        if (m.Cached5hUsed.HasValue) d["cached_5h_used"] = m.Cached5hUsed.Value;
+                        if (!string.IsNullOrEmpty(m.Cached5hResetsAt)) d["cached_5h_resets_at"] = m.Cached5hResetsAt;
+                        if (m.CachedWeekUsed.HasValue) d["cached_week_used"] = m.CachedWeekUsed.Value;
+                        if (!string.IsNullOrEmpty(m.CachedWeekResetsAt)) d["cached_week_resets_at"] = m.CachedWeekResetsAt;
+                        if (!string.IsNullOrEmpty(m.CachedQuotaAt)) d["cached_quota_at"] = m.CachedQuotaAt;
+                        if (!string.IsNullOrEmpty(m.SubscriptionUntil)) d["subscription_until"] = m.SubscriptionUntil;
+                        if (!string.IsNullOrEmpty(m.AuthStatus)) d["auth_status"] = m.AuthStatus;
+                        if (!string.IsNullOrEmpty(m.AuthStatusDetail)) d["auth_status_detail"] = m.AuthStatusDetail;
+                        map[kv.Key] = d;
+                    }
+                    var root = new Dictionary<string, object>();
+                    root["version"] = 2;
+                    root["accounts"] = map;
+                    AtomicWriteText(MetaPath, NewJson().Serialize(root));
+                }
+                catch { }
+            }
+        }
+
+        public AccountMeta GetOrCreateMeta(string accountId)
+        {
+            if (string.IsNullOrEmpty(accountId)) return new AccountMeta();
+            lock (_stateLock)
+            {
+                AccountMeta m;
+                if (!_metaByAccountId.TryGetValue(accountId, out m))
+                {
+                    m = new AccountMeta();
+                    _metaByAccountId[accountId] = m;
+                }
+                return m;
+            }
+        }
+
+        public void UpdateMetaNoteTag(string accountId, string tag, string note, bool pinned)
+        {
+            if (string.IsNullOrEmpty(accountId)) return;
+            var m = GetOrCreateMeta(accountId);
+            m.Tag = AccountMeta.JoinTags(AccountMeta.ParseTags(tag));
+            m.Note = (note ?? "").Trim();
+            m.Pinned = pinned;
+            SaveMeta();
+        }
+
+        public List<KeyValuePair<string, int>> GetAllTagCounts(IEnumerable<AccountSnapshot> accounts)
+        {
+            var map = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var display = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (accounts != null)
+            {
+                foreach (var a in accounts)
+                {
+                    if (a == null || a.Meta == null) continue;
+                    foreach (var t in a.Meta.GetTags())
+                    {
+                        if (!display.ContainsKey(t)) display[t] = t;
+                        int c;
+                        map.TryGetValue(t, out c);
+                        map[t] = c + 1;
+                    }
+                }
+            }
+            var res = new List<KeyValuePair<string, int>>();
+            foreach (var kv in map) res.Add(new KeyValuePair<string, int>(display[kv.Key], kv.Value));
+            res.Sort(delegate(KeyValuePair<string, int> x, KeyValuePair<string, int> y)
+            {
+                int cmp = y.Value.CompareTo(x.Value);
+                return cmp != 0 ? cmp : string.Compare(x.Key, y.Key, StringComparison.CurrentCultureIgnoreCase);
+            });
+            return res;
+        }
+
+        public int BatchUpdateTags(IEnumerable<AccountSnapshot> targets, IEnumerable<string> tags, string mode)
+        {
+            if (targets == null) return 0;
+            var tagList = new List<string>();
+            if (tags != null)
+            {
+                foreach (var t in tags)
+                {
+                    foreach (var parsed in AccountMeta.ParseTags(t)) tagList.Add(parsed);
+                }
+            }
+            int updated = 0;
+            foreach (var a in targets)
+            {
+                if (a == null) continue;
+                string key = a.MetaKey;
+                if (string.IsNullOrEmpty(key)) continue;
+                var m = GetOrCreateMeta(key);
+                var current = m.GetTags();
+                if (mode == "clear")
+                {
+                    m.Tag = "";
+                    updated++;
+                }
+                else if (mode == "replace")
+                {
+                    m.Tag = AccountMeta.JoinTags(tagList);
+                    updated++;
+                }
+                else if (mode == "remove")
+                {
+                    var rm = new HashSet<string>(tagList, StringComparer.OrdinalIgnoreCase);
+                    var next = new List<string>();
+                    foreach (var t in current) if (!rm.Contains(t)) next.Add(t);
+                    m.Tag = AccountMeta.JoinTags(next);
+                    updated++;
+                }
+                else // "add"
+                {
+                    var next = new List<string>(current);
+                    next.AddRange(tagList);
+                    m.Tag = AccountMeta.JoinTags(next);
+                    updated++;
+                }
+                a.Meta = m;
+            }
+            if (updated > 0) SaveMeta();
+            return updated;
+        }
+
+        public void CacheQuotaForAccount(string accountId, QuotaData quota)
+        {
+            if (string.IsNullOrEmpty(accountId) || quota == null) return;
+            if (quota.FiveHour == null && quota.Weekly == null) return;
+            var m = GetOrCreateMeta(accountId);
+            bool changed = false;
+            if (quota.FiveHour != null)
+            {
+                double u = Math.Round(quota.FiveHour.UsedPercent, 1);
+                string r = quota.FiveHour.ResetsAt.ToString("yyyy-MM-dd HH:mm");
+                if (!m.Cached5hUsed.HasValue || Math.Abs(m.Cached5hUsed.Value - u) > 0.05 || m.Cached5hResetsAt != r)
+                {
+                    m.Cached5hUsed = u;
+                    m.Cached5hResetsAt = r;
+                    changed = true;
+                }
+            }
+            if (quota.Weekly != null)
+            {
+                double u = Math.Round(quota.Weekly.UsedPercent, 1);
+                string r = quota.Weekly.ResetsAt.ToString("yyyy-MM-dd HH:mm");
+                if (!m.CachedWeekUsed.HasValue || Math.Abs(m.CachedWeekUsed.Value - u) > 0.05 || m.CachedWeekResetsAt != r)
+                {
+                    m.CachedWeekUsed = u;
+                    m.CachedWeekResetsAt = r;
+                    changed = true;
+                }
+            }
+            string upd = quota.UpdatedAt.HasValue ? quota.UpdatedAt.Value.ToString("yyyy-MM-dd HH:mm") : DateTime.Now.ToString("yyyy-MM-dd HH:mm");
+            if (m.CachedQuotaAt != upd) { m.CachedQuotaAt = upd; changed = true; }
+            if (changed) SaveMeta();
+        }
+
+        public void UpdateQuotaAndStatus(string accountId, double? used5h, string reset5h, double? usedWeek, string resetWeek,
+            string subscriptionUntil, string authStatus, string authDetail)
+        {
+            if (string.IsNullOrEmpty(accountId)) return;
+            var m = GetOrCreateMeta(accountId);
+            if (used5h.HasValue) m.Cached5hUsed = Math.Round(used5h.Value, 1);
+            if (!string.IsNullOrEmpty(reset5h)) m.Cached5hResetsAt = reset5h;
+            if (usedWeek.HasValue) m.CachedWeekUsed = Math.Round(usedWeek.Value, 1);
+            if (!string.IsNullOrEmpty(resetWeek)) m.CachedWeekResetsAt = resetWeek;
+            if (!string.IsNullOrEmpty(subscriptionUntil)) m.SubscriptionUntil = subscriptionUntil;
+            if (!string.IsNullOrEmpty(authStatus)) m.AuthStatus = authStatus;
+            m.AuthStatusDetail = authDetail ?? "";
+            m.CachedQuotaAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm");
+            SaveMeta();
+        }
+
+        public bool SaveImportedTokens(string preferredLabel, string idToken, string accessToken, string refreshToken,
+            string accountId, string emailHint, string planHint, bool allowOverwriteSameAccount,
+            out string finalLabel, out string finalAccountId, out string error)
+        {
+            finalLabel = ""; finalAccountId = ""; error = "";
+            if (string.IsNullOrEmpty(accessToken)) { error = "缺少 access_token"; return false; }
+
+            var idp = JwtPayload(idToken);
+            var accp = JwtPayload(accessToken);
+            string acct = !string.IsNullOrEmpty(accountId) ? accountId : DeriveAccountIdFromAccess(accessToken);
+            if (string.IsNullOrEmpty(acct) && idp != null)
+            {
+                var idAuth = GetChildDict(idp, "https://api.openai.com/auth");
+                acct = FindAnyString(idAuth, "chatgpt_account_id", "account_id") ?? FindAnyString(idp, "sub");
+            }
+            if (string.IsNullOrEmpty(acct))
+            {
+                using (var sha = SHA256.Create())
+                {
+                    byte[] h = sha.ComputeHash(Encoding.UTF8.GetBytes(accessToken));
+                    acct = "tok_" + BitConverter.ToString(h, 0, 8).Replace("-", "").ToLowerInvariant();
+                }
+            }
+            finalAccountId = acct;
+
+            string email = Str(idp, "email") ?? Str(idp, "preferred_username") ?? Str(accp, "email") ?? emailHint ?? "";
+            bool hasFull = !string.IsNullOrEmpty(idToken) && !string.IsNullOrEmpty(refreshToken);
+
+            EnsureDirs();
+            string existing = FindLabelByAccountId(acct);
+            if (!string.IsNullOrEmpty(existing))
+            {
+                if (!allowOverwriteSameAccount) { finalLabel = existing; error = "duplicate"; return false; }
+                finalLabel = existing;
+            }
+            else
+            {
+                string baseLabel = !string.IsNullOrEmpty(preferredLabel)
+                    ? preferredLabel
+                    : SuggestLabelFromEmail(email, acct);
+                finalLabel = UniqueLabel(baseLabel);
+            }
+
+            var tokOut = new Dictionary<string, object>();
+            tokOut["id_token"] = idToken ?? "";
+            tokOut["access_token"] = accessToken;
+            tokOut["refresh_token"] = refreshToken ?? "";
+            tokOut["account_id"] = acct;
+
+            var rootOut = new Dictionary<string, object>();
+            rootOut["OPENAI_API_KEY"] = null;
+            rootOut["auth_mode"] = hasFull ? "chatgpt" : "access_token_only";
+            rootOut["last_refresh"] = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ");
+            if (!string.IsNullOrEmpty(email)) rootOut["email"] = email;
+            if (!string.IsNullOrEmpty(planHint)) rootOut["plan"] = planHint;
+            rootOut["tokens"] = tokOut;
+
+            AtomicWriteText(Path.Combine(AccDir, finalLabel + ".json"), NewJson().Serialize(rootOut));
+            if (!hasFull)
+            {
+                var m = GetOrCreateMeta(acct);
+                if (string.IsNullOrEmpty(m.AuthStatus)) m.AuthStatus = "at_only";
+                SaveMeta();
+            }
+            return true;
+        }
+
+        public bool UpdateSnapshotTokens(string filePath, string idToken, string accessToken, string refreshToken)
+        {
+            if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath) || string.IsNullOrEmpty(accessToken)) return false;
+            try
+            {
+                var root = ReadJson(filePath) ?? new Dictionary<string, object>();
+                var tok = GetChildDict(root, "tokens") ?? new Dictionary<string, object>();
+                tok["access_token"] = accessToken;
+                if (!string.IsNullOrEmpty(idToken)) tok["id_token"] = idToken;
+                if (!string.IsNullOrEmpty(refreshToken)) tok["refresh_token"] = refreshToken;
+                root["tokens"] = tok;
+                root["last_refresh"] = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ");
+                if (!string.IsNullOrEmpty(Str(tok, "id_token")) && !string.IsNullOrEmpty(Str(tok, "refresh_token")))
+                    root["auth_mode"] = "chatgpt";
+                string serialized = NewJson().Serialize(root);
+                AtomicWriteText(filePath, serialized);
+
+                // 若刷新的是当前激活账号且 Codex 未在运行，同步更新 auth.json 防止 refresh_token 轮换错位
+                string acctId = Str(tok, "account_id") ?? "";
+                if (!string.IsNullOrEmpty(acctId) && File.Exists(AuthPath) && GetRunningClients().Count == 0)
+                {
+                    var cur = ReadAuthInfo(AuthPath);
+                    if (cur != null && string.Equals(cur.AccountId, acctId, StringComparison.OrdinalIgnoreCase))
+                        AtomicWriteText(AuthPath, serialized);
+                }
+                return true;
+            }
+            catch { return false; }
+        }
+
+        public Dictionary<string, string> ReadRawTokens(string filePath)
+        {
+            var res = new Dictionary<string, string>();
+            try
+            {
+                var root = ReadJson(filePath);
+                var t = GetChildDict(root, "tokens");
+                if (t != null)
+                {
+                    res["access_token"] = Str(t, "access_token") ?? "";
+                    res["refresh_token"] = Str(t, "refresh_token") ?? "";
+                    res["id_token"] = Str(t, "id_token") ?? "";
+                    res["account_id"] = Str(t, "account_id") ?? "";
+                }
+            }
+            catch { }
+            return res;
+        }
+
+        // ────────────────────────────── JSON / JWT 工具 ──────────────────────────────
+
+        public Dictionary<string, object> ReadJson(string path)
+        {
+            return NewJson().Deserialize<Dictionary<string, object>>(File.ReadAllText(path, Encoding.UTF8));
+        }
+
+        public string SerializeJson(object obj) { return NewJson().Serialize(obj); }
+
+        public Dictionary<string, object> DeserializeDict(string text)
+        {
+            return NewJson().Deserialize<Dictionary<string, object>>(text);
+        }
+
+        public object DeserializeAny(string text) { return NewJson().Deserialize<object>(text); }
+
+        public static string Str(Dictionary<string, object> d, string k)
+        {
+            object v;
+            return d != null && d.TryGetValue(k, out v) && v != null ? v.ToString() : null;
+        }
+
+        public static bool BoolVal(Dictionary<string, object> d, string k, bool def)
+        {
+            object v;
+            if (d == null || !d.TryGetValue(k, out v) || v == null) return def;
+            try { return Convert.ToBoolean(v); } catch { return def; }
+        }
+
+        public static int IntVal(Dictionary<string, object> d, string k, int def)
+        {
+            object v;
+            if (d == null || !d.TryGetValue(k, out v) || v == null) return def;
+            try { return Convert.ToInt32(v, CultureInfo.InvariantCulture); } catch { return def; }
+        }
+
+        public static double NumVal(Dictionary<string, object> d, string k, double def)
+        {
+            object v;
+            if (d == null || !d.TryGetValue(k, out v) || v == null) return def;
+            try { return Convert.ToDouble(v, CultureInfo.InvariantCulture); } catch { return def; }
+        }
+
+        public static object DictVal(Dictionary<string, object> d, string key)
+        {
+            object v;
+            return d != null && d.TryGetValue(key, out v) ? v : null;
+        }
+
+        public static double Num(object v)
+        {
+            try { return Convert.ToDouble(v, CultureInfo.InvariantCulture); } catch { return 0; }
+        }
+
+        public static Dictionary<string, object> GetChildDict(Dictionary<string, object> d, params string[] keys)
+        {
+            if (d == null) return null;
+            foreach (var k in keys)
+            {
+                object v;
+                if (d.TryGetValue(k, out v))
+                {
+                    var child = v as Dictionary<string, object>;
+                    if (child != null) return child;
+                }
+            }
+            return null;
+        }
+
+        public static string FindAnyString(Dictionary<string, object> d, params string[] keys)
+        {
+            if (d == null) return null;
+            foreach (var k in keys)
+            {
+                object v;
+                if (d.TryGetValue(k, out v) && v != null)
+                {
+                    var s = v as string;
+                    if (s != null && s.Trim().Length > 0) return s.Trim();
+                }
+            }
+            return null;
+        }
+
+        public static List<Dictionary<string, object>> ToDictList(object o)
+        {
+            var list = new List<Dictionary<string, object>>();
+            if (o == null || o is string || o is Dictionary<string, object>) return list;
+            var en = o as IEnumerable;
+            if (en == null) return list;
+            foreach (var it in en)
+            {
+                var d = it as Dictionary<string, object>;
+                if (d != null) list.Add(d);
+            }
+            return list;
+        }
+
+        public Dictionary<string, object> JwtPayload(string jwt)
+        {
+            if (string.IsNullOrEmpty(jwt)) return null;
+            var parts = jwt.Split('.');
+            if (parts.Length < 2) return null;
+            var b = parts[1].Replace('-', '+').Replace('_', '/');
+            while (b.Length % 4 != 0) b += "=";
+            try
+            {
+                var s = Encoding.UTF8.GetString(Convert.FromBase64String(b));
+                return NewJson().Deserialize<Dictionary<string, object>>(s);
+            }
+            catch { return null; }
+        }
+
+        static DateTime? UnixClaim(Dictionary<string, object> payload, string key)
+        {
+            if (payload == null) return null;
+            object raw;
+            if (!payload.TryGetValue(key, out raw) || raw == null) return null;
+            try
+            {
+                long ts = Convert.ToInt64(raw, CultureInfo.InvariantCulture);
+                return DateTimeOffset.FromUnixTimeSeconds(ts).LocalDateTime;
+            }
+            catch { return null; }
+        }
+
+        public AuthInfo ReadAuthInfo(string path)
+        {
+            var info = new AuthInfo();
+            try
+            {
+                var root = ReadJson(path);
+                info.AuthMode = Str(root, "auth_mode");
+                info.LastRefresh = Str(root, "last_refresh");
+                object tokensObj;
+                if (root == null || !root.TryGetValue("tokens", out tokensObj) || tokensObj == null)
+                {
+                    info.Error = "无 tokens 节点";
+                    return info;
+                }
+                var t = tokensObj as Dictionary<string, object>;
+                if (t == null)
+                {
+                    info.Error = "tokens 格式错误";
+                    return info;
+                }
+                info.AccountId = Str(t, "account_id");
+                info.HasRefresh = !string.IsNullOrEmpty(Str(t, "refresh_token"));
+
+                var idp = JwtPayload(Str(t, "id_token"));
+                var accp = JwtPayload(Str(t, "access_token"));
+                info.Email = Str(idp, "email") ?? Str(idp, "preferred_username") ?? Str(accp, "email") ?? Str(root, "email");
+                var oaiAuth = GetChildDict(accp, "https://api.openai.com/auth") ?? GetChildDict(idp, "https://api.openai.com/auth");
+                info.Plan = Str(oaiAuth, "chatgpt_plan_type") ?? Str(root, "plan");
+                info.UserId = Str(oaiAuth, "chatgpt_user_id") ?? Str(idp, "sub");
+                info.IssuedAt = UnixClaim(accp, "iat");
+                info.ExpiresAt = UnixClaim(accp, "exp");
+
+                if (string.IsNullOrEmpty(info.AccountId))
+                    info.AccountId = FindAnyString(oaiAuth, "chatgpt_account_id", "account_id");
+
+                if (string.IsNullOrEmpty(info.AccountId)) info.Error = "缺少 account_id";
+                else if (!info.HasRefresh) info.Error = info.AuthMode == "access_token_only" ? "仅 AT（不可直接切号）" : "缺少 refresh_token";
+                else info.Valid = true;
+            }
+            catch
+            {
+                info.Error = "解析失败";
+            }
+            return info;
+        }
+
+        // ────────────────────────────── 快照列表 / 切换 / 回滚 ──────────────────────────────
+
+        public AuthInfo GetCurrentAuth()
+        {
+            if (!File.Exists(AuthPath)) return null;
+            return ReadAuthInfo(AuthPath);
+        }
+
+        public List<AccountSnapshot> LoadSnapshots(out AuthInfo currentAuth)
+        {
+            EnsureDirs();
+            currentAuth = GetCurrentAuth();
+            string curId = currentAuth != null ? currentAuth.AccountId : null;
+            var list = new List<AccountSnapshot>();
+
+            var instSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                if (Directory.Exists(InstDir))
+                {
+                    foreach (var d in Directory.GetDirectories(InstDir))
+                        instSet.Add(Path.GetFileName(d));
+                }
+            }
+            catch { }
+
+            try
+            {
+                foreach (var f in Directory.GetFiles(AccDir, "*.json"))
+                {
+                    string label = Path.GetFileNameWithoutExtension(f);
+                    if (string.Equals(label, "_last", StringComparison.OrdinalIgnoreCase)) continue;
+                    var fi = new FileInfo(f);
+                    var info = ReadAuthInfo(f);
+                    AccountMeta meta = null;
+                    if (!string.IsNullOrEmpty(info.AccountId))
+                    {
+                        lock (_stateLock) { _metaByAccountId.TryGetValue(info.AccountId, out meta); }
+                    }
+                    list.Add(new AccountSnapshot
+                    {
+                        Label = label,
+                        FilePath = f,
+                        Info = info,
+                        Meta = meta,
+                        Bytes = fi.Length,
+                        LastModified = fi.LastWriteTime,
+                        ImportedAt = fi.CreationTime,
+                        IsActive = !string.IsNullOrEmpty(curId) && string.Equals(info.AccountId, curId, StringComparison.OrdinalIgnoreCase),
+                        HasInstance = instSet.Contains(label)
+                    });
+                }
+            }
+            catch { }
+
+            var counts = list.Where(a => a.Info != null && !string.IsNullOrEmpty(a.Info.AccountId))
+                             .GroupBy(a => a.Info.AccountId, StringComparer.OrdinalIgnoreCase)
+                             .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+
+            foreach (var a in list)
+            {
+                a.Warnings.Clear();
+                if (a.Info != null && !string.IsNullOrEmpty(a.Info.AccountId))
+                {
+                    int c;
+                    if (counts.TryGetValue(a.Info.AccountId, out c) && c > 1) a.Warnings.Add("重复身份");
+                }
+                if (a.IsExpired) a.Warnings.Add("token 已过期");
+                else if (a.IsExpiringSoon) a.Warnings.Add("即将过期");
+                if (a.Info != null && !a.Info.HasRefresh) a.Warnings.Add("缺 refresh_token");
+            }
+
+            // 排序：当前登录中使用中账号置顶 → 手动置顶 → 导入时间（旧→新）→ 标签字母序
+            list.Sort(delegate(AccountSnapshot a, AccountSnapshot b)
+            {
+                if (a.IsActive != b.IsActive) return a.IsActive ? -1 : 1;
+                bool pa = a.Meta != null && a.Meta.Pinned;
+                bool pb = b.Meta != null && b.Meta.Pinned;
+                if (pa != pb) return pa ? -1 : 1;
+                int tc = a.ImportedAt.CompareTo(b.ImportedAt);
+                if (tc != 0) return tc;
+                return string.Compare(a.Label, b.Label, StringComparison.OrdinalIgnoreCase);
+            });
+            return list;
+        }
+
+        public string FindLabelByAccountId(string accountId)
+        {
+            if (string.IsNullOrEmpty(accountId) || !Directory.Exists(AccDir)) return null;
+            foreach (var f in Directory.GetFiles(AccDir, "*.json"))
+            {
+                if (string.Equals(Path.GetFileNameWithoutExtension(f), "_last", StringComparison.OrdinalIgnoreCase)) continue;
+                var info = ReadAuthInfo(f);
+                if (!string.IsNullOrEmpty(info.AccountId) && string.Equals(info.AccountId, accountId, StringComparison.OrdinalIgnoreCase))
+                    return Path.GetFileNameWithoutExtension(f);
+            }
+            return null;
+        }
+
+        static bool IsExistingSnapshotNewer(AuthInfo existing, AuthInfo incoming)
+        {
+            if (existing == null || !existing.Valid || incoming == null) return false;
+            if (existing.IssuedAt.HasValue && incoming.IssuedAt.HasValue && existing.IssuedAt.Value > incoming.IssuedAt.Value.AddSeconds(5))
+                return true;
+            DateTime dtEx, dtIn;
+            if (!string.IsNullOrEmpty(existing.LastRefresh) && !string.IsNullOrEmpty(incoming.LastRefresh) &&
+                DateTime.TryParse(existing.LastRefresh, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out dtEx) &&
+                DateTime.TryParse(incoming.LastRefresh, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out dtIn) &&
+                dtEx > dtIn.AddSeconds(5))
+                return true;
+            return false;
+        }
+
+        public string SyncCurrentSnapshot()
+        {
+            if (!File.Exists(AuthPath)) return null;
+            var cur = ReadAuthInfo(AuthPath);
+            if (string.IsNullOrEmpty(cur.AccountId) || !cur.Valid) return null;
+
+            string label = FindLabelByAccountId(cur.AccountId);
+            if (string.IsNullOrEmpty(label))
+            {
+                string baseLabel = SuggestLabelFromEmail(cur.Email, cur.AccountId);
+                label = UniqueLabel(baseLabel);
+            }
+            EnsureDirs();
+            string dest = Path.Combine(AccDir, label + ".json");
+            if (File.Exists(dest) && IsExistingSnapshotNewer(ReadAuthInfo(dest), cur))
+                return label;
+            AtomicCopy(AuthPath, dest);
+            return label;
+        }
+
+        public string SuggestLabelFromEmail(string email, string accountId)
+        {
+            string raw = "";
+            if (!string.IsNullOrEmpty(email))
+            {
+                int at = email.IndexOf('@');
+                raw = at > 0 ? email.Substring(0, at) : email;
+            }
+            if (string.IsNullOrEmpty(raw) && !string.IsNullOrEmpty(accountId))
+                raw = "auto-" + accountId.Substring(0, Math.Min(8, accountId.Length));
+            raw = Regex.Replace(raw ?? "", @"[^\w\u4e00-\u9fa5.\-]", "_").Trim('_');
+            if (raw.Length > 32) raw = raw.Substring(0, 32);
+            return raw.Length > 0 ? raw : "account";
+        }
+
+        public string UniqueLabel(string baseLabel)
+        {
+            string clean = Regex.Replace(baseLabel ?? "account", @"[^\w\u4e00-\u9fa5.\-]", "_");
+            if (clean.Length > 36) clean = clean.Substring(0, 36);
+            if (clean.Length == 0) clean = "account";
+            string label = clean;
+            int n = 2;
+            while (File.Exists(Path.Combine(AccDir, label + ".json")))
+            {
+                label = clean + "_" + n;
+                n++;
+            }
+            return label;
+        }
+
+        public bool SaveCurrentSnapshot(string label, out string finalLabel, out string message)
+        {
+            finalLabel = label;
+            if (string.IsNullOrEmpty(label) || !LabelRe.IsMatch(label))
+            {
+                message = "标签只允许中文 / 字母 / 数字 / . _ -，长度 1~40";
+                return false;
+            }
+            if (!File.Exists(AuthPath))
+            {
+                message = "当前没有 auth.json，请先在 Codex 客户端里登录一个账号";
+                return false;
+            }
+            var cur = ReadAuthInfo(AuthPath);
+            if (!cur.Valid)
+            {
+                message = "当前 auth.json 不完整：" + (cur.Error ?? "未知错误");
+                return false;
+            }
+
+            string existingLabel = FindLabelByAccountId(cur.AccountId);
+            if (!string.IsNullOrEmpty(existingLabel) && !string.Equals(existingLabel, label, StringComparison.OrdinalIgnoreCase))
+            {
+                label = existingLabel;
+                finalLabel = existingLabel;
+            }
+            string dest = Path.Combine(AccDir, label + ".json");
+            if (File.Exists(dest))
+            {
+                var old = ReadAuthInfo(dest);
+                if (!string.IsNullOrEmpty(old.AccountId) && !string.Equals(old.AccountId, cur.AccountId, StringComparison.OrdinalIgnoreCase))
+                {
+                    message = "标签「" + label + "」已被另一个账号占用，请换一个标签。";
+                    return false;
+                }
+            }
+            EnsureDirs();
+            AtomicCopy(AuthPath, dest);
+            finalLabel = label;
+            message = "已保存当前登录到「" + label + "」(" + (cur.Email ?? "—") + ")";
+            return true;
+        }
+
+        public bool SwitchToSnapshot(string label, out string message)
+        {
+            string src = Path.Combine(AccDir, label + ".json");
+            if (!File.Exists(src)) { message = "存档不存在：" + label; return false; }
+            var target = ReadAuthInfo(src);
+            if (!target.Valid)
+            {
+                message = "「" + label + "」缺少 account_id 或 refresh_token，已拒绝写入";
+                return false;
+            }
+            if (string.Equals((target.Plan ?? "").Trim(), "free", StringComparison.OrdinalIgnoreCase))
+            {
+                message = "「" + label + "」是 Free 套餐，可留在号池查看额度，但不能切换到 Codex（需要 Plus/Pro/Team/Business 等套餐）";
+                return false;
+            }
+            EnsureDirs();
+            SyncCurrentSnapshot();
+
+            string fromLabel = null;
+            if (File.Exists(AuthPath))
+            {
+                var cur = ReadAuthInfo(AuthPath);
+                if (!string.IsNullOrEmpty(cur.AccountId) && string.Equals(cur.AccountId, target.AccountId, StringComparison.OrdinalIgnoreCase))
+                {
+                    message = "「" + label + "」已经是当前使用中的账号";
+                    return true;
+                }
+                fromLabel = FindLabelByAccountId(cur.AccountId) ?? cur.Email ?? "";
+                AtomicCopy(AuthPath, LastPath);
+            }
+            AtomicCopy(src, AuthPath);
+            RecordSwitch(fromLabel ?? "", label, target.AccountId ?? "");
+            message = "已安全切换到「" + label + "」（已回写旧凭据并留存回滚点）—— 请重启 Codex 客户端生效";
+            return true;
+        }
+
+        public bool RevertLast(out string message)
+        {
+            if (!File.Exists(LastPath)) { message = "没有可回滚的备份（_last.json 不存在）"; return false; }
+            var target = ReadAuthInfo(LastPath);
+            if (!target.Valid)
+            {
+                message = "回滚备份 _last.json 已损坏或不完整，已拒绝写入";
+                return false;
+            }
+            string fromLabel = "";
+            if (File.Exists(AuthPath))
+            {
+                var cur = ReadAuthInfo(AuthPath);
+                fromLabel = FindLabelByAccountId(cur.AccountId) ?? cur.Email ?? "";
+            }
+            SyncCurrentSnapshot();
+            AtomicCopy(LastPath, AuthPath);
+            string toLabel = FindLabelByAccountId(target.AccountId) ?? target.Email ?? "_last";
+            RecordSwitch(fromLabel, toLabel, target.AccountId ?? "");
+            message = "已安全回滚到上一次切换前的账号（" + toLabel + "）";
+            return true;
+        }
+
+        public bool DeleteSnapshot(string label, out string message)
+        {
+            string p = Path.Combine(AccDir, label + ".json");
+            if (!File.Exists(p)) { message = "存档不存在：" + label; return false; }
+            File.Delete(p);
+            message = "已删除存档「" + label + "」";
+            return true;
+        }
+
+        public bool RenameSnapshot(string oldLabel, string newLabel, out string message)
+        {
+            if (string.IsNullOrEmpty(newLabel) || !LabelRe.IsMatch(newLabel))
+            {
+                message = "标签只允许中文 / 字母 / 数字 / . _ -，长度 1~40";
+                return false;
+            }
+            if (oldLabel == newLabel) { message = "名称未变更"; return true; }
+            string src = Path.Combine(AccDir, oldLabel + ".json");
+            string dest = Path.Combine(AccDir, newLabel + ".json");
+            if (!File.Exists(src)) { message = "存档不存在：" + oldLabel; return false; }
+            if (File.Exists(dest)) { message = "标签「" + newLabel + "」已存在"; return false; }
+            File.Move(src, dest);
+            lock (_stateLock)
+            {
+                AccountMeta oldMeta;
+                string oldKey = "label:" + oldLabel;
+                if (_metaByAccountId.TryGetValue(oldKey, out oldMeta))
+                {
+                    _metaByAccountId.Remove(oldKey);
+                    _metaByAccountId["label:" + newLabel] = oldMeta;
+                    SaveMeta();
+                }
+            }
+            message = "已将「" + oldLabel + "」重命名为「" + newLabel + "」";
+            return true;
+        }
+
+        // ────────────────────────────── 多格式导入 / 导出（官方 / Cockpit / Sub2API / CPA） ──────────────────────────────
+
+        public List<Dictionary<string, object>> ParseImportCandidates(string text, out string error)
+        {
+            error = null;
+            var result = new List<Dictionary<string, object>>();
+            if (string.IsNullOrWhiteSpace(text)) { error = "内容为空"; return result; }
+            object parsed = null;
+            bool parsedOk = false;
+            var js = NewJson();
+            try { parsed = js.Deserialize<object>(text); parsedOk = true; } catch { }
+
+            if (parsedOk)
+            {
+                var root = parsed as Dictionary<string, object>;
+                if (root != null)
+                {
+                    foreach (var arrKey in new[] { "accounts", "items", "data" })
+                    {
+                        if (root.ContainsKey(arrKey))
+                        {
+                            var list = ToDictList(root[arrKey]);
+                            if (list.Count > 0) { result.AddRange(list); return result; }
+                        }
+                    }
+                    result.Add(root);
+                    return result;
+                }
+                var arr = ToDictList(parsed);
+                if (arr.Count > 0) { result.AddRange(arr); return result; }
+            }
+
+            foreach (var rawLine in text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                var line = rawLine.Trim();
+                if (line.Length == 0 || line[0] != '{') continue;
+                try
+                {
+                    var d = js.Deserialize<Dictionary<string, object>>(line);
+                    if (d != null) result.Add(d);
+                }
+                catch { }
+            }
+            if (result.Count == 0) error = "无法解析为账号 JSON";
+            return result;
+        }
+
+        string DeriveAccountIdFromAccess(string accessToken)
+        {
+            var p = JwtPayload(accessToken);
+            var auth = GetChildDict(p, "https://api.openai.com/auth");
+            return FindAnyString(auth, "chatgpt_account_id", "account_id") ?? FindAnyString(p, "account_id");
+        }
+
+        public bool TryExtractImport(Dictionary<string, object> obj, out AuthInfo info, out string normalized, out string error)
+        {
+            info = null; normalized = null; error = null;
+            if (obj == null) { error = "空对象"; return false; }
+
+            var sources = new List<Dictionary<string, object>> { obj };
+            foreach (var key in new[] { "tokens", "credentials", "data", "account", "auth", "agentIdentity", "agent_identity", "session", "user" })
+            {
+                var sub = GetChildDict(obj, key);
+                if (sub != null) sources.Add(sub);
+            }
+
+            string access = null, id = null, refresh = null, acct = null, emailHint = null, planHint = null;
+            foreach (var s in sources)
+            {
+                if (access == null) access = FindAnyString(s, "access_token", "accessToken", "token");
+                if (id == null) id = FindAnyString(s, "id_token", "idToken");
+                if (refresh == null) refresh = FindAnyString(s, "refresh_token", "refreshToken", "session_token", "sessionToken");
+                if (acct == null) acct = FindAnyString(s, "account_id", "accountId", "chatgpt_account_id", "chatgptAccountId");
+                if (emailHint == null) emailHint = FindAnyString(s, "email", "name");
+                if (planHint == null) planHint = FindAnyString(s, "plan", "planType", "plan_type");
+            }
+            if (string.IsNullOrEmpty(access))
+            {
+                error = !string.IsNullOrEmpty(refresh) ? "仅含 refresh_token（需在线换取完整 Token）" : "缺少 access_token";
+                return false;
+            }
+
+            var idp = JwtPayload(id);
+            var accp = JwtPayload(access);
+            if (string.IsNullOrEmpty(acct)) acct = DeriveAccountIdFromAccess(access);
+            if (string.IsNullOrEmpty(acct) && idp != null)
+                acct = FindAnyString(GetChildDict(idp, "https://api.openai.com/auth"), "chatgpt_account_id", "account_id") ?? FindAnyString(idp, "sub");
+            if (string.IsNullOrEmpty(acct))
+            {
+                using (var sha = SHA256.Create())
+                {
+                    byte[] h = sha.ComputeHash(Encoding.UTF8.GetBytes(access));
+                    acct = "tok_" + BitConverter.ToString(h, 0, 8).Replace("-", "").ToLowerInvariant();
+                }
+            }
+
+            bool hasFull = !string.IsNullOrEmpty(id) && !string.IsNullOrEmpty(refresh);
+            info = new AuthInfo
+            {
+                AccountId = acct,
+                HasRefresh = !string.IsNullOrEmpty(refresh),
+                Valid = hasFull,
+                AuthMode = hasFull ? "chatgpt" : "access_token_only",
+                Email = Str(idp, "email") ?? Str(idp, "preferred_username") ?? Str(accp, "email") ?? emailHint,
+                Plan = Str(GetChildDict(accp, "https://api.openai.com/auth"), "chatgpt_plan_type") ?? planHint,
+                ExpiresAt = UnixClaim(accp, "exp")
+            };
+
+            string lastRefresh = null;
+            object lr;
+            if (obj.TryGetValue("last_refresh", out lr) && lr != null)
+            {
+                if (lr is DateTime) lastRefresh = ((DateTime)lr).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ");
+                else lastRefresh = lr.ToString().Trim();
+            }
+            if (string.IsNullOrEmpty(lastRefresh)) lastRefresh = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ");
+
+            var tokOut = new Dictionary<string, object>();
+            tokOut["id_token"] = id ?? "";
+            tokOut["access_token"] = access;
+            tokOut["refresh_token"] = refresh ?? "";
+            tokOut["account_id"] = acct;
+
+            var rootOut = new Dictionary<string, object>();
+            rootOut["OPENAI_API_KEY"] = null;
+            rootOut["auth_mode"] = hasFull ? "chatgpt" : "access_token_only";
+            rootOut["last_refresh"] = lastRefresh;
+            if (!string.IsNullOrEmpty(info.Email)) rootOut["email"] = info.Email;
+            if (!string.IsNullOrEmpty(info.Plan)) rootOut["plan"] = info.Plan;
+            rootOut["tokens"] = tokOut;
+            normalized = NewJson().Serialize(rootOut);
+            return true;
+        }
+
+        // 万能导入：自动分流 JSON / Agent Identity / Sub2API / Cockpit / 裸 accessToken / 裸 at-... / 裸 refresh_token / 账号密码2FA 行
+        public void ImportUniversalText(string text, string fallbackName,
+            ref int okFull, ref int okAtOnly, ref int dup, ref int bad,
+            List<string> refreshTokensOut, List<LoginAccount> passwordAccountsOut)
+        {
+            EnsureDirs();
+            if (string.IsNullOrWhiteSpace(text)) return;
+
+            string parseErr;
+            var candidates = ParseImportCandidates(text, out parseErr);
+            if (candidates.Count > 0)
+            {
+                foreach (var cand in candidates)
+                {
+                    AuthInfo info;
+                    string normalized, extractErr;
+                    if (TryExtractImport(cand, out info, out normalized, out extractErr))
+                    {
+                        if (FindLabelByAccountId(info.AccountId) != null) { dup++; continue; }
+                        string baseLabel = !string.IsNullOrEmpty(info.Email) ? SuggestLabelFromEmail(info.Email, info.AccountId) : (fallbackName ?? "account");
+                        string label = UniqueLabel(baseLabel);
+                        try
+                        {
+                            AtomicWriteText(Path.Combine(AccDir, label + ".json"), normalized);
+                            if (info.Valid) okFull++;
+                            else
+                            {
+                                string mk = !string.IsNullOrEmpty(info.AccountId) ? info.AccountId : ("label:" + label);
+                                var m = GetOrCreateMeta(mk);
+                                m.AuthStatus = "at_only";
+                                SaveMeta();
+                                okAtOnly++;
+                            }
+                        }
+                        catch { bad++; }
+                    }
+                    else
+                    {
+                        // 仅含 refresh_token 的 JSON 对象（如 {"refresh_token":"rt_..."}）
+                        string rt = FindAnyString(cand, "refresh_token", "refreshToken");
+                        var tokSub = GetChildDict(cand, "tokens", "credentials");
+                        if (string.IsNullOrEmpty(rt) && tokSub != null) rt = FindAnyString(tokSub, "refresh_token", "refreshToken");
+                        if (!string.IsNullOrEmpty(rt) && refreshTokensOut != null) refreshTokensOut.Add(rt);
+                        else bad++;
+                    }
+                }
+                return;
+            }
+
+            // 非 JSON：逐行识别 rt_... / eyJ... / at-... / 邮箱----密码----2FA
+            foreach (var raw in text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string line = raw.Trim('\uFEFF', '\u200B', ' ', '\t');
+                if (line.Length == 0 || line.StartsWith("#")) continue;
+
+                // 1) 邮箱----密码----2FA（或 : / | / \t）
+                string[] parts = null;
+                if (line.IndexOf("----", StringComparison.Ordinal) >= 0) parts = line.Split(new[] { "----" }, StringSplitOptions.None);
+                else if (line.IndexOf('\t') >= 0) parts = line.Split('\t');
+                else if (line.IndexOf('|') >= 0) parts = line.Split('|');
+                else if (line.IndexOf("otpauth://", StringComparison.OrdinalIgnoreCase) < 0 && line.Count(c => c == ':') == 2) parts = line.Split(':');
+                if (parts != null && parts.Length >= 3 && parts[0].Contains("@") && TotpEngine.IsValidSecret(parts[2]))
+                {
+                    if (passwordAccountsOut != null)
+                    {
+                        string extra = parts.Length >= 4 ? parts[3].Trim() : "";
+                        bool isProxy = LooksLikeProxy(extra);
+                        passwordAccountsOut.Add(new LoginAccount
+                        {
+                            Email = parts[0].Trim(),
+                            Password = parts[1],
+                            TotpSecret = TotpEngine.NormalizeSecret(parts[2]),
+                            Proxy = isProxy ? extra : "",
+                            Note = (!isProxy && extra.Length > 0 && !(extra.StartsWith("eyJ") && extra.Length > 40)) ? extra : ""
+                        });
+                    }
+                    continue;
+                }
+
+                // 2) 裸 refresh_token（rt_... 或 v1.M...）
+                if (line.StartsWith("rt_", StringComparison.OrdinalIgnoreCase) || line.StartsWith("v1.M", StringComparison.Ordinal))
+                {
+                    if (refreshTokensOut != null) refreshTokensOut.Add(line);
+                    continue;
+                }
+
+                // 3) 裸 JWT accessToken（eyJ...）或个人访问令牌（at-...）
+                if ((line.StartsWith("eyJ", StringComparison.Ordinal) && line.Length > 40) ||
+                    (line.StartsWith("at-", StringComparison.OrdinalIgnoreCase) && line.Length > 20))
+                {
+                    string fl, fa, err;
+                    if (SaveImportedTokens("", "", line, "", "", "", "", false, out fl, out fa, out err)) okAtOnly++;
+                    else if (err == "duplicate") dup++;
+                    else bad++;
+                    continue;
+                }
+
+                bad++;
+            }
+        }
+
+        public void ImportFromText(string text, string fallbackName, ref int ok, ref int bad, ref int dup)
+        {
+            EnsureDirs();
+            string parseErr;
+            var candidates = ParseImportCandidates(text, out parseErr);
+            if (candidates.Count == 0) { bad++; return; }
+
+            foreach (var cand in candidates)
+            {
+                AuthInfo info;
+                string normalized, extractErr;
+                if (!TryExtractImport(cand, out info, out normalized, out extractErr)) { bad++; continue; }
+                if (FindLabelByAccountId(info.AccountId) != null) { dup++; continue; }
+
+                string baseLabel = !string.IsNullOrEmpty(info.Email)
+                    ? SuggestLabelFromEmail(info.Email, info.AccountId)
+                    : (fallbackName ?? "account");
+                string label = UniqueLabel(baseLabel);
+                try
+                {
+                    AtomicWriteText(Path.Combine(AccDir, label + ".json"), normalized);
+                    ok++;
+                }
+                catch { bad++; }
+            }
+        }
+
+        // 严格识别代理格式，防止将第 4 段的接码 URL（如 https://api.example.com/getcode?id=...）误判为代理
+        public static bool LooksLikeProxy(string value)
+        {
+            string s = (value ?? "").Trim();
+            if (s.Length < 4 || s.IndexOf(' ') >= 0) return false;
+            if (s.IndexOf('?') >= 0 || s.IndexOf('#') >= 0) return false;
+            if (s.IndexOf("://", StringComparison.Ordinal) >= 0)
+            {
+                Uri uri;
+                if (!Uri.TryCreate(s, UriKind.Absolute, out uri)) return false;
+                string sch = (uri.Scheme ?? "").ToLowerInvariant();
+                if (sch != "http" && sch != "https" && sch != "socks5" && sch != "socks5h" && sch != "socks4") return false;
+                string path = uri.AbsolutePath ?? "";
+                if (path.Length > 1) return false; // 带 /api/... 路径的普通 HTTP 接口不是代理
+                if (uri.IsDefaultPort && sch == "https") return false;
+                return !string.IsNullOrEmpty(uri.Host) && uri.Port > 0;
+            }
+            if (s.IndexOf('/') >= 0) return false;
+            // 兼容 user:pass@host:port
+            string target = s;
+            int atIdx = s.LastIndexOf('@');
+            if (atIdx > 0) target = s.Substring(atIdx + 1);
+            var segs = target.Split(':');
+            if (segs.Length == 2 || segs.Length == 4)
+            {
+                int port;
+                return !string.IsNullOrEmpty(segs[0]) && int.TryParse(segs[1], out port) && port > 0 && port <= 65535;
+            }
+            return false;
+        }
+
+        public static string PrettyJson(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return "";
+            var sb = new StringBuilder(raw.Length + 128);
+            bool inStr = false, esc = false;
+            int indent = 0;
+            for (int i = 0; i < raw.Length; i++)
+            {
+                char ch = raw[i];
+                if (inStr)
+                {
+                    sb.Append(ch);
+                    if (esc) esc = false;
+                    else if (ch == '\\') esc = true;
+                    else if (ch == '"') inStr = false;
+                }
+                else
+                {
+                    if (ch == '"') { inStr = true; sb.Append(ch); }
+                    else if (ch == '{' || ch == '[')
+                    {
+                        sb.Append(ch);
+                        indent++;
+                        sb.Append("\r\n");
+                        sb.Append(' ', indent * 2);
+                    }
+                    else if (ch == '}' || ch == ']')
+                    {
+                        indent = Math.Max(0, indent - 1);
+                        sb.Append("\r\n");
+                        sb.Append(' ', indent * 2);
+                        sb.Append(ch);
+                    }
+                    else if (ch == ',')
+                    {
+                        sb.Append(",\r\n");
+                        sb.Append(' ', indent * 2);
+                    }
+                    else if (ch == ':') sb.Append(": ");
+                    else if (!char.IsWhiteSpace(ch)) sb.Append(ch);
+                }
+            }
+            return sb.ToString();
+        }
+
+        static Dictionary<string, object> DecodeJwtStatic(string token)
+        {
+            if (string.IsNullOrEmpty(token)) return null;
+            try
+            {
+                var parts = token.Split('.');
+                if (parts.Length < 2) return null;
+                string seg = parts[1].Replace('-', '+').Replace('_', '/');
+                int mod = seg.Length % 4;
+                if (mod == 2) seg += "==";
+                else if (mod == 3) seg += "=";
+                string json = Encoding.UTF8.GetString(Convert.FromBase64String(seg));
+                var js = new JavaScriptSerializer { MaxJsonLength = 1048576 };
+                return js.DeserializeObject(json) as Dictionary<string, object>;
+            }
+            catch { return null; }
+        }
+
+        static string ExtractAccountIdFromJwtStatic(string token)
+        {
+            var dict = DecodeJwtStatic(token);
+            if (dict == null) return "";
+            var auth = GetChildDict(dict, "https://api.openai.com/auth");
+            return Str(auth, "chatgpt_account_id") ?? Str(dict, "account_id") ?? "";
+        }
+
+        static string ExtractPlanFromJwtStatic(string token)
+        {
+            var dict = DecodeJwtStatic(token);
+            if (dict == null) return "";
+            var auth = GetChildDict(dict, "https://api.openai.com/auth");
+            return (Str(auth, "chatgpt_plan_type") ?? "").Trim().ToLowerInvariant();
+        }
+
+        static string IsoUtc(DateTime? value)
+        {
+            if (!value.HasValue) return "";
+            return value.Value.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ");
+        }
+
+        static string JwtExpIsoStatic(string token)
+        {
+            var dict = DecodeJwtStatic(token);
+            if (dict == null || !dict.ContainsKey("exp") || dict["exp"] == null) return "";
+            try
+            {
+                long exp = Convert.ToInt64(dict["exp"], CultureInfo.InvariantCulture);
+                if (exp <= 0) return "";
+                return DateTimeOffset.FromUnixTimeSeconds(exp).UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ");
+            }
+            catch { return ""; }
+        }
+
+        static string AccountStructureForPlan(string plan)
+        {
+            string p = (plan ?? "").Trim().ToLowerInvariant();
+            if (p == "team" || p == "business" || p == "enterprise" || p == "edu" || p == "education") return "workspace";
+            return "personal";
+        }
+
+        // 导出为多种授权格式（Cockpit Tools / Sub2API / Session JSON / Agent Identity / CPA JSONL / PAT / RefreshToken / AccessToken）
+        public string ExportBundleJson(IEnumerable<AccountSnapshot> accounts, string format)
+        {
+            if (format == "cpa_jsonl")
+            {
+                var sb = new StringBuilder();
+                foreach (var acc in accounts)
+                {
+                    if (acc == null || !File.Exists(acc.FilePath)) continue;
+                    try
+                    {
+                        var root = ReadJson(acc.FilePath);
+                        var tok = GetChildDict(root, "tokens");
+                        if (tok == null) continue;
+                        var entry = new Dictionary<string, object>();
+                        entry["type"] = "codex";
+                        entry["label"] = acc.Label;
+                        entry["email"] = acc.Info != null ? (acc.Info.Email ?? "") : "";
+                        entry["plan"] = acc.Info != null ? (acc.Info.Plan ?? "") : "";
+                        entry["account_id"] = Str(tok, "account_id") ?? "";
+                        entry["access_token"] = Str(tok, "access_token") ?? "";
+                        entry["id_token"] = Str(tok, "id_token") ?? "";
+                        entry["refresh_token"] = Str(tok, "refresh_token") ?? "";
+                        entry["last_refresh"] = Str(root, "last_refresh") ?? DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ");
+                        sb.AppendLine(NewJson().Serialize(entry));
+                    }
+                    catch { }
+                }
+                return sb.ToString();
+            }
+            if (format == "refresh_tokens")
+            {
+                var sb = new StringBuilder();
+                foreach (var acc in accounts)
+                {
+                    if (acc == null || !File.Exists(acc.FilePath)) continue;
+                    var raw = ReadRawTokens(acc.FilePath);
+                    string rt = raw.ContainsKey("refresh_token") ? raw["refresh_token"] : "";
+                    if (!string.IsNullOrEmpty(rt)) sb.AppendLine(rt);
+                }
+                return sb.ToString();
+            }
+            if (format == "access_tokens")
+            {
+                var sb = new StringBuilder();
+                foreach (var acc in accounts)
+                {
+                    if (acc == null || !File.Exists(acc.FilePath)) continue;
+                    var raw = ReadRawTokens(acc.FilePath);
+                    string at = raw.ContainsKey("access_token") ? raw["access_token"] : "";
+                    if (string.IsNullOrEmpty(at)) continue;
+                    sb.AppendLine(at);
+                }
+                return sb.ToString();
+            }
+
+            long nowUnix = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
+            var items = new List<Dictionary<string, object>>();
+            int idx = 0;
+            foreach (var acc in accounts)
+            {
+                if (acc == null || !File.Exists(acc.FilePath)) continue;
+                try
+                {
+                    var root = ReadJson(acc.FilePath);
+                    var tok = GetChildDict(root, "tokens");
+                    if (tok == null) continue;
+                    idx++;
+                    string email = acc.Info != null ? (acc.Info.Email ?? "") : "";
+                    string plan = acc.Info != null ? (acc.Info.Plan ?? "") : "";
+                    string at = Str(tok, "access_token") ?? "";
+                    string idt = Str(tok, "id_token") ?? "";
+                    string rt = Str(tok, "refresh_token") ?? "";
+                    string aid = Str(tok, "account_id") ?? (acc.Info != null ? (acc.Info.AccountId ?? "") : "");
+
+                    if (format == "sub2api")
+                    {
+                        var creds = new Dictionary<string, object>();
+                        creds["access_token"] = at;
+                        creds["id_token"] = idt;
+                        creds["refresh_token"] = rt;
+                        creds["account_id"] = aid;
+                        creds["email"] = email;
+                        var entry = new Dictionary<string, object>();
+                        entry["name"] = acc.Label;
+                        entry["email"] = email;
+                        entry["platform"] = "openai";
+                        entry["type"] = "oauth";
+                        entry["plan"] = plan;
+                        entry["credentials"] = creds;
+                        items.Add(entry);
+                    }
+                    else if (format == "session_json")
+                    {
+                        if (string.IsNullOrEmpty(at)) continue;
+                        var u = new Dictionary<string, object>();
+                        u["email"] = email;
+                        var ac = new Dictionary<string, object>();
+                        ac["id"] = aid;
+                        var entry = new Dictionary<string, object>();
+                        entry["user"] = u;
+                        entry["account"] = ac;
+                        entry["accessToken"] = at;
+                        entry["authProvider"] = "openai";
+                        items.Add(entry);
+                    }
+                    else if (format == "pat_json")
+                    {
+                        if (string.IsNullOrEmpty(at)) continue;
+                        var entry = new Dictionary<string, object>();
+                        entry["personal_access_token"] = at;
+                        entry["account_id"] = aid;
+                        items.Add(entry);
+                    }
+                    else if (format == "refresh_token_json")
+                    {
+                        if (string.IsNullOrEmpty(rt)) continue;
+                        var entry = new Dictionary<string, object>();
+                        entry["refresh_token"] = rt;
+                        items.Add(entry);
+                    }
+                    else if (format == "agent_identity")
+                    {
+                        var entry = new Dictionary<string, object>();
+                        entry["auth_mode"] = "agentIdentity";
+                        entry["label"] = acc.Label;
+                        entry["email"] = email;
+                        entry["plan"] = plan;
+                        entry["last_refresh"] = Str(root, "last_refresh") ?? DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ");
+                        entry["tokens"] = tok;
+                        items.Add(entry);
+                    }
+                    else // cockpit (Cockpit Tools 扁平账号 JSON 数组)
+                    {
+                        var entry = new Dictionary<string, object>();
+                        entry["id_token"] = idt;
+                        entry["access_token"] = at;
+                        entry["refresh_token"] = rt;
+                        entry["account_id"] = aid;
+                        string lastRefresh = Str(root, "last_refresh") ?? "";
+                        entry["last_refresh"] = string.IsNullOrEmpty(lastRefresh)
+                            ? DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ") : lastRefresh;
+                        entry["email"] = email;
+                        entry["type"] = "codex";
+                        entry["expired"] = acc.Info != null && acc.Info.ExpiresAt.HasValue
+                            ? IsoUtc(acc.Info.ExpiresAt) : JwtExpIsoStatic(at);
+                        entry["tags"] = acc.Tags != null ? new List<string>(acc.Tags) : new List<string>();
+                        entry["account_name"] = string.IsNullOrEmpty(acc.Label) ? email : acc.Label;
+                        entry["account_structure"] = AccountStructureForPlan(plan);
+                        entry["group"] = "";
+                        items.Add(entry);
+                    }
+                }
+                catch { }
+            }
+            if (format == "sub2api")
+            {
+                var wrapper = new Dictionary<string, object>();
+                wrapper["exported_at"] = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ");
+                wrapper["source"] = "CodexPanel";
+                wrapper["accounts"] = items;
+                return PrettyJson(NewJson().Serialize(wrapper));
+            }
+            if ((format == "session_json" || format == "pat_json" || format == "refresh_token_json") && items.Count == 1)
+            {
+                return PrettyJson(NewJson().Serialize(items[0]));
+            }
+            return PrettyJson(NewJson().Serialize(items));
+        }
+
+        // ────────────────────────────── 登录/2FA 共享存储与多格式素材导出 ──────────────────────────────
+
+        public List<LoginAccount> LoadLoginAccounts()
+        {
+            var list = new List<LoginAccount>();
+            try
+            {
+                if (!File.Exists(LoginStorePath)) return list;
+                object parsed = DeserializeAny(File.ReadAllText(LoginStorePath, Encoding.UTF8));
+                IEnumerable items = null;
+                var root = parsed as Dictionary<string, object>;
+                if (root != null)
+                {
+                    object arr;
+                    if (root.TryGetValue("accounts", out arr)) items = arr as IEnumerable;
+                }
+                else items = parsed as IEnumerable;
+                if (items == null) return list;
+                foreach (var it in items)
+                {
+                    var d = it as Dictionary<string, object>;
+                    if (d == null) continue;
+                    var a = new LoginAccount
+                    {
+                        Email = Str(d, "email") ?? "",
+                        Password = Str(d, "password") ?? "",
+                        TotpSecret = Str(d, "totp_secret") ?? "",
+                        Proxy = Str(d, "proxy") ?? "",
+                        Locale = Str(d, "locale") ?? "",
+                        AccessToken = Str(d, "access_token") ?? "",
+                        SessionToken = Str(d, "session_token") ?? "",
+                        Plan = Str(d, "plan") ?? "",
+                        AtExpires = Str(d, "at_expires") ?? "",
+                        Message = Str(d, "message") ?? "",
+                        UpdatedAt = Str(d, "updated_at") ?? "",
+                        LastRebindAt = Str(d, "last_rebind_at") ?? "",
+                        Note = Str(d, "note") ?? ""
+                    };
+                    if (a.Email.Length > 0) list.Add(a);
+                }
+            }
+            catch { }
+            return list;
+        }
+
+        public void SaveLoginAccounts(IEnumerable<LoginAccount> accounts)
+        {
+            var list = new List<Dictionary<string, object>>();
+            foreach (var a in accounts)
+            {
+                var d = new Dictionary<string, object>();
+                d["email"] = a.Email ?? "";
+                d["password"] = a.Password ?? "";
+                d["totp_secret"] = a.TotpSecret ?? "";
+                d["proxy"] = a.Proxy ?? "";
+                d["locale"] = a.Locale ?? "";
+                d["access_token"] = a.AccessToken ?? "";
+                d["session_token"] = a.SessionToken ?? "";
+                d["plan"] = a.Plan ?? "";
+                d["at_expires"] = a.AtExpires ?? "";
+                d["message"] = a.Message ?? "";
+                d["updated_at"] = a.UpdatedAt ?? "";
+                d["last_rebind_at"] = a.LastRebindAt ?? "";
+                d["note"] = a.Note ?? "";
+                list.Add(d);
+            }
+            var root = new Dictionary<string, object>();
+            root["version"] = 2;
+            root["accounts"] = list;
+            AtomicWriteText(LoginStorePath, NewJson().Serialize(root));
+        }
+
+        static string CsvEscape(string s)
+        {
+            string t = s ?? "";
+            if (t.IndexOfAny(new[] { ',', '"', '\r', '\n' }) >= 0)
+                return "\"" + t.Replace("\"", "\"\"") + "\"";
+            return t;
+        }
+
+        public static string ExportLoginMaterials(IEnumerable<LoginAccount> accounts, string format, out int count)
+        {
+            count = 0;
+            var js = new JavaScriptSerializer { MaxJsonLength = 32 * 1024 * 1024 };
+            long nowUnix = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
+
+            if (format == "mat_session_json" || format == "mat_cockpit_json" || format == "mat_sub2api_json" || format == "mat_pat_json")
+            {
+                var items = new List<Dictionary<string, object>>();
+                int idx = 0;
+                foreach (var a in accounts)
+                {
+                    if (a == null || string.IsNullOrEmpty(a.AccessToken)) continue;
+                    idx++;
+                    string aid = ExtractAccountIdFromJwtStatic(a.AccessToken);
+                    string effPlan = !string.IsNullOrEmpty(a.Plan) ? a.Plan : ExtractPlanFromJwtStatic(a.AccessToken);
+                    if (format == "mat_session_json")
+                    {
+                        var u = new Dictionary<string, object>(); u["email"] = a.Email ?? "";
+                        var ac = new Dictionary<string, object>(); ac["id"] = aid;
+                        var entry = new Dictionary<string, object>();
+                        entry["user"] = u;
+                        entry["account"] = ac;
+                        entry["accessToken"] = a.AccessToken;
+                        entry["authProvider"] = "openai";
+                        items.Add(entry);
+                    }
+                    else if (format == "mat_pat_json")
+                    {
+                        var entry = new Dictionary<string, object>();
+                        entry["personal_access_token"] = a.AccessToken;
+                        entry["account_id"] = aid;
+                        items.Add(entry);
+                    }
+                    else if (format == "mat_sub2api_json")
+                    {
+                        var creds = new Dictionary<string, object>();
+                        creds["access_token"] = a.AccessToken;
+                        creds["account_id"] = aid;
+                        creds["email"] = a.Email ?? "";
+                        var entry = new Dictionary<string, object>();
+                        entry["name"] = a.Email ?? ("acc_" + idx);
+                        entry["email"] = a.Email ?? "";
+                        entry["platform"] = "openai";
+                        entry["type"] = "access_token";
+                        entry["plan"] = effPlan;
+                        entry["credentials"] = creds;
+                        items.Add(entry);
+                    }
+                    else // mat_cockpit_json
+                    {
+                        var entry = new Dictionary<string, object>();
+                        entry["id_token"] = "";
+                        entry["access_token"] = a.AccessToken;
+                        entry["refresh_token"] = "";
+                        entry["account_id"] = aid;
+                        entry["last_refresh"] = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ");
+                        entry["email"] = a.Email ?? "";
+                        entry["type"] = "codex";
+                        entry["expired"] = JwtExpIsoStatic(a.AccessToken);
+                        entry["tags"] = new List<string>();
+                        entry["account_name"] = string.IsNullOrEmpty(a.Email) ? ("acc_" + idx) : a.Email;
+                        entry["account_structure"] = AccountStructureForPlan(effPlan);
+                        entry["group"] = "";
+                        items.Add(entry);
+                    }
+                }
+                count = items.Count;
+                if (count == 0) return "";
+                if (format == "mat_sub2api_json")
+                {
+                    var w = new Dictionary<string, object>();
+                    w["exported_at"] = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ");
+                    w["source"] = "CodexPanel";
+                    w["accounts"] = items;
+                    return PrettyJson(js.Serialize(w));
+                }
+                if ((format == "mat_session_json" || format == "mat_pat_json") && items.Count == 1)
+                    return PrettyJson(js.Serialize(items[0]));
+                return PrettyJson(js.Serialize(items));
+            }
+
+            if (format == "mat_cpa_jsonl")
+            {
+                var sbj = new StringBuilder();
+                foreach (var a in accounts)
+                {
+                    if (a == null || string.IsNullOrEmpty(a.AccessToken)) continue;
+                    var entry = new Dictionary<string, object>();
+                    entry["type"] = "codex";
+                    entry["email"] = a.Email ?? "";
+                    entry["plan"] = !string.IsNullOrEmpty(a.Plan) ? a.Plan : ExtractPlanFromJwtStatic(a.AccessToken);
+                    entry["account_id"] = ExtractAccountIdFromJwtStatic(a.AccessToken);
+                    entry["access_token"] = a.AccessToken;
+                    sbj.AppendLine(js.Serialize(entry));
+                    count++;
+                }
+                return sbj.ToString();
+            }
+
+            var sb = new StringBuilder();
+            if (format == "mat_csv")
+                sb.AppendLine("Email,Password,TotpSecret,Plan,AccessToken,AtExpires,LastRebindAt,Proxy,Locale,Note");
+
+            foreach (var a in accounts)
+            {
+                if (a == null || string.IsNullOrEmpty(a.Email)) continue;
+                if (format == "mat_rebound")
+                {
+                    bool rebound = !string.IsNullOrEmpty(a.LastRebindAt) || (a.Message ?? "").IndexOf("换绑成功", StringComparison.Ordinal) >= 0;
+                    if (!rebound || string.IsNullOrEmpty(a.TotpSecret)) continue;
+                    sb.AppendLine(a.Email + "----" + a.Password + "----" + a.TotpSecret);
+                    count++;
+                }
+                else if (format == "mat_basic")
+                {
+                    if (string.IsNullOrEmpty(a.Password) && string.IsNullOrEmpty(a.TotpSecret)) continue;
+                    sb.AppendLine(a.Email + "----" + a.Password + "----" + a.TotpSecret);
+                    count++;
+                }
+                else if (format == "mat_with_at")
+                {
+                    string line = a.Email + "----" + a.Password + "----" + a.TotpSecret;
+                    if (!string.IsNullOrEmpty(a.AccessToken)) line += "----" + a.AccessToken;
+                    sb.AppendLine(line);
+                    count++;
+                }
+                else if (format == "mat_with_proxy")
+                {
+                    string line = a.Email + "----" + a.Password + "----" + a.TotpSecret;
+                    if (!string.IsNullOrEmpty(a.Proxy)) line += "----" + a.Proxy;
+                    sb.AppendLine(line);
+                    count++;
+                }
+                else if (format == "mat_email_at" || format == "mat_at_only")
+                {
+                    if (string.IsNullOrEmpty(a.AccessToken)) continue;
+                    sb.AppendLine(a.AccessToken);
+                    count++;
+                }
+                else if (format == "mat_csv")
+                {
+                    sb.AppendLine(string.Join(",", new[] {
+                        CsvEscape(a.Email), CsvEscape(a.Password), CsvEscape(a.TotpSecret),
+                        CsvEscape(a.Plan), CsvEscape(a.AccessToken), CsvEscape(a.AtExpires),
+                        CsvEscape(a.LastRebindAt), CsvEscape(a.Proxy), CsvEscape(a.Locale), CsvEscape(a.Note)
+                    }));
+                    count++;
+                }
+            }
+            return sb.ToString();
+        }
+
+        // ────────────────────────────── 回收站（软删除 / 随时还原 / 彻底清理） ──────────────────────────────
+
+        List<Dictionary<string, object>> ReadTrashManifestRaw()
+        {
+            var list = new List<Dictionary<string, object>>();
+            try
+            {
+                if (!File.Exists(TrashManifestPath)) return list;
+                var parsed = DeserializeAny(File.ReadAllText(TrashManifestPath, Encoding.UTF8));
+                var root = parsed as Dictionary<string, object>;
+                if (root != null && root.ContainsKey("items")) return ToDictList(root["items"]);
+                return ToDictList(parsed);
+            }
+            catch { return list; }
+        }
+
+        void WriteTrashManifestRaw(List<Dictionary<string, object>> items)
+        {
+            Directory.CreateDirectory(TrashDir);
+            var root = new Dictionary<string, object>();
+            root["version"] = 1;
+            root["items"] = items;
+            AtomicWriteText(TrashManifestPath, NewJson().Serialize(root));
+        }
+
+        public List<TrashItem> LoadTrashItems()
+        {
+            var result = new List<TrashItem>();
+            foreach (var d in ReadTrashManifestRaw())
+            {
+                result.Add(new TrashItem
+                {
+                    Id = Str(d, "id") ?? "",
+                    Kind = Str(d, "kind") ?? "snapshot",
+                    Label = Str(d, "label") ?? "",
+                    Email = Str(d, "email") ?? "",
+                    Plan = Str(d, "plan") ?? "",
+                    AccountId = Str(d, "account_id") ?? "",
+                    DeletedAt = Str(d, "deleted_at") ?? "",
+                    PayloadFile = Str(d, "payload_file") ?? "",
+                    Detail = Str(d, "detail") ?? ""
+                });
+            }
+            result.Sort((a, b) => string.Compare(b.DeletedAt, a.DeletedAt, StringComparison.Ordinal));
+            return result;
+        }
+
+        public bool MoveSnapshotToTrash(string label, out string message)
+        {
+            string src = Path.Combine(AccDir, label + ".json");
+            if (!File.Exists(src)) { message = "存档不存在：" + label; return false; }
+            try
+            {
+                Directory.CreateDirectory(TrashDir);
+                var info = ReadAuthInfo(src);
+                string id = "snap_" + DateTime.Now.ToString("yyyyMMddHHmmss") + "_" + Guid.NewGuid().ToString("N").Substring(0, 6);
+                string payloadName = id + ".json";
+                AtomicCopy(src, Path.Combine(TrashDir, payloadName));
+                File.Delete(src);
+
+                var entry = new Dictionary<string, object>();
+                entry["id"] = id;
+                entry["kind"] = "snapshot";
+                entry["label"] = label;
+                entry["email"] = info.Email ?? "";
+                entry["plan"] = !string.IsNullOrEmpty(info.Plan) ? info.Plan.ToUpperInvariant() : "—";
+                entry["account_id"] = info.AccountId ?? "";
+                entry["deleted_at"] = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+                entry["payload_file"] = payloadName;
+                AccountMeta meta = null;
+                if (!string.IsNullOrEmpty(info.AccountId))
+                {
+                    lock (_stateLock) { _metaByAccountId.TryGetValue(info.AccountId, out meta); }
+                }
+                entry["detail"] = meta != null && !string.IsNullOrEmpty(meta.Note) ? meta.Note : (info.Valid ? "完整官方授权快照" : (info.Error ?? "授权快照"));
+                if (meta != null)
+                {
+                    var md = new Dictionary<string, object>();
+                    md["tag"] = meta.Tag ?? "";
+                    md["note"] = meta.Note ?? "";
+                    md["pinned"] = meta.Pinned;
+                    md["subscription_until"] = meta.SubscriptionUntil ?? "";
+                    entry["meta"] = md;
+                }
+
+                var items = ReadTrashManifestRaw();
+                items.Add(entry);
+                WriteTrashManifestRaw(items);
+                message = "已将「" + label + "」移入回收站（可随时还原）";
+                return true;
+            }
+            catch (Exception ex) { message = "移入回收站失败：" + ex.Message; return false; }
+        }
+
+        public bool MoveLoginAccountToTrash(LoginAccount acc)
+        {
+            if (acc == null || string.IsNullOrEmpty(acc.Email)) return false;
+            try
+            {
+                Directory.CreateDirectory(TrashDir);
+                string id = "login_" + DateTime.Now.ToString("yyyyMMddHHmmss") + "_" + Guid.NewGuid().ToString("N").Substring(0, 6);
+                string payloadName = id + ".json";
+                var payload = new Dictionary<string, object>();
+                payload["email"] = acc.Email;
+                payload["password"] = acc.Password;
+                payload["totp_secret"] = acc.TotpSecret;
+                payload["proxy"] = acc.Proxy;
+                payload["locale"] = acc.Locale;
+                payload["access_token"] = acc.AccessToken;
+                payload["session_token"] = acc.SessionToken;
+                payload["plan"] = acc.Plan;
+                payload["at_expires"] = acc.AtExpires;
+                payload["message"] = acc.Message;
+                payload["updated_at"] = acc.UpdatedAt;
+                payload["last_rebind_at"] = acc.LastRebindAt;
+                payload["note"] = acc.Note;
+                AtomicWriteText(Path.Combine(TrashDir, payloadName), NewJson().Serialize(payload));
+
+                var entry = new Dictionary<string, object>();
+                entry["id"] = id;
+                entry["kind"] = "login_2fa";
+                entry["label"] = acc.Email;
+                entry["email"] = acc.Email;
+                entry["plan"] = string.IsNullOrEmpty(acc.Plan) ? "—" : acc.Plan.ToUpperInvariant();
+                entry["account_id"] = "";
+                entry["deleted_at"] = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+                entry["payload_file"] = payloadName;
+                entry["detail"] = (!string.IsNullOrEmpty(acc.TotpSecret) ? "含密码+2FA" : "登录账号") +
+                                  (!string.IsNullOrEmpty(acc.AccessToken) ? " + AT" : "") +
+                                  (!string.IsNullOrEmpty(acc.Note) ? (" · " + acc.Note) : "");
+                var items = ReadTrashManifestRaw();
+                items.Add(entry);
+                WriteTrashManifestRaw(items);
+                return true;
+            }
+            catch { return false; }
+        }
+
+        public bool RestoreTrashItem(string id, out string message)
+        {
+            var items = ReadTrashManifestRaw();
+            Dictionary<string, object> found = null;
+            foreach (var d in items) { if (Str(d, "id") == id) { found = d; break; } }
+            if (found == null) { message = "回收站中未找到该记录"; return false; }
+
+            string kind = Str(found, "kind") ?? "snapshot";
+            string payloadPath = Path.Combine(TrashDir, Str(found, "payload_file") ?? "");
+            if (!File.Exists(payloadPath)) { message = "备份凭据文件已丢失"; return false; }
+
+            try
+            {
+                if (kind == "snapshot")
+                {
+                    EnsureDirs();
+                    string origLabel = Str(found, "label") ?? "restored";
+                    string destLabel = File.Exists(Path.Combine(AccDir, origLabel + ".json")) ? UniqueLabel(origLabel) : origLabel;
+                    AtomicCopy(payloadPath, Path.Combine(AccDir, destLabel + ".json"));
+
+                    string acctId = Str(found, "account_id") ?? "";
+                    var md = GetChildDict(found, "meta");
+                    if (!string.IsNullOrEmpty(acctId) && md != null)
+                    {
+                        var m = GetOrCreateMeta(acctId);
+                        m.Tag = Str(md, "tag") ?? m.Tag;
+                        m.Note = Str(md, "note") ?? m.Note;
+                        m.Pinned = BoolVal(md, "pinned", m.Pinned);
+                        if (!string.IsNullOrEmpty(Str(md, "subscription_until"))) m.SubscriptionUntil = Str(md, "subscription_until");
+                        SaveMeta();
+                    }
+                    message = "已还原切号存档「" + destLabel + "」";
+                }
+                else
+                {
+                    var d = ReadJson(payloadPath);
+                    var restored = new LoginAccount
+                    {
+                        Email = Str(d, "email") ?? "",
+                        Password = Str(d, "password") ?? "",
+                        TotpSecret = Str(d, "totp_secret") ?? "",
+                        Proxy = Str(d, "proxy") ?? "",
+                        Locale = Str(d, "locale") ?? "",
+                        AccessToken = Str(d, "access_token") ?? "",
+                        SessionToken = Str(d, "session_token") ?? "",
+                        Plan = Str(d, "plan") ?? "",
+                        AtExpires = Str(d, "at_expires") ?? "",
+                        Message = "已从回收站还原",
+                        UpdatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
+                        LastRebindAt = Str(d, "last_rebind_at") ?? "",
+                        Note = Str(d, "note") ?? ""
+                    };
+                    var all = LoadLoginAccounts();
+                    all.RemoveAll(x => string.Equals(x.Email, restored.Email, StringComparison.OrdinalIgnoreCase));
+                    all.Add(restored);
+                    SaveLoginAccounts(all);
+                    message = "已还原登录/2FA 账号「" + restored.Email + "」";
+                }
+
+                items.Remove(found);
+                WriteTrashManifestRaw(items);
+                try { File.Delete(payloadPath); } catch { }
+                return true;
+            }
+            catch (Exception ex) { message = "还原失败：" + ex.Message; return false; }
+        }
+
+        public bool PurgeTrashItem(string id)
+        {
+            var items = ReadTrashManifestRaw();
+            Dictionary<string, object> found = null;
+            foreach (var d in items) { if (Str(d, "id") == id) { found = d; break; } }
+            if (found == null) return false;
+            string payloadPath = Path.Combine(TrashDir, Str(found, "payload_file") ?? "");
+            try { if (File.Exists(payloadPath)) File.Delete(payloadPath); } catch { }
+            items.Remove(found);
+            WriteTrashManifestRaw(items);
+            return true;
+        }
+
+        public int EmptyTrash()
+        {
+            var items = ReadTrashManifestRaw();
+            int n = items.Count;
+            foreach (var d in items)
+            {
+                string p = Path.Combine(TrashDir, Str(d, "payload_file") ?? "");
+                try { if (File.Exists(p)) File.Delete(p); } catch { }
+            }
+            WriteTrashManifestRaw(new List<Dictionary<string, object>>());
+            return n;
+        }
+
+        // ────────────────────────────── 快速尾部额度扫描（纯本地、不联网） ──────────────────────────────
+
+        static QuotaWindow PickQuotaWindow(Dictionary<string, object> rl, int minutes, string fallbackKey)
+        {
+            var primary = GetChildDict(rl, "primary");
+            var secondary = GetChildDict(rl, "secondary");
+            Dictionary<string, object> chosen = null;
+            foreach (var d in new[] { primary, secondary })
+            {
+                if (d == null) continue;
+                if ((int)Math.Round(Num(DictVal(d, "window_minutes"))) == minutes) { chosen = d; break; }
+            }
+            if (chosen == null)
+            {
+                var fb = fallbackKey == "primary" ? primary : secondary;
+                if (fb != null)
+                {
+                    int wm = (int)Math.Round(Num(DictVal(fb, "window_minutes")));
+                    // 避免单窗口套餐（Free/Pro，primary 为 7 天/月周期）被误归为 5h
+                    if (wm <= 0 || (minutes <= 360 ? wm <= 480 : wm >= 1440))
+                        chosen = fb;
+                }
+            }
+            if (chosen == null) return null;
+            try
+            {
+                long resets = Convert.ToInt64(Num(DictVal(chosen, "resets_at")));
+                return new QuotaWindow
+                {
+                    UsedPercent = Math.Max(0, Math.Min(100, Num(DictVal(chosen, "used_percent")))),
+                    ResetsAt = resets > 0 ? DateTimeOffset.FromUnixTimeSeconds(resets).LocalDateTime : DateTime.MinValue,
+                    HasResetTime = resets > 0
+                };
+            }
+            catch { return null; }
+        }
+
+        static string FindLastRateLimitLine(string filePath)
+        {
+            // 先读文件末尾 256KB（常见大对话日志快 100 倍），找不到再回退全文件扫描
+            try
+            {
+                using (var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    long len = fs.Length;
+                    if (len == 0) return null;
+                    int tailBytes = (int)Math.Min(len, 262144L);
+                    fs.Seek(len - tailBytes, SeekOrigin.Begin);
+                    byte[] buf = new byte[tailBytes];
+                    int read = fs.Read(buf, 0, tailBytes);
+                    string chunk = Encoding.UTF8.GetString(buf, 0, read);
+                    var lines = chunk.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+                    for (int i = lines.Length - 1; i >= 0; i--)
+                    {
+                        string l = lines[i];
+                        if (l.IndexOf("\"rate_limits\"", StringComparison.Ordinal) >= 0 &&
+                            l.IndexOf("\"token_count\"", StringComparison.Ordinal) >= 0)
+                            return l;
+                    }
+                    if (len <= tailBytes) return null;
+                }
+                string last = null;
+                using (var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                using (var sr = new StreamReader(fs, Encoding.UTF8))
+                {
+                    string line;
+                    while ((line = sr.ReadLine()) != null)
+                    {
+                        if (line.IndexOf("\"rate_limits\"", StringComparison.Ordinal) >= 0 &&
+                            line.IndexOf("\"token_count\"", StringComparison.Ordinal) >= 0)
+                            last = line;
+                    }
+                }
+                return last;
+            }
+            catch { return null; }
+        }
+
+        public QuotaData LoadQuota(string activeAccountId)
+        {
+            var data = new QuotaData();
+            if (!Directory.Exists(SessionsDir))
+            {
+                data.Message = "未找到本机会话目录，使用一次 Codex 后自动显示";
+                return data;
+            }
+
+            List<FileInfo> files;
+            try
+            {
+                files = new DirectoryInfo(SessionsDir).GetFiles("*.jsonl", SearchOption.AllDirectories)
+                    .OrderByDescending(f => f.LastWriteTimeUtc).Take(10).ToList();
+            }
+            catch
+            {
+                data.Message = "读取本机会话目录失败";
+                return data;
+            }
+
+            foreach (var file in files)
+            {
+                string last = FindLastRateLimitLine(file.FullName);
+                if (last == null) continue;
+                try
+                {
+                    var rootObj = NewJson().Deserialize<Dictionary<string, object>>(last);
+                    var payload = GetChildDict(rootObj, "payload");
+                    var rl = GetChildDict(payload, "rate_limits");
+                    if (rl == null) continue;
+
+                    data.FiveHour = PickQuotaWindow(rl, 300, "primary");
+                    data.Weekly = PickQuotaWindow(rl, 10080, "secondary");
+                    data.SourceFile = file.Name;
+                    object tsObj = DictVal(rootObj, "timestamp");
+                    if (tsObj != null)
+                    {
+                        DateTime dt;
+                        if (DateTime.TryParse(tsObj.ToString(), CultureInfo.InvariantCulture,
+                            DateTimeStyles.RoundtripKind, out dt))
+                            data.UpdatedAt = dt.ToLocalTime();
+                    }
+                    if (data.FiveHour != null || data.Weekly != null)
+                    {
+                        if (!string.IsNullOrEmpty(activeAccountId))
+                        {
+                            // 本地会话记录只作兜底：如果该账号已有更新的服务端配额缓存（「刷新配额」写入），
+                            // 不能被更旧的本地 session 记录覆盖。
+                            var existing = GetOrCreateMeta(activeAccountId);
+                            bool hasCached = existing.Cached5hUsed.HasValue || existing.CachedWeekUsed.HasValue;
+                            DateTime cachedAt;
+                            bool cachedAtOk = DateTime.TryParseExact(existing.CachedQuotaAt ?? "",
+                                "yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out cachedAt);
+                            bool useLocal = !hasCached || !cachedAtOk || !data.UpdatedAt.HasValue ||
+                                data.UpdatedAt.Value >= cachedAt;
+                            if (useLocal) CacheQuotaForAccount(activeAccountId, data);
+                        }
+                        return data;
+                    }
+                }
+                catch { }
+            }
+
+            data.Message = "暂无本机额度记录，使用一次 Codex 后自动显示";
+            return data;
+        }
+
+        // ────────────────────────────── 客户端进程检测（低内存、零句柄泄漏） ──────────────────────────────
+
+        static readonly int SelfPid = InitSelfPid();
+
+        static int InitSelfPid()
+        {
+            try { using (var cur = Process.GetCurrentProcess()) return cur.Id; }
+            catch { return -1; }
+        }
+
+        public static void StartDetached(string fileName, string arguments, bool useShellExecute)
+        {
+            var psi = new ProcessStartInfo(fileName, arguments ?? "") { UseShellExecute = useShellExecute };
+            using (var p = Process.Start(psi)) { }
+        }
+
+        public static void StartDetached(ProcessStartInfo psi)
+        {
+            using (var p = Process.Start(psi)) { }
+        }
+
+        static bool IsHelperProcessName(string name)
+        {
+            return Regex.IsMatch(name ?? "", "(?i)sandbox|native-host|command-runner|extension-host|node_repl|codexpanel");
+        }
+
+        static bool IsCandidateClientName(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return false;
+            return name.Equals("codex", StringComparison.OrdinalIgnoreCase) ||
+                   name.Equals("chatgpt", StringComparison.OrdinalIgnoreCase) ||
+                   name.Equals("chatgpt-desktop", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public List<ClientProcessInfo> GetRunningClients()
+        {
+            var list = new List<ClientProcessInfo>();
+            foreach (var p in Process.GetProcesses())
+            {
+                try
+                {
+                    if (p.Id == SelfPid) continue;
+                    string name = p.ProcessName;
+                    // 先按进程名 O(1) 过滤，避免对系统 200+ 无关进程打开 MainModule 导致内存与句柄暴涨
+                    if (!IsCandidateClientName(name) || IsHelperProcessName(name)) continue;
+
+                    string path = null;
+                    try { path = p.MainModule.FileName; } catch { }
+
+                    bool hit = name.Equals("codex", StringComparison.OrdinalIgnoreCase);
+                    if (!hit && !string.IsNullOrEmpty(path) &&
+                        (path.IndexOf(@"\WindowsApps\OpenAI.Codex", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                         path.IndexOf(@"\OpenAI\Codex\", StringComparison.OrdinalIgnoreCase) >= 0))
+                    {
+                        hit = true;
+                    }
+                    if (!hit && (name.Equals("chatgpt-desktop", StringComparison.OrdinalIgnoreCase) ||
+                                 (name.Equals("ChatGPT", StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(path))))
+                    {
+                        try
+                        {
+                            string title = p.MainWindowTitle ?? "";
+                            if (title.IndexOf("Codex", StringComparison.OrdinalIgnoreCase) >= 0) hit = true;
+                        }
+                        catch { }
+                    }
+                    if (hit) list.Add(new ClientProcessInfo { Pid = p.Id, Name = name, Path = path ?? "" });
+                }
+                catch { }
+                finally { p.Dispose(); }
+            }
+            list.Sort((a, b) => string.Compare(a.Display, b.Display, StringComparison.OrdinalIgnoreCase));
+            return list;
+        }
+
+        // ────────────────────────────── 无缝重启与立即登录 Codex ──────────────────────────────
+
+        public string FindCodexDesktopTarget(out string displayLabel)
+        {
+            displayLabel = "";
+            if (!string.IsNullOrWhiteSpace(Settings.CustomCodexDesktopExe))
+            {
+                string custom = Settings.CustomCodexDesktopExe.Trim();
+                if (custom.StartsWith("shell:", StringComparison.OrdinalIgnoreCase) || File.Exists(custom))
+                {
+                    displayLabel = custom;
+                    return custom;
+                }
+            }
+
+            // 1) 快速扫描 Windows Store / MSIX 包目录（OpenAI.Codex_*，排除 PrimaryRuntime）
+            try
+            {
+                string pkgs = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Packages");
+                if (Directory.Exists(pkgs))
+                {
+                    foreach (var dir in Directory.GetDirectories(pkgs, "OpenAI.Codex_*"))
+                    {
+                        string family = Path.GetFileName(dir);
+                        if (family.IndexOf("PrimaryRuntime", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                        displayLabel = "MSIX: " + family + "!App";
+                        return @"shell:AppsFolder\" + family + "!App";
+                    }
+                }
+            }
+            catch { }
+
+            // 2) 注册表 AppModel Families 回退
+            try
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Families"))
+                {
+                    if (key != null)
+                    {
+                        foreach (var sub in key.GetSubKeyNames())
+                        {
+                            if (sub.StartsWith("OpenAI.Codex_", StringComparison.OrdinalIgnoreCase) &&
+                                sub.IndexOf("PrimaryRuntime", StringComparison.OrdinalIgnoreCase) < 0)
+                            {
+                                displayLabel = "MSIX: " + sub + "!App";
+                                return @"shell:AppsFolder\" + sub + "!App";
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            // 3) 独立 exe 安装路径回退
+            string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            foreach (var rel in new[] { @"Programs\Codex\Codex.exe", @"OpenAI\Codex\Codex.exe", @"OpenAI\Codex\ChatGPT.exe" })
+            {
+                string full = Path.Combine(localApp, rel);
+                if (File.Exists(full))
+                {
+                    displayLabel = full;
+                    return full;
+                }
+            }
+            return null;
+        }
+
+        // 先优雅关闭主窗口（让 Codex 刷盘 SQLite 与 auth.json），超时后再结束残留进程并等待锁释放
+        public bool CloseRunningClientsGracefully(int waitMs, out int closedCount)
+        {
+            closedCount = 0;
+            var clients = GetRunningClients();
+            if (clients.Count == 0) return true;
+
+            var pids = new HashSet<int>();
+            foreach (var c in clients) pids.Add(c.Pid);
+
+            // 第一阶段：向带窗口的 GUI 进程发送 WM_CLOSE 优雅退出
+            foreach (int pid in pids)
+            {
+                try
+                {
+                    using (var p = Process.GetProcessById(pid))
+                    {
+                        if (!p.HasExited && p.MainWindowHandle != IntPtr.Zero)
+                            p.CloseMainWindow();
+                    }
+                }
+                catch { }
+            }
+
+            // 轮询等待退出
+            int waited = 0;
+            while (waited < waitMs)
+            {
+                if (GetRunningClients().Count == 0) break;
+                Thread.Sleep(150);
+                waited += 150;
+            }
+
+            // 第二阶段：结束仍残留的 Codex 客户端进程（不碰 sandbox 服务与主面板）
+            var remaining = GetRunningClients();
+            foreach (var c in remaining)
+            {
+                try
+                {
+                    using (var p = Process.GetProcessById(c.Pid))
+                    {
+                        if (!p.HasExited)
+                        {
+                            p.Kill();
+                            p.WaitForExit(1500);
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            // 等待 auth.json / auth.json.lock 文件句柄彻底释放
+            Thread.Sleep(450);
+            closedCount = pids.Count;
+            return GetRunningClients().Count == 0;
+        }
+
+        public bool LaunchCodexClient(string mode, out string message)
+        {
+            string m = (mode ?? Settings.LaunchTargetMode ?? "desktop").Trim().ToLowerInvariant();
+            if (m == "none") { message = ""; return true; }
+
+            bool wantDesktop = (m == "desktop" || m == "both");
+            bool wantCli = (m == "cli" || m == "both");
+            var launched = new List<string>();
+            var errors = new List<string>();
+
+            if (wantDesktop)
+            {
+                string disp;
+                string target = FindCodexDesktopTarget(out disp);
+                if (!string.IsNullOrEmpty(target))
+                {
+                    try
+                    {
+                        if (target.StartsWith("shell:", StringComparison.OrdinalIgnoreCase))
+                        {
+                            StartDetached("explorer.exe", target, true);
+                        }
+                        else
+                        {
+                            StartDetached(target, "", true);
+                        }
+                        launched.Add("Codex 桌面应用");
+                    }
+                    catch (Exception ex) { errors.Add("桌面端启动失败：" + ex.Message); }
+                }
+                else if (m == "desktop")
+                {
+                    // 未装桌面端时自动回退尝试启动 CLI
+                    wantCli = true;
+                }
+                else errors.Add("未检测到 Codex 桌面应用");
+            }
+
+            if (wantCli)
+            {
+                string cli = FindCodexExe();
+                if (!string.IsNullOrEmpty(cli))
+                {
+                    try
+                    {
+                        var psi = new ProcessStartInfo
+                        {
+                            FileName = cli,
+                            UseShellExecute = false,
+                            WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
+                        };
+                        psi.EnvironmentVariables["CODEX_HOME"] = CodexHome;
+                        StartDetached(psi);
+                        launched.Add("Codex CLI");
+                    }
+                    catch (Exception ex) { errors.Add("CLI 启动失败：" + ex.Message); }
+                }
+                else errors.Add("未找到 codex.exe");
+            }
+
+            if (launched.Count > 0)
+            {
+                message = "已启动 " + string.Join(" + ", launched.ToArray());
+                return true;
+            }
+            message = errors.Count > 0 ? string.Join("；", errors.ToArray()) : "未找到可启动的 Codex 客户端";
+            return false;
+        }
+
+        // ────────────────────────────── 独立 CLI 实例管理 ──────────────────────────────
+
+        public string FindCodexExe()
+        {
+            if (!string.IsNullOrEmpty(Settings.CustomCodexExe) && File.Exists(Settings.CustomCodexExe))
+                return Settings.CustomCodexExe;
+            var env = Environment.GetEnvironmentVariable("CODEX_EXE");
+            if (!string.IsNullOrEmpty(env) && File.Exists(env)) return env;
+            var path = Environment.GetEnvironmentVariable("PATH") ?? "";
+            foreach (var dir in path.Split(';'))
+            {
+                try
+                {
+                    var d = dir.Trim().Trim('"');
+                    if (d.Length == 0) continue;
+                    var c = Path.Combine(d, "codex.exe");
+                    if (File.Exists(c)) return c;
+                }
+                catch { }
+            }
+            var bundled = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"OpenAI\Codex\bin\codex.exe");
+            if (File.Exists(bundled)) return bundled;
+            return null;
+        }
+
+        static long DirSizeSafe(string dir)
+        {
+            long sum = 0;
+            try
+            {
+                foreach (var f in Directory.GetFiles(dir, "*", SearchOption.AllDirectories))
+                {
+                    try { sum += new FileInfo(f).Length; } catch { }
+                }
+            }
+            catch { }
+            return sum;
+        }
+
+        public List<InstanceInfo> ListInstances()
+        {
+            var list = new List<InstanceInfo>();
+            if (!Directory.Exists(InstDir)) return list;
+            foreach (var dir in Directory.GetDirectories(InstDir))
+            {
+                string label = Path.GetFileName(dir);
+                var di = new DirectoryInfo(dir);
+                var instAuth = Path.Combine(dir, "auth.json");
+                var snapPath = Path.Combine(AccDir, label + ".json");
+                var item = new InstanceInfo
+                {
+                    Label = label,
+                    DirectoryPath = dir,
+                    HasAuth = File.Exists(instAuth),
+                    SnapshotExists = File.Exists(snapPath),
+                    SizeBytes = DirSizeSafe(dir),
+                    LastModified = di.LastWriteTime
+                };
+                if (item.HasAuth)
+                {
+                    var info = ReadAuthInfo(instAuth);
+                    item.Email = info.Email ?? "—";
+                    item.Plan = !string.IsNullOrEmpty(info.Plan) ? info.Plan.ToUpperInvariant() : "—";
+                    item.AccountId = info.AccountId ?? "";
+                    if (item.SnapshotExists)
+                    {
+                        var snap = ReadAuthInfo(snapPath);
+                        item.InSync = !string.IsNullOrEmpty(snap.AccountId) &&
+                                      string.Equals(snap.AccountId, item.AccountId, StringComparison.OrdinalIgnoreCase);
+                    }
+                }
+                else
+                {
+                    item.Email = "（无 auth.json）";
+                    item.Plan = "—";
+                }
+                list.Add(item);
+            }
+            list.Sort((a, b) => string.Compare(a.Label, b.Label, StringComparison.OrdinalIgnoreCase));
+            return list;
+        }
+
+        public bool SyncInstanceFromSnapshot(string label, out string message)
+        {
+            string snapPath = Path.Combine(AccDir, label + ".json");
+            if (!File.Exists(snapPath)) { message = "存档不存在：" + label; return false; }
+            var snap = ReadAuthInfo(snapPath);
+            if (!snap.Valid) { message = "存档不完整：" + (snap.Error ?? "未知"); return false; }
+            string homeDir = Path.Combine(InstDir, label);
+            Directory.CreateDirectory(homeDir);
+            AtomicCopy(snapPath, Path.Combine(homeDir, "auth.json"));
+            EnsureInstanceConfig(homeDir);
+            message = "已将存档「" + label + "」同步到独立实例目录";
+            return true;
+        }
+
+        void EnsureInstanceConfig(string homeDir)
+        {
+            string instCfg = Path.Combine(homeDir, "config.toml");
+            if (!File.Exists(instCfg) && File.Exists(ConfigPath))
+            {
+                var text = File.ReadAllText(ConfigPath, Encoding.UTF8);
+                text = Regex.Replace(text, "(?m)^(\\s*CODEX_HOME\\s*=\\s*)'[^']*'",
+                    m => m.Groups[1].Value + "'" + homeDir + "'");
+                File.WriteAllText(instCfg, text, new UTF8Encoding(false));
+            }
+        }
+
+        public bool LaunchInstance(IWin32Window owner, string label, out string message)
+        {
+            string snapPath = Path.Combine(AccDir, label + ".json");
+            if (!File.Exists(snapPath)) { message = "存档不存在：" + label; return false; }
+            var snap = ReadAuthInfo(snapPath);
+            if (!snap.Valid) { message = "存档「" + label + "」不完整，无法启动"; return false; }
+
+            string exe = FindCodexExe();
+            if (string.IsNullOrEmpty(exe))
+            {
+                message = "找不到 codex.exe，请在「设置」中指定 Codex CLI 路径或设置环境变量 CODEX_EXE";
+                return false;
+            }
+
+            string homeDir = Path.Combine(InstDir, label);
+            Directory.CreateDirectory(homeDir);
+            string instAuth = Path.Combine(homeDir, "auth.json");
+            if (File.Exists(instAuth))
+            {
+                var inst = ReadAuthInfo(instAuth);
+                if (!string.IsNullOrEmpty(inst.AccountId) && string.Equals(inst.AccountId, snap.AccountId, StringComparison.OrdinalIgnoreCase))
+                    AtomicCopy(instAuth, snapPath);
+                else if (!string.IsNullOrEmpty(inst.AccountId))
+                {
+                    message = "实例目录中的登录身份与存档「" + label + "」不一致，已中止启动";
+                    return false;
+                }
+                else AtomicCopy(snapPath, instAuth);
+            }
+            else
+            {
+                AtomicCopy(snapPath, instAuth);
+            }
+            EnsureInstanceConfig(homeDir);
+
+            if (File.Exists(AuthPath))
+            {
+                var cur = ReadAuthInfo(AuthPath);
+                if (!string.IsNullOrEmpty(cur.AccountId) && string.Equals(cur.AccountId, snap.AccountId, StringComparison.OrdinalIgnoreCase))
+                {
+                    var ans = MessageBox.Show(owner,
+                        "「" + label + "」也是当前默认环境登录的账号。\n" +
+                        "同时在两处运行同一账号可能触发 token 刷新竞争。\n\n仍要启动独立 CLI 实例吗？",
+                        "同一账号已在默认环境使用", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+                    if (ans != DialogResult.Yes) { message = "已取消启动独立实例"; return false; }
+                }
+            }
+
+            var psi = new ProcessStartInfo
+            {
+                FileName = exe,
+                UseShellExecute = false,
+                WorkingDirectory = Environment.CurrentDirectory
+            };
+            psi.EnvironmentVariables["CODEX_HOME"] = homeDir;
+            StartDetached(psi);
+            message = "已启动独立 CLI 实例「" + label + "」";
+            return true;
+        }
+
+        public bool DeleteInstance(string label, out string message)
+        {
+            string dir = Path.Combine(InstDir, label);
+            if (!Directory.Exists(dir)) { message = "实例目录不存在"; return false; }
+            Directory.Delete(dir, true);
+            message = "已删除独立实例「" + label + "」（不影响账号存档）";
+            return true;
+        }
+
+        // ────────────────────────────── Python 协议助手定位与环境检测 ──────────────────────────────
+
+        public string FindHelperScript()
+        {
+            string env = Environment.GetEnvironmentVariable("CODEXPANEL_HELPER");
+            if (!string.IsNullOrEmpty(env))
+            {
+                if (File.Exists(env)) return env;
+                string p0 = Path.Combine(env, "codexpanel_helper.py");
+                if (File.Exists(p0)) return p0;
+            }
+            string p = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "helper", "codexpanel_helper.py");
+            if (File.Exists(p)) return p;
+            try
+            {
+                string exeDir = Path.GetDirectoryName(Application.ExecutablePath);
+                if (!string.IsNullOrEmpty(exeDir))
+                {
+                    p = Path.Combine(exeDir, "helper", "codexpanel_helper.py");
+                    if (File.Exists(p)) return p;
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        public Process StartPythonHelper(string script, out string error)
+        {
+            error = "";
+            var candidates = new List<KeyValuePair<string, string>>();
+            if (!string.IsNullOrEmpty(Settings.CustomPythonExe) && File.Exists(Settings.CustomPythonExe))
+                candidates.Add(new KeyValuePair<string, string>(Settings.CustomPythonExe, ""));
+            string env = Environment.GetEnvironmentVariable("CODEXPANEL_PYTHON");
+            if (!string.IsNullOrEmpty(env) && File.Exists(env))
+                candidates.Add(new KeyValuePair<string, string>(env, ""));
+            candidates.Add(new KeyValuePair<string, string>("python", ""));
+            candidates.Add(new KeyValuePair<string, string>("py", "-3"));
+            candidates.Add(new KeyValuePair<string, string>("python3", ""));
+
+            foreach (var c in candidates)
+            {
+                try
+                {
+                    var psi = new ProcessStartInfo
+                    {
+                        FileName = c.Key,
+                        Arguments = (c.Value.Length > 0 ? c.Value + " " : "") + "\"" + script + "\"",
+                        WorkingDirectory = Path.GetDirectoryName(script),
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                        RedirectStandardInput = true,
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true,
+                        StandardOutputEncoding = new UTF8Encoding(false),
+                        StandardErrorEncoding = new UTF8Encoding(false)
+                    };
+                    var p = Process.Start(psi);
+                    if (p != null) return p;
+                }
+                catch (Exception ex) { error = ex.Message; }
+            }
+            return null;
+        }
+
+        public static void KillProcessTree(Process proc)
+        {
+            if (proc == null) return;
+            try
+            {
+                if (proc.HasExited) return;
+                int pid = proc.Id;
+                try
+                {
+                    using (var tk = Process.Start(new ProcessStartInfo
+                    {
+                        FileName = "taskkill.exe",
+                        Arguments = "/PID " + pid + " /T /F",
+                        UseShellExecute = false,
+                        CreateNoWindow = true
+                    }))
+                    {
+                        if (tk != null) tk.WaitForExit(3000);
+                    }
+                }
+                catch { }
+                try { if (!proc.HasExited) proc.Kill(); } catch { }
+            }
+            catch { }
+        }
+
+        public PythonEnvInfo CheckPythonEnv()
+        {
+            var res = new PythonEnvInfo { Checked = true };
+            string script = FindHelperScript();
+            res.HelperPath = script ?? "";
+            if (string.IsNullOrEmpty(script))
+            {
+                res.Error = "未找到 helper\\codexpanel_helper.py";
+                return res;
+            }
+            string startErr;
+            var proc = StartPythonHelper(script, out startErr);
+            if (proc == null)
+            {
+                res.Error = "未找到可用的 Python：" + startErr;
+                return res;
+            }
+            try
+            {
+                using (proc)
+                {
+                    var errSb = new StringBuilder();
+                    proc.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e)
+                    {
+                        if (e.Data != null) lock (errSb) { errSb.AppendLine(e.Data); }
+                    };
+                    proc.BeginErrorReadLine();
+
+                    byte[] payload = new UTF8Encoding(false).GetBytes("{\"op\":\"check_env\"}");
+                    proc.StandardInput.BaseStream.Write(payload, 0, payload.Length);
+                    proc.StandardInput.BaseStream.Flush();
+                    proc.StandardInput.Close();
+
+                    string output = proc.StandardOutput.ReadToEnd();
+                    proc.WaitForExit(10000);
+                    string stderr;
+                    lock (errSb) { stderr = errSb.ToString(); }
+
+                    foreach (var line in (output ?? "").Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        try
+                        {
+                            var d = DeserializeDict(line);
+                            if (d != null && Str(d, "type") == "env")
+                            {
+                                res.Ready = BoolVal(d, "ok", false);
+                                res.PythonVersion = Str(d, "python_version") ?? "";
+                                res.PythonExe = Str(d, "python_exe") ?? "";
+                                res.CurlCffiVersion = Str(d, "curl_cffi") ?? "";
+                                res.PyOtpVersion = Str(d, "pyotp") ?? "";
+                                res.Error = Str(d, "error") ?? "";
+                                return res;
+                            }
+                        }
+                        catch { }
+                    }
+                    res.Error = !string.IsNullOrWhiteSpace(stderr) ? stderr.Trim() : "未收到环境检测输出";
+                }
+            }
+            catch (Exception ex)
+            {
+                res.Error = ex.Message;
+            }
+            return res;
+        }
+
+        // ────────────────────────────── 环境自检（Doctor） ──────────────────────────────
+
+        public List<string> FindCockpitLeftovers()
+        {
+            var leftovers = new List<string>();
+            try
+            {
+                if (!Directory.Exists(CodexHome)) return leftovers;
+                foreach (var f in Directory.GetFiles(CodexHome))
+                {
+                    string n = Path.GetFileName(f);
+                    if (n.StartsWith(".cockpit", StringComparison.OrdinalIgnoreCase) ||
+                        n.StartsWith("cockpit-", StringComparison.OrdinalIgnoreCase))
+                        leftovers.Add(n);
+                }
+            }
+            catch { }
+            return leftovers;
+        }
+
+        public int CleanCockpitLeftovers()
+        {
+            int n = 0;
+            foreach (var name in FindCockpitLeftovers())
+            {
+                try { File.Delete(Path.Combine(CodexHome, name)); n++; } catch { }
+            }
+            return n;
+        }
+
+        public List<DoctorItem> RunDoctorChecks(PythonEnvInfo pyEnv)
+        {
+            return RunDoctorChecks(pyEnv, null, null);
+        }
+
+        public List<DoctorItem> RunDoctorChecks(PythonEnvInfo pyEnv, List<AccountSnapshot> cachedSnaps, List<ClientProcessInfo> cachedRunning)
+        {
+            var items = new List<DoctorItem>();
+
+            // 1. 当前登录态
+            var cur = GetCurrentAuth();
+            if (cur != null && cur.Valid)
+            {
+                string exp = cur.ExpiresAt.HasValue ? cur.ExpiresAt.Value.ToString("yyyy-MM-dd HH:mm") : "未知";
+                bool expired = cur.ExpiresAt.HasValue && cur.ExpiresAt.Value < DateTime.Now;
+                items.Add(new DoctorItem
+                {
+                    Category = "登录态",
+                    Title = expired ? "当前登录 Token 已过期" : "当前登录态有效",
+                    Severity = expired ? CheckSeverity.Warn : CheckSeverity.Ok,
+                    Detail = (cur.Email ?? "（无邮箱）") + "  ·  套餐 " + (cur.Plan ?? "—").ToUpperInvariant() + "  ·  到期 " + exp
+                });
+            }
+            else
+            {
+                items.Add(new DoctorItem
+                {
+                    Category = "登录态",
+                    Title = "未检测到有效 auth.json",
+                    Severity = CheckSeverity.Warn,
+                    Detail = cur != null && cur.Error != null ? cur.Error : "请先在官方 Codex 客户端登录一个账号"
+                });
+            }
+
+            // 2. Codex 客户端进程
+            var running = cachedRunning ?? GetRunningClients();
+            if (running.Count > 0)
+            {
+                items.Add(new DoctorItem
+                {
+                    Category = "进程安全",
+                    Title = "检测到 " + running.Count + " 个 Codex 客户端正在运行",
+                    Severity = CheckSeverity.Warn,
+                    Detail = string.Join("，", running.Select(r => r.Display).ToArray()) + "（切换账号前建议完全退出）"
+                });
+            }
+            else
+            {
+                items.Add(new DoctorItem
+                {
+                    Category = "进程安全",
+                    Title = "无运行中的 Codex 客户端",
+                    Severity = CheckSeverity.Ok,
+                    Detail = "当前可安全执行账号切换与回滚操作"
+                });
+            }
+
+            // 3. config.toml 检查
+            if (File.Exists(ConfigPath))
+            {
+                try
+                {
+                    string cfg = File.ReadAllText(ConfigPath, Encoding.UTF8);
+                    var bad = new List<string>();
+                    var info = new List<string>();
+                    foreach (Match m in Regex.Matches(cfg, "(?mi)^\\s*(base_url|wire_api|model_provider|model)\\s*=\\s*\"([^\"]+)\""))
+                    {
+                        string k = m.Groups[1].Value, v = m.Groups[2].Value;
+                        if (k == "base_url" && Regex.IsMatch(v, "(?i)(localhost|127\\.0\\.0\\.1|::1)")) bad.Add("base_url=" + v);
+                        else if (k == "model_provider" || k == "model" || k == "wire_api") info.Add(k + "=" + v);
+                    }
+                    if (bad.Count > 0)
+                    {
+                        items.Add(new DoctorItem
+                        {
+                            Category = "配置安全（防降智）",
+                            Title = "config.toml 存在本地代理网关指向（高降智风险）",
+                            Severity = CheckSeverity.Error,
+                            Detail = string.Join("；", bad.ToArray()) + "（可能曾被反代工具改写，建议恢复官方直连）",
+                            ActionLabel = "安全恢复直连",
+                            ActionTag = "clean_hijack"
+                        });
+                    }
+                    else
+                    {
+                        items.Add(new DoctorItem
+                        {
+                            Category = "配置安全",
+                            Title = "config.toml 未见本地 base_url 劫持",
+                            Severity = CheckSeverity.Ok,
+                            Detail = info.Count > 0 ? string.Join("  ·  ", info.ToArray()) : "配置干净，本工具不修改 provider / base_url"
+                        });
+                    }
+                }
+                catch (Exception ex)
+                {
+                    items.Add(new DoctorItem { Category = "配置安全", Title = "config.toml 读取失败", Severity = CheckSeverity.Error, Detail = ex.Message });
+                }
+            }
+            else
+            {
+                items.Add(new DoctorItem { Category = "配置安全", Title = "尚未生成 config.toml", Severity = CheckSeverity.Info, Detail = "路径：" + ConfigPath });
+            }
+
+            // 4. Cockpit 残留
+            var leftovers = FindCockpitLeftovers();
+            if (leftovers.Count > 0)
+            {
+                items.Add(new DoctorItem
+                {
+                    Category = "环境清洁",
+                    Title = "发现 " + leftovers.Count + " 个 Cockpit 残留文件",
+                    Severity = CheckSeverity.Warn,
+                    Detail = string.Join("，", leftovers.ToArray()),
+                    ActionLabel = "清理残留",
+                    ActionTag = "clean_cockpit"
+                });
+            }
+            else
+            {
+                items.Add(new DoctorItem
+                {
+                    Category = "环境清洁",
+                    Title = "无 Cockpit 残留文件",
+                    Severity = CheckSeverity.Ok,
+                    Detail = "目录 " + CodexHome + " 整洁"
+                });
+            }
+
+            // 5. 账号存档健康度
+            AuthInfo dummy;
+            var snaps = cachedSnaps ?? LoadSnapshots(out dummy);
+            int invalid = snaps.Count(a => a.Info == null || !a.Info.Valid);
+            int expiredCnt = snaps.Count(a => a.IsExpired);
+            int dupCnt = snaps.Count(a => a.Warnings.Contains("重复身份"));
+            if (invalid > 0 || expiredCnt > 0 || dupCnt > 0)
+            {
+                var desc = new List<string> { "共 " + snaps.Count + " 个存档" };
+                if (invalid > 0) desc.Add("无效 " + invalid);
+                if (expiredCnt > 0) desc.Add("已过期 " + expiredCnt);
+                if (dupCnt > 0) desc.Add("重复身份 " + dupCnt);
+                items.Add(new DoctorItem
+                {
+                    Category = "存档健康",
+                    Title = "部分账号存档存在告警",
+                    Severity = CheckSeverity.Warn,
+                    Detail = string.Join(" · ", desc.ToArray()),
+                    ActionLabel = "打开存档目录",
+                    ActionTag = "open_accs"
+                });
+            }
+            else
+            {
+                items.Add(new DoctorItem
+                {
+                    Category = "存档健康",
+                    Title = "全部 " + snaps.Count + " 个账号存档正常",
+                    Severity = CheckSeverity.Ok,
+                    Detail = "未发现损坏、重复身份或已过期 Token"
+                });
+            }
+
+            // 6. Codex 桌面应用与 CLI
+            string desktopDisp;
+            string desktopTarget = FindCodexDesktopTarget(out desktopDisp);
+            string codexExe = FindCodexExe();
+            items.Add(new DoctorItem
+            {
+                Category = "客户端启动",
+                Title = !string.IsNullOrEmpty(desktopTarget) ? "已定位 Codex 桌面应用（支持一键无缝切号登录）" : "未检测到 Codex 桌面应用",
+                Severity = !string.IsNullOrEmpty(desktopTarget) ? CheckSeverity.Ok : CheckSeverity.Info,
+                Detail = (!string.IsNullOrEmpty(desktopTarget) ? desktopDisp : "未发现 MSIX 或桌面安装") +
+                         (!string.IsNullOrEmpty(codexExe) ? ("  ·  CLI: " + codexExe) : "  ·  未发现 codex.exe")
+            });
+
+            // 7. Python 协议助手环境
+            if (pyEnv != null && pyEnv.Checked)
+            {
+                items.Add(new DoctorItem
+                {
+                Category = "提AT/改2fa 助手",
+                    Title = pyEnv.Ready ? "Python 协议助手就绪" : "Python 协议助手缺少依赖或配置",
+                    Severity = pyEnv.Ready ? CheckSeverity.Ok : CheckSeverity.Warn,
+                    Detail = pyEnv.Ready
+                        ? ("Python " + pyEnv.PythonVersion + " · curl_cffi " + pyEnv.CurlCffiVersion + " · pyotp " + pyEnv.PyOtpVersion)
+                        : (pyEnv.Error + "  （执行：python -m pip install curl_cffi pyotp）"),
+                    ActionLabel = pyEnv.Ready ? "" : "复制安装命令",
+                    ActionTag = pyEnv.Ready ? "" : "copy_pip"
+                });
+            }
+
+            return items;
+        }
+
+        // ────────────────────────────── 防封号 / 防降智防护引擎 ──────────────────────────────
+
+        public void LoadSwitchLog()
+        {
+            lock (_stateLock)
+            {
+                _switchLog.Clear();
+                try
+                {
+                    if (!File.Exists(SwitchLogPath)) return;
+                    var parsed = NewJson().Deserialize<object>(File.ReadAllText(SwitchLogPath, Encoding.UTF8));
+                    var items = ToDictList(parsed);
+                    DateTime cutoff = DateTime.Now.AddDays(-7);
+                    foreach (var d in items)
+                    {
+                        DateTime ts;
+                        if (!DateTime.TryParse(Str(d, "ts") ?? "", CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out ts))
+                            continue;
+                        ts = ts.ToLocalTime();
+                        if (ts < cutoff) continue;
+                        _switchLog.Add(new SwitchRecord
+                        {
+                            Timestamp = ts,
+                            FromLabel = Str(d, "from") ?? "",
+                            ToLabel = Str(d, "to") ?? "",
+                            ToAccountId = Str(d, "to_id") ?? ""
+                        });
+                    }
+                }
+                catch { }
+            }
+        }
+
+        public void RecordSwitch(string fromLabel, string toLabel, string toAccountId)
+        {
+            lock (_stateLock)
+            {
+                _switchLog.Add(new SwitchRecord
+                {
+                    Timestamp = DateTime.Now,
+                    FromLabel = fromLabel ?? "",
+                    ToLabel = toLabel ?? "",
+                    ToAccountId = toAccountId ?? ""
+                });
+                DateTime cutoff = DateTime.Now.AddDays(-7);
+                _switchLog.RemoveAll(r => r.Timestamp < cutoff);
+                try
+                {
+                    var list = new List<Dictionary<string, object>>();
+                    foreach (var r in _switchLog)
+                    {
+                        var d = new Dictionary<string, object>();
+                        d["ts"] = r.Timestamp.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ");
+                        d["from"] = r.FromLabel;
+                        d["to"] = r.ToLabel;
+                        d["to_id"] = r.ToAccountId;
+                        list.Add(d);
+                    }
+                    AtomicWriteText(SwitchLogPath, NewJson().Serialize(list));
+                }
+                catch { }
+            }
+        }
+
+        public string CheckSwitchRiskWarning()
+        {
+            if (!Settings.EnableSwitchCooldownGuard) return null;
+            DateTime now = DateTime.Now;
+            int last10;
+            int secSinceLast = -1;
+            lock (_stateLock)
+            {
+                last10 = _switchLog.Count(r => (now - r.Timestamp).TotalMinutes <= 10.0);
+                if (_switchLog.Count > 0)
+                {
+                    var latest = _switchLog[_switchLog.Count - 1];
+                    secSinceLast = (int)Math.Max(0, (now - latest.Timestamp).TotalSeconds);
+                }
+            }
+            var reasons = new List<string>();
+            if (secSinceLast >= 0 && Settings.SwitchCooldownSeconds > 0 && secSinceLast < Settings.SwitchCooldownSeconds)
+                reasons.Add("距上次切号仅 " + secSinceLast + " 秒（建议冷却 " + Settings.SwitchCooldownSeconds + " 秒）");
+            if (last10 >= Settings.MaxSwitchesPer10Min)
+                reasons.Add("近 10 分钟内已切换 " + last10 + " 次（阈值 " + Settings.MaxSwitchesPer10Min + " 次）");
+            if (reasons.Count == 0) return null;
+            return "防封防降智频控提醒：\n• " + string.Join("\n• ", reasons.ToArray()) +
+                   "\n\n高频来回切号可能触发 OpenAI 异常风控或降智。\n确认要继续切换吗？";
+        }
+
+        public bool HasLocalConfigHijack(out string details)
+        {
+            details = "";
+            if (!File.Exists(ConfigPath)) return false;
+            try
+            {
+                string cfg = File.ReadAllText(ConfigPath, Encoding.UTF8);
+                var bad = new List<string>();
+                foreach (Match m in Regex.Matches(cfg, "(?mi)^\\s*base_url\\s*=\\s*\"([^\"]+)\""))
+                {
+                    string v = m.Groups[1].Value;
+                    if (Regex.IsMatch(v, "(?i)(localhost|127\\.0\\.0\\.1|::1)")) bad.Add(v);
+                }
+                if (bad.Count > 0)
+                {
+                    details = string.Join("；", bad.ToArray());
+                    return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        public bool CleanConfigHijack(out string message)
+        {
+            if (!File.Exists(ConfigPath)) { message = "config.toml 不存在"; return false; }
+            try
+            {
+                string raw = File.ReadAllText(ConfigPath, Encoding.UTF8);
+                string bak = ConfigPath + ".bak-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
+                File.Copy(ConfigPath, bak, true);
+
+                int count = 0;
+                string cleaned = Regex.Replace(raw, "(?mi)^(\\s*base_url\\s*=\\s*\"[^\"]*(?:localhost|127\\.0\\.0\\.1|::1)[^\"]*\")", delegate(Match m)
+                {
+                    count++;
+                    return "# [CodexPanel 已注释防降智] " + m.Groups[1].Value;
+                });
+                if (count == 0) { message = "未发现本地代理 base_url 劫持项"; return true; }
+                AtomicWriteText(ConfigPath, cleaned);
+                message = "已安全注释 " + count + " 处本地代理 base_url（原文件已备份为 " + Path.GetFileName(bak) + "）";
+                return true;
+            }
+            catch (Exception ex)
+            {
+                message = "修复失败：" + ex.Message;
+                return false;
+            }
+        }
+
+        public AntiBanReport EvaluateAntiBan(List<AccountSnapshot> snaps, QuotaData quota)
+        {
+            var r = new AntiBanReport();
+            int score = 100;
+
+            // 1. 原生直连检查（防降智）
+            string hijack;
+            if (HasLocalConfigHijack(out hijack))
+            {
+                r.SafeDirect = false;
+                r.HasConfigHijack = true;
+                r.HijackDetails = hijack;
+                score -= 35;
+                r.Advisories.Add("config.toml 指向本地反代网关（" + hijack + "），高降智风险，建议立即恢复直连");
+            }
+
+            // 2. 客户端进程锁（防 refresh_token 并发刷新碰撞）
+            var running = GetRunningClients();
+            r.RunningClientCount = running.Count;
+            if (running.Count > 0)
+            {
+                r.NoRunningClients = false;
+                score -= 15;
+                r.Advisories.Add("检测到 " + running.Count + " 个 Codex 客户端运行中，切号前请务必完全退出以防 Token 刷新碰撞");
+            }
+
+            // 3. 切号频率检查
+            DateTime now = DateTime.Now;
+            lock (_stateLock)
+            {
+                r.SwitchesLast10Min = _switchLog.Count(x => (now - x.Timestamp).TotalMinutes <= 10.0);
+                r.SwitchesToday = _switchLog.Count(x => x.Timestamp.Date == now.Date);
+                if (_switchLog.Count > 0)
+                    r.SecondsSinceLastSwitch = (int)Math.Max(0, (now - _switchLog[_switchLog.Count - 1].Timestamp).TotalSeconds);
+            }
+            if (r.SwitchesLast10Min >= Settings.MaxSwitchesPer10Min)
+            {
+                r.SwitchFreqSafe = false;
+                score -= 20;
+                r.Advisories.Add("近 10 分钟切换 " + r.SwitchesLast10Min + " 次，建议放缓切号频率");
+            }
+
+            // 4. 重复身份检查
+            if (snaps != null && snaps.Any(a => a.Warnings.Contains("重复身份")))
+            {
+                r.NoDuplicateIds = false;
+                score -= 10;
+                r.Advisories.Add("存档存在重复 account_id，建议清理重复副本");
+            }
+
+            // 5. 额度安全裕度（避免反复撞 429 限流）
+            if (quota != null)
+            {
+                double minRem = 100;
+                var activeSnap = snaps != null ? snaps.FirstOrDefault(a => a.IsActive) : null;
+                bool fiveHourApplies = activeSnap == null || activeSnap.HasFiveHourQuota;
+                if (fiveHourApplies && quota.FiveHour != null && !quota.FiveHour.IsResetPassed)
+                    minRem = Math.Min(minRem, quota.FiveHour.RemainingPercent);
+                if (quota.Weekly != null && !quota.Weekly.IsResetPassed)
+                    minRem = Math.Min(minRem, quota.Weekly.RemainingPercent);
+                if (minRem < 15)
+                {
+                    r.QuotaHealthy = false;
+                    score -= 15;
+                    r.Advisories.Add("当前额度余量偏低（" + Math.Round(minRem) + "%），建议提前轮换备用号以避免反复触发 429 限流/降智");
+                }
+            }
+
+            r.Score = Math.Max(0, Math.Min(100, score));
+            r.Level = r.Score >= 85 ? "安全防护" : (r.Score >= 60 ? "建议留意" : "存在风险");
+            return r;
+        }
+
+        public AccountSnapshot RecommendNextAccount(List<AccountSnapshot> snaps)
+        {
+            if (snaps == null || snaps.Count == 0) return null;
+            var candidates = snaps.Where(a => !a.IsActive && a.Info != null && a.Info.Valid && !a.IsExpired
+                && a.EffectiveStatusCode != "rate_limited"
+                && !string.Equals((a.Info.Plan ?? "").Trim(), "free", StringComparison.OrdinalIgnoreCase)).ToList();
+            if (candidates.Count == 0) return null;
+
+            List<SwitchRecord> logSnap;
+            lock (_stateLock) { logSnap = new List<SwitchRecord>(_switchLog); }
+
+            AccountSnapshot best = null;
+            double bestScore = double.MinValue;
+            foreach (var a in candidates)
+            {
+                double s = 0;
+                // 优先选未临近过期的
+                if (!a.IsExpiringSoon) s += 30;
+                // 优先选 Pro / Plus / Team
+                string plan = (a.Info.Plan ?? "").ToLowerInvariant();
+                if (plan == "pro") s += 15;
+                else if (plan == "plus" || plan == "team") s += 10;
+                // 优先选已知剩余额度高的（Pro 无 5h 窗口，按周额度满权重 1.0 计分）
+                if (a.HasFiveHourQuota)
+                {
+                    if (a.Meta != null && a.Meta.Cached5hUsed.HasValue)
+                        s += (100.0 - a.Meta.Cached5hUsed.Value) * 0.6;
+                    else s += 45; // 未知默认中性偏高
+                    if (a.Meta != null && a.Meta.CachedWeekUsed.HasValue)
+                        s += (100.0 - a.Meta.CachedWeekUsed.Value) * 0.4;
+                    else s += 30;
+                }
+                else
+                {
+                    if (a.Meta != null && a.Meta.CachedWeekUsed.HasValue)
+                        s += (100.0 - a.Meta.CachedWeekUsed.Value) * 1.0;
+                    else s += 75;
+                }
+                // 冷却加分：最近未切过的号优先
+                var lastUsed = logSnap.LastOrDefault(x => string.Equals(x.ToAccountId, a.Info.AccountId, StringComparison.OrdinalIgnoreCase));
+                if (lastUsed == null) s += 25;
+                else s += Math.Min(25, (DateTime.Now - lastUsed.Timestamp).TotalMinutes * 0.4);
+
+                if (s > bestScore) { bestScore = s; best = a; }
+            }
+            return best;
+        }
+
+        public ProxyCheckInfo CheckProxyExit(string proxy)
+        {
+            var info = new ProxyCheckInfo();
+            string script = FindHelperScript();
+            if (string.IsNullOrEmpty(script)) { info.Error = "找不到 helper\\codexpanel_helper.py"; return info; }
+            string err;
+            var proc = StartPythonHelper(script, out err);
+            if (proc == null) { info.Error = "无法启动 Python：" + err; return info; }
+            try
+            {
+                using (proc)
+                {
+                    proc.ErrorDataReceived += delegate { };
+                    proc.BeginErrorReadLine();
+                    var req = new Dictionary<string, object>();
+                    req["op"] = "check_proxy";
+                    req["proxy"] = (proxy ?? "").Trim();
+                    req["use_system_proxy"] = Settings.UseSystemProxy;
+                    byte[] bytes = new UTF8Encoding(false).GetBytes(NewJson().Serialize(req));
+                    proc.StandardInput.BaseStream.Write(bytes, 0, bytes.Length);
+                    proc.StandardInput.BaseStream.Flush();
+                    proc.StandardInput.Close();
+
+                    string output = proc.StandardOutput.ReadToEnd();
+                    proc.WaitForExit(20000);
+                    foreach (var line in (output ?? "").Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        try
+                        {
+                            var d = DeserializeDict(line);
+                            if (d == null) continue;
+                            string type = Str(d, "type");
+                            if (type == "fatal") { info.Error = Str(d, "error") ?? "依赖缺失"; return info; }
+                            if (type == "proxy_check")
+                            {
+                                info.Ok = BoolVal(d, "ok", false);
+                                info.Ip = Str(d, "ip") ?? "";
+                                info.Country = Str(d, "country") ?? "";
+                                info.City = Str(d, "city") ?? "";
+                                info.Org = Str(d, "org") ?? "";
+                                info.LatencyMs = IntVal(d, "latency_ms", 0);
+                                info.Restricted = BoolVal(d, "restricted", false);
+                                info.SuggestedLocale = Str(d, "suggested_locale") ?? "us";
+                                info.Warning = Str(d, "warning") ?? "";
+                                info.Error = Str(d, "error") ?? "";
+                                return info;
+                            }
+                        }
+                        catch { }
+                    }
+                    info.Error = "未收到检测响应";
+                }
+            }
+            catch (Exception ex) { info.Error = ex.Message; }
+            return info;
+        }
+
+        // 从本地 %CODEX_HOME%\models_cache.json 动态加载真实模型与推理强度挡位（缺失时回退内置最新模型目录）
+        public List<CodexModelSpec> LoadCodexModelCatalog()
+        {
+            var result = new List<CodexModelSpec>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            try
+            {
+                string cachePath = Path.Combine(CodexHome, "models_cache.json");
+                if (File.Exists(cachePath))
+                {
+                    var root = ReadJson(cachePath);
+                    var models = ToDictList(root != null && root.ContainsKey("models") ? root["models"] : null);
+                    foreach (var m in models)
+                    {
+                        string vis = (Str(m, "visibility") ?? "list").Trim().ToLowerInvariant();
+                        if (vis == "hide" || vis == "hidden") continue;
+                        string slug = (Str(m, "slug") ?? "").Trim();
+                        if (string.IsNullOrEmpty(slug) || !seen.Add(slug)) continue;
+                        var spec = new CodexModelSpec
+                        {
+                            Slug = slug,
+                            DisplayName = (Str(m, "display_name") ?? slug).Trim(),
+                            DefaultEffort = (Str(m, "default_reasoning_level") ?? "low").Trim().ToLowerInvariant()
+                        };
+                        object rawEffs;
+                        if (m.TryGetValue("supported_reasoning_levels", out rawEffs) && rawEffs != null)
+                        {
+                            var en = rawEffs as IEnumerable;
+                            if (en != null && !(rawEffs is string))
+                            {
+                                foreach (var it in en)
+                                {
+                                    string ef = "";
+                                    if (it is string) ef = ((string)it).Trim().ToLowerInvariant();
+                                    else
+                                    {
+                                        var d = it as Dictionary<string, object>;
+                                        if (d != null) ef = (Str(d, "effort") ?? "").Trim().ToLowerInvariant();
+                                    }
+                                    if (!string.IsNullOrEmpty(ef) && !spec.SupportedEfforts.Contains(ef))
+                                        spec.SupportedEfforts.Add(ef);
+                                }
+                            }
+                        }
+                        if (spec.SupportedEfforts.Count == 0)
+                            spec.SupportedEfforts.AddRange(new[] { "low", "medium", "high", "xhigh", "max" });
+                        result.Add(spec);
+                    }
+                }
+            }
+            catch { }
+
+            // 补齐/回退内置完整 Codex 模型与推理挡位清单
+            var defaults = new[]
+            {
+                new CodexModelSpec { Slug = "gpt-6.3-astra", DisplayName = "GPT-6.3-Astra", DefaultEffort = "low", SupportedEfforts = new List<string> { "low", "medium", "high", "xhigh", "max", "ultra", "persistent" } },
+                new CodexModelSpec { Slug = "gpt-6.2-astra", DisplayName = "GPT-6.2-Astra", DefaultEffort = "low", SupportedEfforts = new List<string> { "low", "medium", "high", "xhigh", "max", "ultra" } },
+                new CodexModelSpec { Slug = "gpt-6.2-sol",   DisplayName = "GPT-6.2-Sol",   DefaultEffort = "low", SupportedEfforts = new List<string> { "low", "medium", "high", "xhigh", "max", "ultra" } },
+                new CodexModelSpec { Slug = "gpt-6.1-terra", DisplayName = "GPT-6.1 Terra", DefaultEffort = "low", SupportedEfforts = new List<string> { "low", "medium", "high", "xhigh", "max", "ultra" } },
+                new CodexModelSpec { Slug = "gpt-6.1-sol",   DisplayName = "GPT-6.1-Sol",   DefaultEffort = "low", SupportedEfforts = new List<string> { "low", "medium", "high", "xhigh", "max", "ultra" } },
+                new CodexModelSpec { Slug = "gpt-6-astra",   DisplayName = "GPT-6-Astra",   DefaultEffort = "low", SupportedEfforts = new List<string> { "low", "medium", "high", "xhigh", "max", "ultra" } },
+                new CodexModelSpec { Slug = "gpt-6-sol",     DisplayName = "GPT-6-Sol",     DefaultEffort = "medium", SupportedEfforts = new List<string> { "low", "medium", "high", "xhigh", "max", "ultra" } },
+                new CodexModelSpec { Slug = "gpt-6-luna",    DisplayName = "GPT-6-Luna",    DefaultEffort = "medium", SupportedEfforts = new List<string> { "low", "medium", "high", "xhigh", "max" } },
+                new CodexModelSpec { Slug = "gpt-5.6-luna",  DisplayName = "GPT-5.6-Luna",  DefaultEffort = "medium", SupportedEfforts = new List<string> { "low", "medium", "high", "xhigh", "max" } }
+            };
+            foreach (var d in defaults)
+            {
+                if (seen.Add(d.Slug)) result.Add(d);
+            }
+            return result;
+        }
+    }
+}

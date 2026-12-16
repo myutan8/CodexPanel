@@ -1,0 +1,26 @@
+# build outputs / release artifacts
+dist/
+release/
+CodexPanel.exe
+
+# local previews that may contain real account data
+preview.png
+preview.private.png
+
+# never commit user credentials / snapshots / runtime data
+auth.json
+accs/
+panel/
+trash/
+instances/
+*.jsonl
+.codex/
+
+# python caches
+__pycache__/
+*.pyc
+
+# local runtime / backups / logs
+*.log
+.test-*
+test-output/

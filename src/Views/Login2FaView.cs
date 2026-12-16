@@ -1,0 +1,1848 @@
+// Views\Login2FaView.cs —— 账号登录提取 AT / 在线换绑 2FA 工作台（内置离线实时 TOTP、代理池、地区指纹对齐与防风控熔断）
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
+
+namespace CodexPanel
+{
+    internal sealed class Login2FaView : UserControl
+    {
+        readonly CodexService _svc;
+        readonly Action<string, Color> _toast;
+        readonly Action _notifyCountChanged;
+
+        readonly List<LoginAccount> _accounts = new List<LoginAccount>();
+        readonly List<LoginAccount> _filtered = new List<LoginAccount>();
+        readonly HashSet<string> _checkedEmails = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        readonly List<string> _lastRebindLines = new List<string>();
+        readonly HashSet<string> _confirmedThisRun = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        readonly Dictionary<string, string> _runOldSecrets = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        readonly StringBuilder _stderr = new StringBuilder();
+        readonly object _lock = new object();
+
+        TextBox _txtInput;
+        ModernInputBox _txtProxy;
+        ModernInputBox _txtSearch;
+        DarkDropdown _cmbFilter;
+        DarkDropdown _cmbLogoutMode;
+        DarkDropdown _cmbLocale;
+        DarkStepper _numDelayMin;
+        DarkStepper _numDelayMax;
+        DarkStepper _numCircuit;
+        DarkStepper _numWorkers;
+        CheckBox _chkClearChats;
+        DataGridView _grid;
+        TextBox _txtLog;
+        ModernProgressBar _progress;
+
+        ModernButton _btnImport;
+        ModernButton _btnClearCheck;
+        ModernButton _btnExtract;
+        ModernButton _btnToCodex;
+        ModernButton _btnRebind;
+        ModernButton _btnStop;
+        ModernButton _btnCheckProxy;
+        ModernButton _btnCopy;
+        ModernButton _btnExport;
+        ModernButton _btnDelete;
+        StatusPill _lblEnvBadge;
+        Label _lblProxyStatus;
+        SplitContainer _mainSplit;
+
+        System.Windows.Forms.Timer _totpTimer;
+        Process _proc;
+        bool _busy;
+        int _doneCount;
+        int _okCount;
+        int _totalCount;
+
+        public int AccountCount { get { return _accounts.Count; } }
+        public bool IsBusy { get { return _busy; } }
+
+        public Login2FaView(CodexService svc, Action<string, Color> toast, Action notifyCountChanged)
+        {
+            _svc = svc;
+            _toast = toast;
+            _notifyCountChanged = notifyCountChanged;
+            Dock = DockStyle.Fill;
+            BackColor = Theme.BgCanvas;
+
+            BuildUi();
+            LoadStore();
+            ApplySettingsToControls();
+            RefreshGrid();
+            CheckPythonEnvAsync();
+
+            _totpTimer = new System.Windows.Forms.Timer { Interval = 1000 };
+            _totpTimer.Tick += delegate { RefreshTotpColumn(); };
+            _totpTimer.Start();
+        }
+
+        void BuildUi()
+        {
+            var root = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                ColumnCount = 1,
+                RowCount = 5,
+                BackColor = Theme.BgCanvas,
+                Padding = Theme.Pad(18, 12, 18, 10)
+            };
+            Theme.EnableDoubleBuffer(root);
+            root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, Theme.S(54)));  // Header
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, Theme.S(188))); // Input + Anti-ban config split
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, Theme.S(46)));  // Toolbar
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, Theme.S(30)));  // Progress bar + selection cancel pill
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));           // Draggable Split: Grid + Log drawer
+
+            // 1. Header（双列自适应，副标题自动省略，彻底杜绝压右侧徽章）
+            var head = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                ColumnCount = 2,
+                RowCount = 2,
+                BackColor = Theme.BgCanvas,
+                Margin = new Padding(0),
+                Padding = new Padding(0)
+            };
+            head.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            head.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            head.RowStyles.Add(new RowStyle(SizeType.Absolute, Theme.S(28)));
+            head.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+
+            var title = new Label { Text = "提AT/改2fa", Font = Theme.FTitle, ForeColor = Theme.TextPrimary, Dock = DockStyle.Fill, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(0) };
+            var sub = new Label { Text = "账号登录 · 提取 AT · 换绑 2FA · 离线实时 6 位 TOTP · 代理池轮换与 429 自动熔断", Font = Theme.FTiny, ForeColor = Theme.TextMuted, Dock = DockStyle.Fill, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft, Margin = Theme.Pad(2, 0, 12, 0) };
+
+            var headRight = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Right,
+                AutoSize = true,
+                WrapContents = false,
+                BackColor = Theme.BgCanvas,
+                Padding = Theme.Pad(0, 6, 0, 0),
+                Margin = new Padding(0)
+            };
+            _lblEnvBadge = new StatusPill { Height = Theme.S(30), Margin = Theme.Pad(0, 1, 8, 0) };
+            _lblEnvBadge.SetState("检测 Python 助手…", Theme.BgInput, Theme.TextSecondary, Theme.BorderStrong);
+            _lblEnvBadge.Click += delegate { CheckPythonEnvAsync(); };
+
+            var btnAddOne = new ModernButton("+ 新增账号", ButtonVariant.Secondary, 90) { Height = Theme.S(32), Margin = Theme.Pad(0, 0, 6, 0) };
+            btnAddOne.Click += delegate { AddSingleAccount(); };
+            var btnHistory = new ModernButton("2FA 变更历史", ButtonVariant.Secondary, 102) { Height = Theme.S(32), Margin = new Padding(0) };
+            btnHistory.Click += delegate { ShowHistoryDialog(); };
+
+            headRight.Controls.Add(_lblEnvBadge);
+            headRight.Controls.Add(btnAddOne);
+            headRight.Controls.Add(btnHistory);
+
+            head.Controls.Add(title, 0, 0);
+            head.Controls.Add(sub, 0, 1);
+            head.Controls.Add(headRight, 1, 0);
+            head.SetRowSpan(headRight, 2);
+            root.Controls.Add(head, 0, 0);
+
+            // 2. 批量导入 + 防封风控配置双栏（圆角 Antigravity 卡片）
+            var topSplit = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                ColumnCount = 2,
+                RowCount = 1,
+                BackColor = Theme.BgCanvas,
+                Margin = Theme.Pad(0, 6, 0, 6)
+            };
+            topSplit.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 43));
+            topSplit.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 57));
+            topSplit.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+
+            // 左侧：批量粘贴圆角卡片
+            var leftInner = new Panel { Dock = DockStyle.Fill, BackColor = Theme.BgCard };
+            var leftTop = new Panel { Dock = DockStyle.Top, Height = Theme.S(22), BackColor = Theme.BgCard };
+            leftTop.Controls.Add(new Label
+            {
+                Text = "批量粘贴：邮箱----密码----2FA（每行一条）",
+                ForeColor = Theme.TextPrimary,
+                Font = Theme.FSmallBold,
+                AutoSize = true,
+                Location = new Point(0, Theme.S(1))
+            });
+            var lnkFile = new LinkLabel { Text = "从 .txt 导入", AutoSize = true, LinkColor = Theme.Sky, ActiveLinkColor = Theme.Emerald, Font = Theme.FTiny, Dock = DockStyle.Right, Padding = Theme.Pad(0, 2, 0, 0) };
+            lnkFile.Click += delegate { ImportFromFile(); };
+            leftTop.Controls.Add(lnkFile);
+
+            var leftHint = new Label
+            {
+                Text = "可选第4段 ----AT/代理 · 分隔兼容 : | Tab · 2FA 支持密钥/otpauth://",
+                ForeColor = Theme.TextMuted,
+                Font = Theme.FTiny,
+                Dock = DockStyle.Top,
+                Height = Theme.S(18),
+                AutoEllipsis = true,
+                TextAlign = ContentAlignment.MiddleLeft
+            };
+
+            _txtInput = new TextBox
+            {
+                Multiline = true,
+                ScrollBars = ScrollBars.Vertical,
+                Dock = DockStyle.Fill,
+                BackColor = Theme.BgInput,
+                ForeColor = Theme.TextPrimary,
+                BorderStyle = BorderStyle.None,
+                AcceptsReturn = true,
+                Font = Theme.FMonoSmall
+            };
+            var inputShell = Theme.WrapRoundedBox(_txtInput, Theme.BgInput, Theme.BorderStrong, 7, Theme.Pad(8, 6, 4, 6));
+            inputShell.Margin = Theme.Pad(0, 4, 0, 0);
+            leftInner.Controls.Add(inputShell);
+            leftInner.Controls.Add(leftHint);
+            leftInner.Controls.Add(leftTop);
+            var leftCard = Theme.WrapRoundedBox(leftInner, Theme.BgCard, Theme.Border, 10, Theme.Pad(12, 9, 12, 9));
+            leftCard.Margin = Theme.Pad(0, 0, 8, 0);
+
+            // 右侧：防封防风控代理与换绑策略圆角卡片（科学分行，高 DPI 零裁切！）
+            var rightInner = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                ColumnCount = 1,
+                RowCount = 5,
+                BackColor = Theme.BgCard,
+                Margin = new Padding(0)
+            };
+            rightInner.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            rightInner.RowStyles.Add(new RowStyle(SizeType.Absolute, Theme.S(34)));
+            rightInner.RowStyles.Add(new RowStyle(SizeType.Absolute, Theme.S(34)));
+            rightInner.RowStyles.Add(new RowStyle(SizeType.Absolute, Theme.S(34)));
+            rightInner.RowStyles.Add(new RowStyle(SizeType.Absolute, Theme.S(34)));
+            rightInner.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+
+            // Row A: 全局代理 + 检测出口 + 代理池
+            var rowA = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 1, BackColor = Theme.BgCard, Margin = new Padding(0) };
+            rowA.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            rowA.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            rowA.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            rowA.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            rowA.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            rowA.Controls.Add(new Label { Text = "全局代理", ForeColor = Theme.TextSecondary, Font = Theme.FTiny, AutoSize = true, Margin = Theme.Pad(0, 8, 6, 0) }, 0, 0);
+            _txtProxy = new ModernInputBox { Placeholder = "留空跟随系统代理，或填 host:port / socks5://", Dock = DockStyle.Fill, Margin = Theme.Pad(0, 2, 6, 2) };
+            _txtProxy.TextChanged += delegate { _svc.Settings.DefaultProxy = _txtProxy.Text.Trim(); };
+            _btnCheckProxy = new ModernButton("检测出口", ButtonVariant.Secondary, 72) { Height = Theme.S(28), Font = Theme.FTiny, Margin = Theme.Pad(0, 2, 6, 2) };
+            _btnCheckProxy.Click += delegate { CheckProxyAsync(); };
+            var btnPool = new ModernButton("代理池…", ButtonVariant.Secondary, 68) { Height = Theme.S(28), Font = Theme.FTiny, Margin = Theme.Pad(0, 2, 0, 2) };
+            btnPool.Click += delegate { EditProxyPool(); };
+            rowA.Controls.Add(_txtProxy, 1, 0);
+            rowA.Controls.Add(_btnCheckProxy, 2, 0);
+            rowA.Controls.Add(btnPool, 3, 0);
+            rightInner.Controls.Add(rowA, 0, 0);
+
+            // Row B: 指纹（默认自动跟随代理出口）+ 随机间隔(秒)（宽裕排布，零裁切）
+            var rowB = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, BackColor = Theme.BgCard, Margin = new Padding(0), Padding = Theme.Pad(0, 3, 0, 0) };
+            rowB.Controls.Add(new Label { Text = "指纹", ForeColor = Theme.TextSecondary, Font = Theme.FTiny, AutoSize = true, Margin = Theme.Pad(0, 6, 6, 0) });
+            _cmbLocale = new DarkDropdown { Size = Theme.Sz(124, 27), Font = Theme.FTiny, Margin = Theme.Pad(0, 0, 14, 0) };
+            _cmbLocale.SetItems(new[] { "自动（跟代理）", "us", "jp", "sg", "gb", "de", "tw", "hk" }, 0);
+            rowB.Controls.Add(_cmbLocale);
+
+            rowB.Controls.Add(new Label { Text = "随机间隔(秒)", ForeColor = Theme.TextSecondary, Font = Theme.FTiny, AutoSize = true, Margin = Theme.Pad(0, 6, 6, 0) });
+            _numDelayMin = new DarkStepper(0, 60, 3, 1) { Size = Theme.Sz(68, 27), Margin = Theme.Pad(0, 0, 4, 0) };
+            rowB.Controls.Add(_numDelayMin);
+            rowB.Controls.Add(new Label { Text = "~", ForeColor = Theme.TextMuted, Font = Theme.FTiny, AutoSize = true, Margin = Theme.Pad(0, 6, 4, 0) });
+            _numDelayMax = new DarkStepper(0, 120, 8, 1) { Size = Theme.Sz(68, 27), Margin = new Padding(0) };
+            rowB.Controls.Add(_numDelayMax);
+            rightInner.Controls.Add(rowB, 0, 1);
+
+            // Row C: 并发数 + 风控熔断（并排宽裕展示，完整显示减号/数字/加号！）
+            var rowW = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 5, RowCount = 1, BackColor = Theme.BgCard, Margin = new Padding(0), Padding = Theme.Pad(0, 3, 0, 0) };
+            rowW.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            rowW.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            rowW.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            rowW.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            rowW.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            rowW.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+
+            rowW.Controls.Add(new Label { Text = "并发数", ForeColor = Theme.TextSecondary, Font = Theme.FTiny, AutoSize = true, Margin = Theme.Pad(0, 6, 6, 0) }, 0, 0);
+            _numWorkers = new DarkStepper(1, 8, 1, 1) { Size = Theme.Sz(68, 27), Margin = Theme.Pad(0, 0, 14, 0) };
+            rowW.Controls.Add(_numWorkers, 1, 0);
+
+            rowW.Controls.Add(new Label { Text = "风控熔断", ForeColor = Theme.TextSecondary, Font = Theme.FTiny, AutoSize = true, Margin = Theme.Pad(0, 6, 6, 0) }, 2, 0);
+            _numCircuit = new DarkStepper(0, 10, 2, 1) { Size = Theme.Sz(68, 27), Margin = Theme.Pad(0, 0, 10, 0) };
+            rowW.Controls.Add(_numCircuit, 3, 0);
+
+            rowW.Controls.Add(new Label { Text = "1=串行，高并发建议配合代理池", ForeColor = Theme.TextMuted, Font = Theme.FTiny, Dock = DockStyle.Fill, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft, Margin = Theme.Pad(0, 0, 0, 2) }, 4, 0);
+            rightInner.Controls.Add(rowW, 0, 2);
+
+            // Row D: 换绑选项
+            var rowC = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, BackColor = Theme.BgCard, Margin = new Padding(0) };
+            rowC.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            rowC.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            rowC.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            rowC.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            _chkClearChats = new CheckBox { Text = "换绑后清理对话", Checked = true, AutoSize = true, ForeColor = Theme.TextPrimary, Font = Theme.FTiny, Margin = Theme.Pad(0, 6, 12, 0) };
+            rowC.Controls.Add(_chkClearChats, 0, 0);
+            rowC.Controls.Add(new Label { Text = "换绑会话", ForeColor = Theme.TextSecondary, Font = Theme.FTiny, AutoSize = true, Margin = Theme.Pad(0, 8, 6, 0) }, 1, 0);
+            _cmbLogoutMode = new DarkDropdown { Dock = DockStyle.Fill, Font = Theme.FTiny, Margin = Theme.Pad(0, 2, 0, 2) };
+            _cmbLogoutMode.SetItems(new[] { "全设备登出（推荐，清空旧会话更安全）", "保留最新会话（不登出，保留 AT）" }, 0);
+            rowC.Controls.Add(_cmbLogoutMode, 2, 0);
+            rightInner.Controls.Add(rowC, 0, 3);
+
+            // Row E: 提示（自动省略不裁字）
+            _lblProxyStatus = new Label
+            {
+                Text = "防风控建议：多号批处理建议配置代理池轮换 + 3~8s 随机间隔（指纹自动跟随代理出口或系统）",
+                ForeColor = Theme.TextMuted,
+                Font = Theme.FTiny,
+                Dock = DockStyle.Fill,
+                AutoEllipsis = true,
+                TextAlign = ContentAlignment.MiddleLeft
+            };
+            rightInner.Controls.Add(_lblProxyStatus, 0, 4);
+
+            var rightCard = Theme.WrapRoundedBox(rightInner, Theme.BgCard, Theme.Border, 10, Theme.Pad(12, 8, 12, 6));
+            rightCard.Margin = new Padding(0);
+
+            topSplit.Controls.Add(leftCard, 0, 0);
+            topSplit.Controls.Add(rightCard, 1, 0);
+            root.Controls.Add(topSplit, 0, 1);
+
+            // 3. 操作工具条（响应式 4 列 TableLayoutPanel：搜索框自动伸缩，624+ 勾选也永不挤压/重叠！）
+            var bar = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                ColumnCount = 4,
+                RowCount = 1,
+                BackColor = Theme.BgCanvas,
+                Margin = new Padding(0),
+                Padding = Theme.Pad(0, 4, 0, 2)
+            };
+            bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            bar.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+
+            _btnImport = new ModernButton("导入", ButtonVariant.Indigo, 62) { Height = Theme.S(32), Margin = Theme.Pad(0, 1, 6, 0) };
+            _btnImport.Click += delegate { ImportLines(); };
+            _txtSearch = new ModernInputBox { Placeholder = "搜索邮箱 / 备注…", Dock = DockStyle.Fill, MinimumSize = Theme.Sz(90, 32), Height = Theme.S(32), Margin = Theme.Pad(0, 1, 6, 1) };
+            _txtSearch.TextChanged += delegate { RefreshGridInternal(false); };
+            _cmbFilter = new DarkDropdown { Size = Theme.Sz(94, 32), Margin = Theme.Pad(0, 1, 8, 0) };
+            _cmbFilter.SetItems(new[] { "全部", "已有 AT", "未提取", "已换绑新 2FA", "失败", "Plus/Pro", "Free" }, 0);
+            _cmbFilter.SelectedIndexChanged += delegate { RefreshGridInternal(false); };
+
+            var barRight = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = false, BackColor = Theme.BgCanvas, Padding = new Padding(0), Margin = new Padding(0) };
+            _btnExtract = new ModernButton("提取 AT", ButtonVariant.Primary, 72) { Height = Theme.S(32), Margin = Theme.Pad(0, 1, 5, 0) };
+            _btnExtract.Click += delegate { RunOp("extract_at", SelectedAccounts()); };
+            _btnToCodex = new ModernButton("导入切号存档", ButtonVariant.Blue, 96) { Height = Theme.S(32), Margin = Theme.Pad(0, 1, 5, 0) };
+            _btnToCodex.Click += delegate { RunOp("codex_oauth_login", SelectedAccounts()); };
+            _btnRebind = new ModernButton("换绑 2FA", ButtonVariant.Amber, 76) { Height = Theme.S(32), Margin = Theme.Pad(0, 1, 5, 0) };
+            _btnRebind.Click += delegate { RunOp("rebind_2fa", SelectedAccounts()); };
+            _btnStop = new ModernButton("停止", ButtonVariant.Danger, 54) { Height = Theme.S(32), Margin = Theme.Pad(0, 1, 5, 0), Enabled = false, Visible = false };
+            _btnStop.Click += delegate { StopHelper(); };
+            _btnCopy = new ModernButton("复制 ▾", ButtonVariant.Secondary, 64) { Height = Theme.S(32), Margin = Theme.Pad(0, 1, 5, 0) };
+            _btnCopy.Click += delegate { ShowCopyMenu(); };
+            _btnExport = new ModernButton("导出 ▾", ButtonVariant.Secondary, 66) { Height = Theme.S(32), Margin = Theme.Pad(0, 1, 5, 0) };
+            _btnExport.Click += delegate { ShowExportMenu(); };
+            _btnDelete = new ModernButton("删除", ButtonVariant.Secondary, 54) { Height = Theme.S(32), Margin = Theme.Pad(0, 1, 0, 0) };
+            _btnDelete.Click += delegate { DeleteSelected(); };
+
+            barRight.Controls.Add(_btnExtract);
+            barRight.Controls.Add(_btnToCodex);
+            barRight.Controls.Add(_btnRebind);
+            barRight.Controls.Add(_btnStop);
+            barRight.Controls.Add(_btnCopy);
+            barRight.Controls.Add(_btnExport);
+            barRight.Controls.Add(_btnDelete);
+
+            bar.Controls.Add(_btnImport, 0, 0);
+            bar.Controls.Add(_txtSearch, 1, 0);
+            bar.Controls.Add(_cmbFilter, 2, 0);
+            bar.Controls.Add(barRight, 3, 0);
+            root.Controls.Add(bar, 0, 2);
+
+            // 4. 批处理进度条 + 独立勾选取消胶囊（无论选中 1 个还是 9999 个，取消键永不消失！）
+            var progRow = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                ColumnCount = 2,
+                RowCount = 1,
+                BackColor = Theme.BgCanvas,
+                Margin = Theme.Pad(0, 2, 0, 4),
+                Padding = new Padding(0)
+            };
+            progRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            progRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            progRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+
+            _progress = new ModernProgressBar { Dock = DockStyle.Fill, Margin = new Padding(0) };
+            _progress.SetProgress(0, 1, "就绪 · 勾选左侧邮箱（或按空格）批量提取 AT / 换绑 2FA / 导出 · 点击「实时 2FA 码」直接复制 · 可拖动下方分隔线调整日志高度", false);
+            _btnClearCheck = new ModernButton("已选 0 · ✕ 取消", ButtonVariant.Amber, 104)
+            {
+                PillShape = true,
+                Height = Theme.S(24),
+                Font = Theme.FTiny,
+                Margin = Theme.Pad(8, 0, 0, 0),
+                Visible = false
+            };
+            _btnClearCheck.Click += delegate { ClearChecks(); };
+
+            progRow.Controls.Add(_progress, 0, 0);
+            progRow.Controls.Add(_btnClearCheck, 1, 0);
+            root.Controls.Add(progRow, 0, 3);
+
+            // 5. 可自由拖动上下分隔栏：上方账号表格 + 下方加高终端日志抽屉
+            _mainSplit = new SplitContainer
+            {
+                Dock = DockStyle.Fill,
+                Orientation = Orientation.Horizontal,
+                BackColor = Theme.BgCanvas,
+                SplitterWidth = Theme.S(8),
+                FixedPanel = FixedPanel.Panel2,
+                Panel1MinSize = Theme.S(110),
+                Panel2MinSize = Theme.S(84),
+                Margin = new Padding(0)
+            };
+            _mainSplit.Panel1.BackColor = Theme.BgCanvas;
+            _mainSplit.Panel2.BackColor = Theme.BgCanvas;
+            _mainSplit.Paint += delegate(object s, PaintEventArgs e)
+            {
+                var g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                var sr = _mainSplit.SplitterRectangle;
+                float gw = Theme.Sf(44f), gh = Theme.Sf(3.2f);
+                float gx = sr.Left + (sr.Width - gw) / 2f;
+                float gy = sr.Top + (sr.Height - gh) / 2f;
+                using (var gp = Theme.RoundRect(new RectangleF(gx, gy, gw, gh), gh / 2f))
+                using (var br = new SolidBrush(Theme.BorderStrong))
+                    g.FillPath(br, gp);
+            };
+            bool splitInitDone = false;
+            _mainSplit.Resize += delegate
+            {
+                if (!splitInitDone && _mainSplit.Height > Theme.S(260))
+                {
+                    splitInitDone = true;
+                    int desiredLogH = Math.Max(Theme.S(148), (int)(_mainSplit.Height * 0.36));
+                    int dist = Math.Max(_mainSplit.Panel1MinSize, _mainSplit.Height - desiredLogH - _mainSplit.SplitterWidth);
+                    int maxDist = _mainSplit.Height - _mainSplit.Panel2MinSize - _mainSplit.SplitterWidth;
+                    if (dist <= maxDist) _mainSplit.SplitterDistance = dist;
+                }
+            };
+
+            // 5a. 账号表格（最左侧带全选/多选复选框）
+            var gridShell = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Border, Padding = new Padding(1) };
+            _grid = GridHelper.CreateDarkGrid(true);
+            var colChk = new DataGridViewTextBoxColumn
+            {
+                Name = "chk",
+                HeaderText = "",
+                Width = Theme.S(38),
+                MinimumWidth = Theme.S(34),
+                AutoSizeMode = DataGridViewAutoSizeColumnMode.None,
+                Resizable = DataGridViewTriState.False,
+                SortMode = DataGridViewColumnSortMode.NotSortable
+            };
+            _grid.Columns.Add(colChk);
+            _grid.Columns.Add(GridHelper.MakeCol("email", "邮箱", 195, true));
+            _grid.Columns.Add(GridHelper.MakeCol("plan", "套餐", 66, true));
+            _grid.Columns.Add(GridHelper.MakeCol("totp", "实时 2FA 码", 136, false));
+            _grid.Columns.Add(GridHelper.MakeCol("at", "Access Token", 150, false));
+            _grid.Columns.Add(GridHelper.MakeCol("exp", "AT 到期", 140, true));
+            _grid.Columns.Add(GridHelper.MakeCol("proxy", "代理 / 地区", 102, false));
+            _grid.Columns.Add(GridHelper.MakeCol("msg", "状态 / 阶段", 172, false));
+
+            _grid.CellFormatting += Grid_CellFormatting;
+            _grid.CellPainting += Grid_CellPainting;
+            _grid.ColumnHeaderMouseClick += delegate(object s, DataGridViewCellMouseEventArgs e)
+            {
+                if (e.ColumnIndex == 0 && e.Button == MouseButtons.Left) ToggleCheckAllVisible();
+            };
+            _grid.CellMouseClick += delegate(object s, DataGridViewCellMouseEventArgs e)
+            {
+                if (e.RowIndex < 0 || e.Button != MouseButtons.Left) return;
+                var a = _grid.Rows[e.RowIndex].Tag as LoginAccount;
+                if (a == null) return;
+                if (e.ColumnIndex == 0) ToggleRowCheck(a.Email, e.RowIndex);
+                else if (e.ColumnIndex == 3) CopyLiveTotp(a);
+            };
+            _grid.CellDoubleClick += delegate(object s, DataGridViewCellEventArgs e)
+            {
+                if (e.RowIndex < 0 || e.ColumnIndex == 0) return;
+                var a = _grid.Rows[e.RowIndex].Tag as LoginAccount;
+                if (a != null) EditAccount(a);
+            };
+            _grid.KeyDown += delegate(object s, KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Space && _grid.CurrentRow != null)
+                {
+                    e.Handled = true;
+                    var a = _grid.CurrentRow.Tag as LoginAccount;
+                    if (a != null) ToggleRowCheck(a.Email, _grid.CurrentRow.Index);
+                }
+            };
+
+            var ctx = Theme.CreateDarkMenu();
+            ctx.Items.Add("复制实时 6 位 2FA 验证码", null, delegate { var a = SelectedAccounts().FirstOrDefault(); if (a != null) CopyLiveTotp(a); });
+            ctx.Items.Add("复制纯 AT（access_token）", null, delegate { CopyAt(); });
+            ctx.Items.Add("复制素材行（邮箱----密码----最新2FA）", null, delegate { CopyLines(false); });
+            ctx.Items.Add("复制完整素材（邮箱----密码----最新2FA----AT）", null, delegate { CopyLines(true); });
+            ctx.Items.Add(new ToolStripSeparator());
+            ctx.Items.Add("编辑账号 / 专属代理…", null, delegate { var a = SelectedAccounts().FirstOrDefault(); if (a != null) EditAccount(a); });
+            ctx.Items.Add("提取选中账号 AT", null, delegate { RunOp("extract_at", SelectedAccounts()); });
+            ctx.Items.Add("一键登录并导入为 Codex 切号存档 (OAuth)", null, delegate { RunOp("codex_oauth_login", SelectedAccounts()); });
+            ctx.Items.Add("换绑选中账号 2FA", null, delegate { RunOp("rebind_2fa", SelectedAccounts()); });
+            ctx.Items.Add("打开导出中心（全格式 AT + 账号密码/新 2FA）…", null, delegate { OpenExportDialog(); });
+            ctx.Items.Add(new ToolStripSeparator());
+            ctx.Items.Add("移入回收站", null, delegate { DeleteSelected(); });
+            _grid.ContextMenuStrip = ctx;
+
+            gridShell.Controls.Add(_grid);
+            _mainSplit.Panel1.Controls.Add(gridShell);
+
+            // 5b. 终端日志抽屉（圆角卡片 + 拖动提示 + 导出/清空日志）
+            var logInner = new Panel { Dock = DockStyle.Fill, BackColor = Theme.BgTerminal };
+            var logHead = new Panel { Dock = DockStyle.Top, Height = Theme.S(28), BackColor = Theme.BgHeader };
+            logHead.Paint += delegate(object s, PaintEventArgs e)
+            {
+                using (var pen = new Pen(Theme.Border, 1f))
+                    e.Graphics.DrawLine(pen, 0, logHead.Height - 1, logHead.Width, logHead.Height - 1);
+            };
+            logHead.Controls.Add(new Label { Text = "  协议执行日志  ·  拖动上方横条可自由伸缩", ForeColor = Theme.TextSecondary, Font = Theme.FTiny, AutoSize = true, Location = new Point(Theme.S(4), Theme.S(6)) });
+            var logLinks = new FlowLayoutPanel { Dock = DockStyle.Right, AutoSize = true, WrapContents = false, BackColor = Theme.BgHeader, Padding = Theme.Pad(0, 5, 10, 0), Margin = new Padding(0) };
+            var btnExportLog = new LinkLabel { Text = "导出日志", LinkColor = Theme.Sky, ActiveLinkColor = Theme.Emerald, Font = Theme.FTiny, AutoSize = true, Margin = Theme.Pad(0, 0, 12, 0) };
+            btnExportLog.Click += delegate { ExportLog(); };
+            var btnClearLog = new LinkLabel { Text = "清空日志", LinkColor = Theme.TextMuted, ActiveLinkColor = Theme.Sky, Font = Theme.FTiny, AutoSize = true, Margin = new Padding(0) };
+            btnClearLog.Click += delegate { _txtLog.Clear(); };
+            logLinks.Controls.Add(btnExportLog);
+            logLinks.Controls.Add(btnClearLog);
+            logHead.Controls.Add(logLinks);
+
+            _txtLog = new TextBox
+            {
+                Multiline = true,
+                ReadOnly = true,
+                ScrollBars = ScrollBars.Vertical,
+                Dock = DockStyle.Fill,
+                BackColor = Theme.BgTerminal,
+                ForeColor = Theme.FgTerminal,
+                BorderStyle = BorderStyle.None,
+                Font = Theme.FMonoSmall
+            };
+            var logBodyPad = new Panel { Dock = DockStyle.Fill, BackColor = Theme.BgTerminal, Padding = Theme.Pad(8, 5, 4, 4) };
+            logBodyPad.Controls.Add(_txtLog);
+            logInner.Controls.Add(logBodyPad);
+            logInner.Controls.Add(logHead);
+            var logCard = Theme.WrapRoundedBox(logInner, Theme.BgTerminal, Theme.BorderStrong, 8, new Padding(1));
+            _mainSplit.Panel2.Controls.Add(logCard);
+
+            root.Controls.Add(_mainSplit, 0, 4);
+
+            Controls.Add(root);
+        }
+
+        void ApplySettingsToControls()
+        {
+            _txtProxy.Text = _svc.Settings.DefaultProxy ?? "";
+            string loc = _svc.Settings.DefaultLocale ?? "auto";
+            if (string.IsNullOrEmpty(loc) || string.Equals(loc, "auto", StringComparison.OrdinalIgnoreCase)) _cmbLocale.SelectedIndex = 0;
+            else { _cmbLocale.SelectedIndex = 0; _cmbLocale.SelectByValue(loc); }
+            _numDelayMin.Value = Math.Max(0, Math.Min(60, (int)Math.Round(_svc.Settings.DelayMinSeconds)));
+            _numDelayMax.Value = Math.Max(_numDelayMin.Value, Math.Min(120, (int)Math.Round(_svc.Settings.DelayMaxSeconds)));
+            _numCircuit.Value = Math.Max(0, Math.Min(10, _svc.Settings.CircuitBreakerLimit));
+            _numWorkers.Value = Math.Max(1, Math.Min(8, _svc.Settings.Workers));
+            _chkClearChats.Checked = _svc.Settings.RebindClearChats;
+            _cmbLogoutMode.SelectedIndex = _svc.Settings.RebindKeepSession ? 1 : 0;
+        }
+
+        void PersistOptions()
+        {
+            _svc.Settings.DefaultProxy = _txtProxy.Text.Trim();
+            _svc.Settings.DefaultLocale = _cmbLocale.SelectedIndex <= 0 ? "auto" : (_cmbLocale.SelectedText ?? "auto");
+            _svc.Settings.DelayMinSeconds = _numDelayMin.Value;
+            _svc.Settings.DelayMaxSeconds = Math.Max(_numDelayMin.Value, _numDelayMax.Value);
+            _svc.Settings.CircuitBreakerLimit = _numCircuit.Value;
+            _svc.Settings.Workers = _numWorkers.Value;
+            _svc.Settings.RebindClearChats = _chkClearChats.Checked;
+            _svc.Settings.RebindKeepSession = _cmbLogoutMode.SelectedIndex == 1;
+            _svc.SaveSettings();
+        }
+
+        public void FocusSearch()
+        {
+            if (_txtSearch != null) _txtSearch.Focus();
+        }
+
+        public void RefreshPrivacyMask()
+        {
+            RefreshEnvBadgeTheme();
+            RefreshGridInternal(false);
+        }
+
+        string _envText = "检测 Python 助手…";
+        int _envState; // 0=checking, 1=ready, 2=warn
+
+        void RefreshEnvBadgeTheme()
+        {
+            if (_lblEnvBadge == null) return;
+            if (_envState == 1) _lblEnvBadge.SetState(_envText, Theme.EmeraldBg, Theme.Emerald, Theme.EmeraldBorder);
+            else if (_envState == 2) _lblEnvBadge.SetState(_envText, Theme.AmberBg, Theme.Amber, Theme.AmberBorder);
+            else _lblEnvBadge.SetState(_envText, Theme.BgInput, Theme.TextSecondary, Theme.BorderStrong);
+        }
+
+        public void ReloadFromStore()
+        {
+            if (_busy) return;
+            LoadStore();
+            RefreshGridInternal(false);
+        }
+
+        // ────────────────────────────── Python 环境与代理检测 ──────────────────────────────
+
+        public void CheckPythonEnvAsync()
+        {
+            _envState = 0;
+            _envText = "正在检测 Python 助手…";
+            RefreshEnvBadgeTheme();
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                var env = _svc.CheckPythonEnv();
+                Ui(delegate
+                {
+                    if (env.Ready)
+                    {
+                        _envState = 1;
+                        _envText = "● Python " + env.PythonVersion + " 就绪";
+                    }
+                    else
+                    {
+                        _envState = 2;
+                        _envText = "▲ 缺少 Python/依赖（点击重试）";
+                    }
+                    RefreshEnvBadgeTheme();
+                });
+            });
+        }
+
+        void CheckProxyAsync()
+        {
+            string proxy = _txtProxy.Text.Trim();
+            _btnCheckProxy.Enabled = false;
+            _lblProxyStatus.ForeColor = Theme.Sky;
+            _lblProxyStatus.Text = "正在检测出口 IP 与地区…";
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                var info = _svc.CheckProxyExit(proxy);
+                Ui(delegate
+                {
+                    _btnCheckProxy.Enabled = true;
+                    if (!info.Ok)
+                    {
+                        _lblProxyStatus.ForeColor = Theme.Red;
+                        _lblProxyStatus.Text = "出口检测失败：" + info.Error;
+                        AppendLog("代理检测失败：" + info.Error);
+                        return;
+                    }
+                    string summary = "出口 " + info.Ip + " · " + info.Country +
+                                     (string.IsNullOrEmpty(info.City) ? "" : "/" + info.City) +
+                                     " · " + info.LatencyMs + "ms" +
+                                     (string.IsNullOrEmpty(info.Org) ? "" : " · " + info.Org);
+                    if (!string.IsNullOrEmpty(info.Warning))
+                    {
+                        _lblProxyStatus.ForeColor = info.Restricted ? Theme.Red : Theme.Amber;
+                        _lblProxyStatus.Text = "⚠ " + info.Warning;
+                    }
+                    else
+                    {
+                        _lblProxyStatus.ForeColor = Theme.Emerald;
+                        _lblProxyStatus.Text = "✓ " + summary + "（建议指纹 " + info.SuggestedLocale + "）";
+                    }
+                    AppendLog("代理检测完成：" + summary + (string.IsNullOrEmpty(info.Warning) ? "" : " | " + info.Warning));
+                });
+            });
+        }
+
+        void EditProxyPool()
+        {
+            using (var f = new Form
+            {
+                Text = "防封代理池配置",
+                ClientSize = Theme.Sz(600, 390),
+                MinimumSize = Theme.Sz(500, 320),
+                StartPosition = FormStartPosition.CenterParent,
+                BackColor = Theme.BgCanvas,
+                ForeColor = Theme.TextPrimary,
+                Font = Theme.FBody,
+                AutoScaleMode = AutoScaleMode.None
+            })
+            {
+                Theme.ApplyDarkTitleBar(f);
+                Theme.ApplyDialogIcon(f);
+
+                var head = Theme.CreateDialogHeader("防封代理池配置",
+                    "每行一个代理（host:port:user:pass / http:// / socks5://），批处理多号时自动轮换出口 IP", null);
+
+                var tb = new TextBox
+                {
+                    Multiline = true,
+                    ScrollBars = ScrollBars.Vertical,
+                    AcceptsReturn = true,
+                    BackColor = Theme.BgTerminal,
+                    ForeColor = Theme.TextPrimary,
+                    BorderStyle = BorderStyle.None,
+                    Font = Theme.FMono,
+                    Text = _svc.Settings.ProxyPoolText ?? ""
+                };
+                var host = new Panel { Dock = DockStyle.Fill, Padding = Theme.Pad(18, 14, 18, 14), BackColor = Theme.BgCanvas };
+                host.Controls.Add(Theme.WrapRoundedBox(tb, Theme.BgTerminal, Theme.BorderStrong, 9, Theme.Pad(12, 10, 8, 10)));
+
+                var footer = Theme.CreateDialogFooter(62);
+                var flow = new FlowLayoutPanel { Dock = DockStyle.Right, AutoSize = true, WrapContents = false, BackColor = Theme.BgSidebar, Margin = new Padding(0), Padding = new Padding(0) };
+                var save = new ModernButton("保存代理池", ButtonVariant.Primary, 104) { CornerRadius = 8, Height = Theme.S(34), Margin = Theme.Pad(0, 0, 10, 0) };
+                save.Click += delegate
+                {
+                    _svc.Settings.ProxyPoolText = tb.Text.Trim();
+                    _svc.SaveSettings();
+                    int cnt = GetProxyPool().Count;
+                    _toast(cnt > 0 ? ("已保存代理池：" + cnt + " 条代理") : "已清空代理池", Theme.Emerald);
+                    f.Close();
+                };
+                var cancel = new ModernButton("取消", ButtonVariant.Secondary, 78) { CornerRadius = 8, Height = Theme.S(34), Margin = new Padding(0) };
+                cancel.Click += delegate { f.Close(); };
+                flow.Controls.Add(save);
+                flow.Controls.Add(cancel);
+                footer.Controls.Add(flow);
+
+                f.Controls.Add(host);
+                f.Controls.Add(head);
+                f.Controls.Add(footer);
+                f.ShowDialog(FindForm());
+            }
+        }
+
+        List<string> GetProxyPool()
+        {
+            var list = new List<string>();
+            foreach (var raw in (_svc.Settings.ProxyPoolText ?? "").Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string line = raw.Trim();
+                if (line.Length > 0 && !line.StartsWith("#")) list.Add(line);
+            }
+            return list;
+        }
+
+        // ────────────────────────────── 存储读写 ──────────────────────────────
+
+        void LoadStore()
+        {
+            _accounts.Clear();
+            _accounts.AddRange(_svc.LoadLoginAccounts());
+        }
+
+        void SaveStore()
+        {
+            try { _svc.SaveLoginAccounts(_accounts); }
+            catch (Exception ex) { AppendLog("保存账号列表失败：" + ex.Message); }
+        }
+
+        void AppendHistory(string tag, LoginAccount a, string oldSecret, string newSecret)
+        {
+            try
+            {
+                _svc.EnsureDirs();
+                string line = "[" + NowText() + "] [" + tag + "] " + a.Email + " | " + oldSecret + " -> " + newSecret +
+                              " | line=" + a.Email + "----" + a.Password + "----" + newSecret + "\r\n";
+                File.AppendAllText(_svc.HistoryPath, line, new UTF8Encoding(false));
+            }
+            catch { }
+        }
+
+        // ────────────────────────────── 列表渲染与离线 TOTP 刷新 ──────────────────────────────
+
+        public void RefreshGrid() { RefreshGridInternal(true); }
+
+        void RefreshGridInternal(bool notify)
+        {
+            string kw = (_txtSearch.Text ?? "").Trim().ToLowerInvariant();
+            int mode = _cmbFilter.SelectedIndex;
+            _filtered.Clear();
+
+            foreach (var a in _accounts)
+            {
+                if (mode == 1 && string.IsNullOrEmpty(a.AccessToken)) continue;
+                if (mode == 2 && !string.IsNullOrEmpty(a.AccessToken)) continue;
+                if (mode == 3 && string.IsNullOrEmpty(a.LastRebindAt) && (a.Message ?? "").IndexOf("换绑成功", StringComparison.Ordinal) < 0) continue;
+                if (mode == 4 && (a.Message ?? "").IndexOf("失败", StringComparison.Ordinal) < 0) continue;
+                if (mode == 5)
+                {
+                    string p = (a.Plan ?? "").ToLowerInvariant();
+                    if (p != "plus" && p != "pro" && p != "team") continue;
+                }
+                if (mode == 6)
+                {
+                    string p = (a.Plan ?? "").ToLowerInvariant();
+                    if (p != "free") continue;
+                }
+                if (kw.Length > 0)
+                {
+                    string hay = ((a.Email ?? "") + " " + (a.Note ?? "") + " " + (a.Message ?? "") + " " + (a.Plan ?? "")).ToLowerInvariant();
+                    if (hay.IndexOf(kw, StringComparison.Ordinal) < 0) continue;
+                }
+                _filtered.Add(a);
+            }
+
+            var validEmails = new HashSet<string>(_accounts.Select(x => x.Email ?? ""), StringComparer.OrdinalIgnoreCase);
+            _checkedEmails.RemoveWhere(e => !validEmails.Contains(e));
+
+            bool mask = _svc.Settings.PrivacyMode;
+            bool hasProxyPool = GetProxyPool().Count > 0;
+            _grid.SuspendLayout();
+            _grid.Rows.Clear();
+            foreach (var a in _filtered)
+            {
+                int rem;
+                string code = TotpEngine.GenerateCode(a.TotpSecret, out rem);
+                string totpDisplay = string.IsNullOrEmpty(code)
+                    ? "—"
+                    : (mask ? ("••• ••• · " + rem + "s") : (code.Insert(3, " ") + " · " + rem + "s"));
+                string exp = string.IsNullOrEmpty(a.AtExpires) ? "—" : a.AtExpires.Replace("T", " ").Replace("Z", "");
+                if (exp.Length > 16) exp = exp.Substring(0, 16);
+                string proxyInfo = !string.IsNullOrEmpty(a.Proxy) ? "专属代理" : (hasProxyPool ? "代理池" : "全局");
+                if (!string.IsNullOrEmpty(a.Locale)) proxyInfo += " · " + a.Locale;
+                string statusText = FormatStatusText(a);
+
+                int i = _grid.Rows.Add(
+                    "",
+                    PrivacyHelper.MaskEmail(a.Email, mask),
+                    string.IsNullOrEmpty(a.Plan) ? "—" : a.Plan.ToUpperInvariant(),
+                    totpDisplay,
+                    PrivacyHelper.MaskToken(a.AccessToken, mask),
+                    exp,
+                    proxyInfo,
+                    statusText);
+                _grid.Rows[i].Tag = a;
+            }
+            _grid.ResumeLayout();
+            _grid.InvalidateCell(0, -1);
+            UpdateCheckToolbar();
+            if (notify && _notifyCountChanged != null) _notifyCountChanged();
+        }
+
+        static string FormatStatusText(LoginAccount a)
+        {
+            if (a == null) return "";
+            string statusText = !string.IsNullOrEmpty(a.LiveStage) ? ("⟳ " + a.LiveStage) : (a.Message ?? "");
+            if (!string.IsNullOrEmpty(a.LastRebindAt) && statusText.IndexOf("换绑", StringComparison.Ordinal) < 0)
+                statusText = "✓新2FA · " + statusText;
+            if (!string.IsNullOrEmpty(a.Note)) statusText = "[" + Trunc(a.Note, 16) + "] " + statusText;
+            return statusText;
+        }
+
+        void UpdateLiveStageInGrid(LoginAccount a)
+        {
+            if (a == null || _grid == null) return;
+            foreach (DataGridViewRow row in _grid.Rows)
+            {
+                if (ReferenceEquals(row.Tag, a))
+                {
+                    row.Cells[7].Value = FormatStatusText(a);
+                    _grid.InvalidateCell(7, row.Index);
+                    return;
+                }
+            }
+        }
+
+        void ToggleRowCheck(string email, int rowIndex)
+        {
+            if (string.IsNullOrEmpty(email)) return;
+            if (_checkedEmails.Contains(email)) _checkedEmails.Remove(email);
+            else _checkedEmails.Add(email);
+            if (rowIndex >= 0 && rowIndex < _grid.Rows.Count) _grid.InvalidateRow(rowIndex);
+            _grid.InvalidateCell(0, -1);
+            UpdateCheckToolbar();
+        }
+
+        void ToggleCheckAllVisible()
+        {
+            if (_filtered.Count == 0) return;
+            bool all = _filtered.All(a => _checkedEmails.Contains(a.Email));
+            foreach (var a in _filtered)
+            {
+                if (all) _checkedEmails.Remove(a.Email);
+                else _checkedEmails.Add(a.Email);
+            }
+            _grid.Invalidate();
+            UpdateCheckToolbar();
+        }
+
+        void ClearChecks()
+        {
+            _checkedEmails.Clear();
+            _grid.Invalidate();
+            UpdateCheckToolbar();
+        }
+
+        void UpdateCheckToolbar()
+        {
+            int n = _checkedEmails.Count;
+            if (_btnClearCheck != null)
+            {
+                _btnClearCheck.Visible = n > 0;
+                if (n > 0) _btnClearCheck.Text = "已勾选 " + n + " 个 · ✕ 取消";
+            }
+            if (_btnDelete != null)
+            {
+                _btnDelete.Variant = n > 0 ? ButtonVariant.Danger : ButtonVariant.Secondary;
+                _btnDelete.Text = n > 0 ? ("删除(" + n + ")") : "删除";
+            }
+            if (_btnExport != null)
+            {
+                _btnExport.Text = n > 0 ? ("导出(" + n + ") ▾") : "导出 ▾";
+            }
+        }
+
+        void RefreshTotpColumn()
+        {
+            if (!Visible || _grid == null || _grid.Rows.Count == 0) return;
+            bool mask = _svc.Settings.PrivacyMode;
+            foreach (DataGridViewRow row in _grid.Rows)
+            {
+                var a = row.Tag as LoginAccount;
+                if (a == null || string.IsNullOrEmpty(a.TotpSecret)) continue;
+                int rem;
+                string code = TotpEngine.GenerateCode(a.TotpSecret, out rem);
+                if (!string.IsNullOrEmpty(code))
+                {
+                    row.Cells[3].Value = mask ? ("••• ••• · " + rem + "s") : (code.Insert(3, " ") + " · " + rem + "s");
+                    row.Cells[3].Style.ForeColor = rem <= 5 ? Theme.Amber : Theme.Emerald;
+                }
+            }
+        }
+
+        void Grid_CellFormatting(object sender, DataGridViewCellFormattingEventArgs e)
+        {
+            if (e.RowIndex < 0 || e.RowIndex >= _grid.Rows.Count) return;
+            var a = _grid.Rows[e.RowIndex].Tag as LoginAccount;
+            if (a == null) return;
+            bool isChecked = _checkedEmails.Contains(a.Email);
+            if (isChecked)
+            {
+                e.CellStyle.BackColor = Theme.BgCheckedRow;
+                e.CellStyle.SelectionBackColor = Theme.BgCheckedRowSel;
+            }
+            if (e.ColumnIndex == 3)
+            {
+                e.CellStyle.Font = Theme.FMonoBold;
+                e.CellStyle.ForeColor = Theme.Emerald;
+            }
+            else if (e.ColumnIndex == 4)
+            {
+                e.CellStyle.Font = Theme.FMonoSmall;
+                e.CellStyle.ForeColor = string.IsNullOrEmpty(a.AccessToken) ? Theme.TextMuted : Theme.TextSecondary;
+            }
+            else if (e.ColumnIndex == 7)
+            {
+                string msg = a.LiveStage.Length > 0 ? a.LiveStage : (a.Message ?? "");
+                if (a.LiveStage.Length > 0) e.CellStyle.ForeColor = Theme.Sky;
+                else if (msg.IndexOf("失败", StringComparison.Ordinal) >= 0 || msg.IndexOf("熔断", StringComparison.Ordinal) >= 0) e.CellStyle.ForeColor = Theme.Red;
+                else if (msg.IndexOf("成功", StringComparison.Ordinal) >= 0 || msg.IndexOf("已提取", StringComparison.Ordinal) >= 0 || msg.IndexOf("转存", StringComparison.Ordinal) >= 0) e.CellStyle.ForeColor = Theme.Emerald;
+                else e.CellStyle.ForeColor = Theme.Amber;
+            }
+        }
+
+        void Grid_CellPainting(object sender, DataGridViewCellPaintingEventArgs e)
+        {
+            if (e.RowIndex == -1 && e.ColumnIndex == 0)
+            {
+                var gh = e.Graphics;
+                gh.SmoothingMode = SmoothingMode.AntiAlias;
+                using (var bg = new SolidBrush(Theme.BgHeader)) gh.FillRectangle(bg, e.CellBounds);
+                using (var sep = new Pen(Theme.BorderStrong, 1f))
+                    gh.DrawLine(sep, e.CellBounds.Left, e.CellBounds.Bottom - 1, e.CellBounds.Right, e.CellBounds.Bottom - 1);
+                int checkedInView = _filtered.Count(x => _checkedEmails.Contains(x.Email));
+                int st = (_filtered.Count > 0 && checkedInView == _filtered.Count) ? 1 : (checkedInView > 0 ? 2 : 0);
+                Theme.DrawCheckBox(gh, e.CellBounds, st);
+                e.Handled = true;
+                return;
+            }
+            if (e.RowIndex < 0) return;
+            var a = _grid.Rows[e.RowIndex].Tag as LoginAccount;
+            if (a == null) return;
+            if (e.ColumnIndex == 0)
+            {
+                e.PaintBackground(e.CellBounds, true);
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                Theme.DrawCheckBox(e.Graphics, e.CellBounds, _checkedEmails.Contains(a.Email) ? 1 : 0);
+                e.Handled = true;
+                return;
+            }
+            if (e.ColumnIndex != 2) return;
+            e.PaintBackground(e.CellBounds, true);
+            string plan = string.IsNullOrEmpty(a.Plan) ? "—" : a.Plan.ToUpperInvariant();
+            Color bg2, fg, bd;
+            Theme.GetPlanColors(plan, out bg2, out fg, out bd);
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            float pillH = Theme.Sf(21f);
+            Theme.DrawPill(e.Graphics, e.CellBounds.X + Theme.Sf(6f), e.CellBounds.Y + (e.CellBounds.Height - pillH) / 2f, pillH, plan, Theme.FTiny, bg2, fg, bd);
+            e.Handled = true;
+        }
+
+        // ────────────────────────────── 账号增删改导入导出 ──────────────────────────────
+
+        List<LoginAccount> SelectedAccounts()
+        {
+            if (_checkedEmails.Count > 0)
+            {
+                var checkedList = new List<LoginAccount>();
+                foreach (var a in _accounts)
+                {
+                    if (_checkedEmails.Contains(a.Email)) checkedList.Add(a);
+                }
+                if (checkedList.Count > 0) return checkedList;
+            }
+            var list = new List<LoginAccount>();
+            foreach (DataGridViewRow row in _grid.SelectedRows)
+            {
+                var a = row.Tag as LoginAccount;
+                if (a != null && !list.Contains(a)) list.Add(a);
+            }
+            return list;
+        }
+
+        LoginAccount EnsureAccount(string email)
+        {
+            foreach (var a in _accounts)
+            {
+                if (string.Equals(a.Email, email, StringComparison.OrdinalIgnoreCase)) return a;
+            }
+            var n = new LoginAccount { Email = email ?? "" };
+            _accounts.Add(n);
+            return n;
+        }
+
+        void ImportLines()
+        {
+            ImportRawText(_txtInput.Text ?? "", true);
+        }
+
+        void ImportFromFile()
+        {
+            using (var dlg = new OpenFileDialog { Filter = "文本文件 (*.txt)|*.txt|所有文件 (*.*)|*.*" })
+            {
+                if (dlg.ShowDialog(FindForm()) != DialogResult.OK) return;
+                ImportRawText(File.ReadAllText(dlg.FileName, Encoding.UTF8), false);
+            }
+        }
+
+        static string[] SplitMaterialLine(string line)
+        {
+            if (line.IndexOf("----", StringComparison.Ordinal) >= 0)
+                return line.Split(new[] { "----" }, StringSplitOptions.None);
+            if (line.IndexOf('\t') >= 0)
+                return line.Split('\t');
+            if (line.IndexOf('|') >= 0)
+                return line.Split('|');
+            // 兼容 email:pass:totp（注意跳过 otpauth:// 内的冒号）
+            if (line.IndexOf("otpauth://", StringComparison.OrdinalIgnoreCase) < 0 && line.Count(c => c == ':') == 2)
+                return line.Split(':');
+            return new string[0];
+        }
+
+        void ImportRawText(string text, bool clearInput)
+        {
+            int added = 0, bad = 0;
+            foreach (var raw in text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string line = raw.Trim('\uFEFF', '\u200B', ' ', '\t');
+                if (line.Length == 0 || line.StartsWith("#")) continue;
+                var parts = SplitMaterialLine(line);
+                if (parts.Length < 3) { bad++; AppendLog("无法解析（需 邮箱----密码----2FA）：" + Trunc(line, 56)); continue; }
+                string email = parts[0].Trim();
+                string pwd = parts[1];
+                string sec = TotpEngine.NormalizeSecret(parts[2]);
+                string extra = parts.Length >= 4 ? parts[3].Trim() : "";
+                string at = "", accProxy = "", accNote = "";
+                if (extra.StartsWith("eyJ") && extra.Length > 40) at = extra;
+                else if (CodexService.LooksLikeProxy(extra)) accProxy = extra;
+                else if (extra.Length > 0) accNote = extra;
+
+                if (email.IndexOf('@') <= 0 || pwd.Length == 0 || !TotpEngine.IsValidSecret(sec))
+                {
+                    bad++;
+                    AppendLog("无效行（邮箱/密码/2FA 格式不合法）：" + Trunc(line, 56));
+                    continue;
+                }
+                var acc = EnsureAccount(email);
+                acc.Password = pwd;
+                acc.TotpSecret = sec;
+                if (at.Length > 0) acc.AccessToken = at;
+                if (accProxy.Length > 0) acc.Proxy = accProxy;
+                if (accNote.Length > 0 && string.IsNullOrEmpty(acc.Note)) acc.Note = accNote;
+                acc.UpdatedAt = NowText();
+                if (string.IsNullOrEmpty(acc.Message)) acc.Message = "已导入";
+                added++;
+            }
+            if (added > 0)
+            {
+                SaveStore();
+                RefreshGrid();
+                if (clearInput) _txtInput.Text = "";
+            }
+            string msg = "导入完成：新增/更新 " + added + " 条" + (bad > 0 ? "，跳过无效 " + bad + " 条" : "");
+            AppendLog(msg);
+            _toast(msg, added > 0 ? Theme.Emerald : Theme.Amber);
+        }
+
+        void AddSingleAccount()
+        {
+            var acc = new LoginAccount();
+            if (DarkDialogs.EditLoginAccount(FindForm(), acc, true))
+            {
+                var target = EnsureAccount(acc.Email);
+                target.Password = acc.Password;
+                target.TotpSecret = acc.TotpSecret;
+                target.Proxy = acc.Proxy;
+                target.Locale = acc.Locale;
+                target.Note = acc.Note;
+                target.UpdatedAt = NowText();
+                if (string.IsNullOrEmpty(target.Message)) target.Message = "手动添加";
+                SaveStore();
+                RefreshGrid();
+                _toast("已添加账号 " + target.Email, Theme.Emerald);
+            }
+        }
+
+        void EditAccount(LoginAccount acc)
+        {
+            if (_busy) { _toast("任务运行中暂不可编辑", Theme.Amber); return; }
+            if (DarkDialogs.EditLoginAccount(FindForm(), acc, false))
+            {
+                acc.UpdatedAt = NowText();
+                SaveStore();
+                RefreshGrid();
+                _toast("已更新账号配置", Theme.Emerald);
+            }
+        }
+
+        void DeleteSelected()
+        {
+            var sel = SelectedAccounts();
+            if (sel.Count == 0) { _toast("请先选中要移入回收站的行", Theme.Amber); return; }
+            if (MessageBox.Show(FindForm(), "将选中的 " + sel.Count + " 个账号移入回收站？\n\n账号密码与 2FA 密钥将暂存在左侧「回收站」中，可随时还原。", "移入回收站",
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            foreach (var a in sel)
+            {
+                _svc.MoveLoginAccountToTrash(a);
+                _accounts.Remove(a);
+            }
+            SaveStore();
+            RefreshGrid();
+            _toast("已将 " + sel.Count + " 个账号移入回收站（可随时还原）", Theme.Emerald);
+        }
+
+        void CopyLiveTotp(LoginAccount a)
+        {
+            int rem;
+            string code = TotpEngine.GenerateCode(a.TotpSecret, out rem);
+            if (string.IsNullOrEmpty(code)) { _toast("该账号没有有效的 2FA 密钥", Theme.Amber); return; }
+            try
+            {
+                Clipboard.SetText(code);
+                _toast("已复制 2FA 验证码 " + code + "（剩余 " + rem + " 秒）", Theme.Emerald);
+            }
+            catch { }
+        }
+
+        string ScopeCaptionForMenu()
+        {
+            if (_checkedEmails.Count > 0) return "作用范围：已勾选 " + _checkedEmails.Count + " 个账号";
+            var sel = SelectedAccounts();
+            if (sel.Count > 1) return "作用范围：已选中 " + sel.Count + " 行";
+            if (sel.Count == 1) return "作用范围：当前高亮 1 个（勾选左侧复选框可批量）";
+            return "作用范围：当前列表全部 " + _filtered.Count + " 个账号";
+        }
+
+        List<LoginAccount> CopyOrExportTargets(bool fallbackAllWhenNoneMatched, Func<LoginAccount, bool> predicate)
+        {
+            var list = SelectedAccounts();
+            if (list.Count == 0) return new List<LoginAccount>(_filtered);
+            if (fallbackAllWhenNoneMatched && _checkedEmails.Count == 0 && _grid.SelectedRows.Count <= 1 && predicate != null && !list.Any(predicate))
+            {
+                var matched = _filtered.Where(predicate).ToList();
+                if (matched.Count > 0) return matched;
+            }
+            return list;
+        }
+
+        void ShowCopyMenu()
+        {
+            var m = Theme.CreateDarkMenu();
+            m.Items.Add(new ToolStripMenuItem(ScopeCaptionForMenu()) { Enabled = false });
+            m.Items.Add(new ToolStripSeparator());
+            m.Items.Add("复制纯 AT（每行一条 access_token）", null, delegate { CopyAt(); });
+            m.Items.Add("复制新 2FA 素材（仅已换绑：邮箱----密码----新2FA）", null, delegate { CopyReboundLines(); });
+            m.Items.Add("复制纯素材（邮箱----密码----最新2FA）", null, delegate { CopyLines(false); });
+            m.Items.Add("复制完整素材（邮箱----密码----最新2FA----AT）", null, delegate { CopyLines(true); });
+            m.Closed += delegate { BeginInvoke(new Action(delegate { try { m.Dispose(); } catch { } })); };
+            m.Show(_btnCopy, new Point(0, _btnCopy.Height + 2));
+        }
+
+        void CopyReboundLines()
+        {
+            var list = CopyOrExportTargets(true, a => !string.IsNullOrEmpty(a.LastRebindAt) || (a.Message ?? "").IndexOf("换绑成功", StringComparison.Ordinal) >= 0);
+            int n;
+            string content = CodexService.ExportLoginMaterials(list, "mat_rebound", out n).TrimEnd('\r', '\n');
+            if (n == 0) { _toast("当前列表中暂无已完成 2FA 换绑的记录", Theme.Amber); return; }
+            try { Clipboard.SetText(content); _toast("已复制 " + n + " 条新 2FA 素材", Theme.Emerald); } catch { }
+        }
+
+        void CopyLines(bool includeAt)
+        {
+            var list = CopyOrExportTargets(false, null);
+            int n;
+            string content = CodexService.ExportLoginMaterials(list, includeAt ? "mat_with_at" : "mat_basic", out n).TrimEnd('\r', '\n');
+            if (n == 0) { _toast("没有可复制的素材行", Theme.Amber); return; }
+            try { Clipboard.SetText(content); _toast("已复制 " + n + " 行素材", Theme.Emerald); } catch { }
+        }
+
+        void CopyAt()
+        {
+            var list = CopyOrExportTargets(true, a => !string.IsNullOrEmpty(a.AccessToken));
+            int n;
+            string content = CodexService.ExportLoginMaterials(list, "mat_at_only", out n).TrimEnd('\r', '\n');
+            if (n == 0) { _toast("没有已提取的 AT 可复制", Theme.Amber); return; }
+            try { Clipboard.SetText(content); _toast("已复制 " + n + " 个纯 AT", Theme.Emerald); } catch { }
+        }
+
+        void OpenExportDialog()
+        {
+            AuthInfo curAuth;
+            var snaps = _svc.LoadSnapshots(out curAuth);
+            using (var dlg = new ExportDialog(_svc, 1, null, snaps, SelectedAccounts(), _accounts))
+            {
+                dlg.ShowDialog(FindForm());
+            }
+        }
+
+        void ShowExportMenu()
+        {
+            var m = Theme.CreateDarkMenu();
+            m.Items.Add(new ToolStripMenuItem(ScopeCaptionForMenu()) { Enabled = false });
+            m.Items.Add("打开导出中心（可选全部/勾选 · 全格式预览）…", null, delegate { OpenExportDialog(); });
+            m.Items.Add(new ToolStripSeparator());
+            m.Items.Add("导出纯 AT（每行一条 access_token .txt）", null, delegate { ExportMaterialFormat("mat_at_only", "txt", "codexpanel_at_"); });
+            m.Items.Add("导出 AT：Session JSON（accessToken / authProvider）", null, delegate { ExportMaterialFormat("mat_session_json", "json", "codexpanel_at_session_"); });
+            m.Items.Add("导出 AT：Cockpit Tools（扁平 JSON · 仅含 AT 无 RT）", null, delegate { ExportMaterialFormat("mat_cockpit_json", "json", "codexpanel_at_cockpit_"); });
+            m.Items.Add("导出 AT：sub2api 格式（仅含 AT）", null, delegate { ExportMaterialFormat("mat_sub2api_json", "json", "codexpanel_at_sub2api_"); });
+            m.Items.Add("导出 AT：cpa 格式（JSONL · 仅含 AT）", null, delegate { ExportMaterialFormat("mat_cpa_jsonl", "jsonl", "codexpanel_at_cpa_"); });
+            m.Items.Add(new ToolStripSeparator());
+            m.Items.Add("导出新 2FA 素材（仅已换绑：邮箱----密码----新2FA）", null, delegate { ExportMaterialFormat("mat_rebound", "txt", "codexpanel_new2fa_"); });
+            m.Items.Add("导出纯素材（邮箱----密码----最新2FA）", null, delegate { ExportMaterialFormat("mat_basic", "txt", "codexpanel_accounts_"); });
+            m.Items.Add("导出完整素材（邮箱----密码----最新2FA----AT）", null, delegate { ExportMaterialFormat("mat_with_at", "txt", "codexpanel_accounts_at_"); });
+            m.Items.Add("导出 Excel CSV 表格（UTF-8 BOM）", null, delegate { ExportMaterialFormat("mat_csv", "csv", "codexpanel_accounts_"); });
+            m.Closed += delegate { BeginInvoke(new Action(delegate { try { m.Dispose(); } catch { } })); };
+            m.Show(_btnExport, new Point(0, _btnExport.Height + 2));
+        }
+
+        void ExportMaterialFormat(string formatKey, string ext, string filePrefix)
+        {
+            Func<LoginAccount, bool> pred = null;
+            if (formatKey == "mat_rebound")
+                pred = a => !string.IsNullOrEmpty(a.LastRebindAt) || (a.Message ?? "").IndexOf("换绑成功", StringComparison.Ordinal) >= 0;
+            else if (formatKey == "mat_at_only" || formatKey == "mat_session_json" || formatKey == "mat_cockpit_json" || formatKey == "mat_sub2api_json" || formatKey == "mat_cpa_jsonl")
+                pred = a => !string.IsNullOrEmpty(a.AccessToken);
+
+            var list = CopyOrExportTargets(pred != null, pred);
+            int n;
+            string content = CodexService.ExportLoginMaterials(list, formatKey, out n);
+            if (n == 0)
+            {
+                _toast(formatKey == "mat_rebound" ? "当前列表中暂无已完成 2FA 换绑的记录"
+                    : (pred != null ? "当前列表中暂无已提取的 AT" : "没有可导出的账号"), Theme.Amber);
+                return;
+            }
+            string filter = ext == "json" ? "JSON 文件 (*.json)|*.json"
+                : (ext == "jsonl" ? "JSON Lines (*.jsonl)|*.jsonl"
+                : (ext == "csv" ? "CSV 表格 (*.csv)|*.csv" : "文本文件 (*.txt)|*.txt"));
+            using (var sfd = new SaveFileDialog { Filter = filter + "|所有文件 (*.*)|*.*", FileName = filePrefix + DateTime.Now.ToString("yyyyMMdd_HHmmss") + "." + ext })
+            {
+                if (sfd.ShowDialog(FindForm()) != DialogResult.OK) return;
+                try
+                {
+                    Encoding enc = ext == "csv" ? (Encoding)new UTF8Encoding(true) : new UTF8Encoding(false);
+                    File.WriteAllText(sfd.FileName, content, enc);
+                    _toast("已导出 " + n + " 条到 " + Path.GetFileName(sfd.FileName), Theme.Emerald);
+                }
+                catch (Exception ex)
+                {
+                    _toast("写入导出文件失败：" + ex.Message, Theme.Red);
+                }
+            }
+        }
+
+        void ShowHistoryDialog()
+        {
+            string text = File.Exists(_svc.HistoryPath)
+                ? File.ReadAllText(_svc.HistoryPath, Encoding.UTF8)
+                : "暂无 2FA 变更记录。\n执行「换绑 2FA」时，服务端生成的候选密钥与激活密钥都会实时写入：\n" + _svc.HistoryPath;
+            DarkDialogs.ShowTextViewer(FindForm(), "2FA 密钥变更历史留档",
+                "文件位置：" + _svc.HistoryPath + "（包含 CANDIDATE / CONFIRMED / PENDING_ACTIVATION，防止异常断电丢密钥）",
+                text, "twofa_history_" + DateTime.Now.ToString("yyyyMMdd") + ".txt");
+        }
+
+        // ────────────────────────────── 执行协议助手（提取 AT / 换绑 2FA） ──────────────────────────────
+
+        void RunOp(string op, List<LoginAccount> targets)
+        {
+            if (_busy) return;
+            PersistOptions();
+
+            if (targets == null || targets.Count == 0)
+            {
+                if (_filtered.Count == 0) { _toast("列表为空：先粘贴账号并点「导入列表」", Theme.Amber); return; }
+                if (MessageBox.Show(FindForm(), "未选中具体行。是否对当前列表全部 " + _filtered.Count + " 个账号执行？",
+                        "批量执行确认", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                targets = new List<LoginAccount>(_filtered);
+            }
+
+            var usable = targets.Where(a => !string.IsNullOrEmpty(a.Email) && !string.IsNullOrEmpty(a.Password) && !string.IsNullOrEmpty(a.TotpSecret)).ToList();
+            if (usable.Count == 0) { _toast("没有可执行的账号（需完整邮箱 + 密码 + 2FA）", Theme.Amber); return; }
+
+            if (op == "rebind_2fa")
+            {
+                string warn = "即将对 " + usable.Count + " 个账号执行【在线换绑 2FA】。\n\n" +
+                              "• 该操作会真实修改 OpenAI 账号的 TOTP 认证器密钥\n" +
+                              "• 新密钥生成后会第一时间写入本地列表与 twofa_history.log\n" +
+                              "• 会话策略：" + (_cmbLogoutMode.SelectedIndex == 0 ? "换绑后全设备登出（推荐）" : "保留最新会话") + "\n\n确定继续吗？";
+                if (MessageBox.Show(FindForm(), warn, "确认在线换绑 2FA", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                    return;
+            }
+
+            _lastRebindLines.Clear();
+            _confirmedThisRun.Clear();
+            _runOldSecrets.Clear();
+            foreach (var a in usable)
+            {
+                _runOldSecrets[a.Email] = a.TotpSecret ?? "";
+                a.LiveStage = "排队中";
+            }
+
+            var accountsPayload = new List<Dictionary<string, object>>();
+            foreach (var a in usable)
+            {
+                var item = new Dictionary<string, object>();
+                item["email"] = a.Email;
+                item["password"] = a.Password;
+                item["totp_secret"] = a.TotpSecret;
+                if (!string.IsNullOrEmpty(a.Proxy)) item["proxy"] = a.Proxy;
+                if (!string.IsNullOrEmpty(a.Locale)) item["locale"] = a.Locale;
+                if (string.Equals(op, "codex_oauth_login", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!string.IsNullOrEmpty(a.Plan)) item["plan"] = a.Plan;
+                    if (!string.IsNullOrEmpty(a.AccessToken)) item["access_token"] = a.AccessToken;
+                }
+                accountsPayload.Add(item);
+            }
+
+            bool keep = _cmbLogoutMode.SelectedIndex == 1;
+            var options = new Dictionary<string, object>();
+            options["clear_chats"] = _chkClearChats.Checked;
+            options["logout_all"] = !keep;
+            options["keep_session"] = keep;
+            options["require_plus"] = false;
+            string localeSel = _cmbLocale.SelectedIndex <= 0 ? "auto" : (_cmbLocale.SelectedText ?? "auto");
+            options["locale"] = localeSel;
+            options["delay_min"] = _svc.Settings.DelayMinSeconds;
+            options["delay_max"] = _svc.Settings.DelayMaxSeconds;
+            options["timeout"] = _svc.Settings.RequestTimeoutSeconds;
+            options["circuit_breaker_limit"] = _svc.Settings.CircuitBreakerLimit;
+            options["workers"] = _numWorkers.Value;
+            var pool = GetProxyPool();
+            if (pool.Count > 0) options["proxy_pool"] = pool;
+
+            var req = new Dictionary<string, object>();
+            req["op"] = op;
+            req["accounts"] = accountsPayload;
+            req["proxy"] = _svc.Settings.DefaultProxy;
+            req["use_system_proxy"] = _svc.Settings.UseSystemProxy;
+            req["options"] = options;
+
+            string payload = _svc.SerializeJson(req);
+            _doneCount = 0; _okCount = 0; _totalCount = usable.Count;
+            _progress.SetProgress(0, _totalCount, "准备执行（0 / " + _totalCount + "）…", false);
+            string opName = op == "extract_at" ? "提取 AT" : (op == "codex_oauth_login" ? "Codex OAuth 导入切号存档" : "换绑 2FA");
+            AppendLog("开始" + opName + "：" + usable.Count + " 个账号 · 指纹=" +
+                      (_cmbLocale.SelectedIndex <= 0 ? "自动（跟代理）" : _cmbLocale.SelectedText) + " · 间隔=" +
+                      _svc.Settings.DelayMinSeconds + "~" + _svc.Settings.DelayMaxSeconds + "s · 熔断=" + _svc.Settings.CircuitBreakerLimit);
+            SetBusy(true);
+            RefreshGrid();
+
+            var t = new Thread(delegate() { RunHelperWorker(op, payload); }) { IsBackground = true };
+            t.Start();
+        }
+
+        public void StopHelper()
+        {
+            Process p;
+            lock (_lock) { p = _proc; }
+            if (p != null)
+            {
+                CodexService.KillProcessTree(p);
+                AppendLog("已请求中止协议助手进程树");
+            }
+        }
+
+        void RunHelperWorker(string op, string payload)
+        {
+            try
+            {
+                string script = _svc.FindHelperScript();
+                if (script == null)
+                {
+                    AppendLog("找不到 helper\\codexpanel_helper.py：请确保 helper 目录在程序同级目录");
+                    return;
+                }
+                string err;
+                var proc = _svc.StartPythonHelper(script, out err);
+                if (proc == null)
+                {
+                    AppendLog("启动 Python 失败（需 Python 3.10+ 与 curl_cffi、pyotp）：" + err);
+                    return;
+                }
+                lock (_lock) { _proc = proc; _stderr.Length = 0; }
+                using (proc)
+                {
+                    proc.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e)
+                    {
+                        if (e.Data != null) { lock (_lock) { _stderr.AppendLine(e.Data); } }
+                    };
+                    proc.BeginErrorReadLine();
+
+                    try
+                    {
+                        byte[] bytes = new UTF8Encoding(false).GetBytes(payload);
+                        proc.StandardInput.BaseStream.Write(bytes, 0, bytes.Length);
+                        proc.StandardInput.BaseStream.Flush();
+                        proc.StandardInput.Close();
+                    }
+                    catch (Exception ex) { AppendLog("写入请求失败：" + ex.Message); }
+
+                    string line;
+                    while ((line = proc.StandardOutput.ReadLine()) != null)
+                    {
+                        if (line.Trim().Length == 0) continue;
+                        HandleEvent(line);
+                    }
+                    proc.WaitForExit();
+                    string errText;
+                    lock (_lock) { errText = _stderr.ToString().Trim(); }
+                    if (errText.Length > 0) AppendLog("stderr: " + Trunc(errText, 1200));
+                    if (proc.ExitCode != 0) AppendLog("协议助手退出码 " + proc.ExitCode);
+                }
+            }
+            catch (Exception ex) { AppendLog("执行异常：" + ex.Message); }
+            finally
+            {
+                lock (_lock) { _proc = null; }
+                Ui(delegate
+                {
+                    foreach (var a in _accounts) a.LiveStage = "";
+                    SetBusy(false);
+                    RefreshGrid();
+                    if (op == "rebind_2fa" && _lastRebindLines.Count > 0)
+                    {
+                        DarkDialogs.ShowTextViewer(FindForm(), "换绑结果 · 请妥善保存新的 2FA 素材",
+                            "以下 " + _lastRebindLines.Count + " 个账号的新密钥已自动落盘到列表与 twofa_history.log：",
+                            string.Join("\r\n", _lastRebindLines.ToArray()),
+                            "rebind_2fa_new_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".txt");
+                    }
+                });
+            }
+        }
+
+        void HandleEvent(string line)
+        {
+            Dictionary<string, object> d;
+            try { d = _svc.DeserializeDict(line); }
+            catch { AppendLog("非 JSON 输出：" + Trunc(line, 180)); return; }
+            if (d == null) return;
+            string type = CodexService.Str(d, "type") ?? "";
+
+            if (type == "log") { AppendLog("  " + (CodexService.Str(d, "email") ?? "") + " · " + (CodexService.Str(d, "message") ?? "")); return; }
+            if (type == "fatal") { AppendLog("错误：" + (CodexService.Str(d, "error") ?? "")); return; }
+            if (type == "start") { AppendLog("协议助手已启动，共 " + CodexService.IntVal(d, "total", 0) + " 个账号"); return; }
+            if (type == "done")
+            {
+                int ok = CodexService.IntVal(d, "ok_count", 0);
+                int tot = CodexService.IntVal(d, "total", _totalCount);
+                Ui(delegate
+                {
+                    _progress.SetProgress(tot, Math.Max(1, tot), "执行结束 · 成功 " + ok + " / " + tot, ok < tot);
+                });
+                AppendLog("任务完成：成功 " + ok + " / " + tot);
+                return;
+            }
+            if (type == "circuit_break")
+            {
+                string reason = CodexService.Str(d, "reason") ?? "触发防风控熔断";
+                int rem = CodexService.IntVal(d, "remaining", 0);
+                Ui(delegate
+                {
+                    _progress.SetProgress(_doneCount, Math.Max(1, _totalCount), "⚡ 防风控熔断已触发 · 保护剩余 " + rem + " 个账号", true);
+                    _toast("防风控熔断触发：已保护剩余 " + rem + " 个账号", Theme.Amber);
+                });
+                AppendLog("⚡ [防风控熔断] " + reason + "（已跳过剩余 " + rem + " 个账号）");
+                return;
+            }
+            if (type == "progress" || type == "stage")
+            {
+                string em = CodexService.Str(d, "email") ?? "";
+                string stage = CodexService.Str(d, "stage") ?? "";
+                Ui(delegate
+                {
+                    var a = _accounts.FirstOrDefault(x => string.Equals(x.Email, em, StringComparison.OrdinalIgnoreCase));
+                    if (a != null) { a.LiveStage = stage; UpdateLiveStageInGrid(a); }
+                    _progress.SetProgress(_doneCount, Math.Max(1, _totalCount),
+                        "处理中 (" + Math.Min(_totalCount, _doneCount + 1) + "/" + _totalCount + ") · " + PrivacyHelper.MaskEmail(em, _svc.Settings.PrivacyMode) + " · " + stage, false);
+                });
+                return;
+            }
+            if (type == "enrolled")
+            {
+                string em = CodexService.Str(d, "email") ?? "";
+                string sec = CodexService.Str(d, "new_totp_secret") ?? "";
+                Ui(delegate { OnEnrolled(em, sec); });
+                return;
+            }
+            if (type == "activated")
+            {
+                string em = CodexService.Str(d, "email") ?? "";
+                string sec = CodexService.Str(d, "new_totp_secret") ?? "";
+                Ui(delegate { OnActivated(em, sec); });
+                return;
+            }
+            if (type == "result")
+            {
+                Ui(delegate { OnResult(d); });
+            }
+        }
+
+        string OldSecretOf(string email)
+        {
+            string old;
+            return _runOldSecrets.TryGetValue(email ?? "", out old) ? (old ?? "") : "";
+        }
+
+        void OnEnrolled(string email, string secret)
+        {
+            if (string.IsNullOrEmpty(email) || string.IsNullOrEmpty(secret)) return;
+            var a = EnsureAccount(email);
+            a.TotpSecret = TotpEngine.NormalizeSecret(secret);
+            a.Message = "新 2FA 已生成，待激活确认";
+            a.UpdatedAt = NowText();
+            SaveStore();
+            AppendHistory("CANDIDATE", a, OldSecretOf(email), a.TotpSecret);
+            AppendLog("  " + email + " · 新 2FA 候选密钥已即时落盘");
+            RefreshGrid();
+        }
+
+        void OnActivated(string email, string secret)
+        {
+            if (string.IsNullOrEmpty(email) || string.IsNullOrEmpty(secret)) return;
+            var a = EnsureAccount(email);
+            a.TotpSecret = TotpEngine.NormalizeSecret(secret);
+            a.LastRebindAt = NowText();
+            a.Message = "2FA 换绑成功";
+            a.UpdatedAt = NowText();
+            SaveStore();
+            if (!_confirmedThisRun.Contains(email))
+            {
+                AppendHistory("CONFIRMED", a, OldSecretOf(email), a.TotpSecret);
+                _confirmedThisRun.Add(email);
+            }
+            AppendLog("  " + email + " · 新 2FA 已激活并确认");
+            RefreshGrid();
+        }
+
+        void OnResult(Dictionary<string, object> d)
+        {
+            string email = CodexService.Str(d, "email") ?? "";
+            if (string.IsNullOrEmpty(email)) return;
+            string op = CodexService.Str(d, "op") ?? "";
+            bool ok = CodexService.BoolVal(d, "ok", false);
+            var a = EnsureAccount(email);
+            a.LiveStage = "";
+            _doneCount++;
+            if (ok) _okCount++;
+
+            if (op == "extract_at")
+            {
+                if (ok)
+                {
+                    a.AccessToken = CodexService.Str(d, "access_token") ?? "";
+                    a.SessionToken = CodexService.Str(d, "session_token") ?? "";
+                    string plan = CodexService.Str(d, "plan") ?? "";
+                    if (plan.Length > 0) a.Plan = plan;
+                    string exp = CodexService.Str(d, "expires") ?? "";
+                    a.AtExpires = exp.Length > 0 ? exp : JwtExpiry(a.AccessToken);
+                    a.Message = a.AccessToken.Length > 0 ? "AT 已提取" : "未拿到 AT";
+                }
+                else a.Message = "提取失败：" + Trunc(CodexService.Str(d, "error") ?? "", 180);
+            }
+            else if (op == "codex_oauth_login")
+            {
+                if (ok)
+                {
+                    string at = CodexService.Str(d, "access_token") ?? "";
+                    string idt = CodexService.Str(d, "id_token") ?? "";
+                    string rt = CodexService.Str(d, "refresh_token") ?? "";
+                    string aid = CodexService.Str(d, "account_id") ?? "";
+                    string plan = CodexService.Str(d, "plan") ?? "";
+                    if (CodexService.BoolVal(d, "pool_only", false))
+                    {
+                        a.AccessToken = at;
+                        if (plan.Length > 0) a.Plan = plan;
+                        a.AtExpires = JwtExpiry(at);
+                        string fl0, fa0, serr0;
+                        if (_svc.SaveImportedTokens("", "", at, "", aid, email, plan, false, out fl0, out fa0, out serr0))
+                        {
+                            string tail0 = CodexService.BoolVal(d, "reused_at", false) ? "" : "；OAuth 需要邮箱/手机验证";
+                            a.Message = "已加入号池「" + fl0 + "」（仅 AT，不可切换 Codex" + tail0 + "）";
+                            if (_notifyCountChanged != null) _notifyCountChanged();
+                        }
+                        else if (string.Equals(serr0, "duplicate", StringComparison.OrdinalIgnoreCase))
+                        {
+                            a.Message = "号池已有该账号（保留现有存档；仅 AT，不可切换 Codex）";
+                        }
+                        else
+                        {
+                            a.Message = "加入号池失败：" + serr0;
+                        }
+                    }
+                    else
+                    {
+                    a.AccessToken = at;
+                    if (plan.Length > 0) a.Plan = plan;
+                    a.AtExpires = JwtExpiry(at);
+
+                    string fl, fa, serr;
+                    if (_svc.SaveImportedTokens("", idt, at, rt, aid, email, plan, true, out fl, out fa, out serr))
+                    {
+                        double? u5 = d.ContainsKey("five_hour_used") && d["five_hour_used"] != null ? (double?)CodexService.Num(d["five_hour_used"]) : null;
+                        double? uw = d.ContainsKey("weekly_used") && d["weekly_used"] != null ? (double?)CodexService.Num(d["weekly_used"]) : null;
+                        _svc.UpdateQuotaAndStatus(fa, u5, CodexService.Str(d, "five_hour_resets_at") ?? "",
+                            uw, CodexService.Str(d, "weekly_resets_at") ?? "",
+                            CodexService.Str(d, "subscription_until") ?? "",
+                            CodexService.Str(d, "auth_status") ?? "ok",
+                            CodexService.Str(d, "auth_detail") ?? "");
+                        a.Message = "已转存切号存档「" + fl + "」";
+                        if (_notifyCountChanged != null) _notifyCountChanged();
+                    }
+                    else a.Message = "保存切号存档失败：" + serr;
+                    }
+                }
+                else
+                {
+                    string oauthErr = CodexService.Str(d, "error") ?? "";
+                    string oauthCode = CodexService.Str(d, "error_code") ?? "";
+                    string fbAt = CodexService.Str(d, "fallback_access_token") ?? "";
+                    if (!string.IsNullOrEmpty(fbAt))
+                    {
+                        a.AccessToken = fbAt;
+                        a.SessionToken = CodexService.Str(d, "fallback_session_token") ?? "";
+                        a.AtExpires = JwtExpiry(fbAt);
+                        string fbPlan = CodexService.Str(d, "plan") ?? "";
+                        if (fbPlan.Length > 0) a.Plan = fbPlan;
+                    }
+                    string note = "";
+                    bool isFree = string.Equals((a.Plan ?? "").Trim(), "free", StringComparison.OrdinalIgnoreCase);
+                    if (isFree)
+                    {
+                        if (!string.IsNullOrEmpty(a.AccessToken))
+                        {
+                            string fl, fa, serr;
+                            if (_svc.SaveImportedTokens("", "", a.AccessToken, "", "", a.Email, a.Plan, false, out fl, out fa, out serr))
+                            {
+                                note = "；已用已提取的 AT 加入号池「" + fl + "」（仅 AT，不可切换 Codex）";
+                                if (_notifyCountChanged != null) _notifyCountChanged();
+                            }
+                            else if (string.Equals(serr, "duplicate", StringComparison.OrdinalIgnoreCase))
+                            {
+                                note = "；该账号已在号池中（保留现有存档）";
+                            }
+                            else
+                            {
+                                note = "；AT 加入号池失败：" + Trunc(serr, 80);
+                            }
+                        }
+                        else
+                        {
+                            note = "；该账号是 Free，当前没有已提取的 AT，请先点「提取 AT」后再建立仅 AT 号池记录";
+                        }
+                    }
+                    a.Message = "OAuth 导入失败：" + Trunc(oauthErr, 160) + note;
+                }
+            }
+            else if (op == "rebind_2fa")
+            {
+                string sec = CodexService.Str(d, "new_totp_secret") ?? "";
+                bool rebindOk = CodexService.BoolVal(d, "rebind_ok", false);
+                bool cleared = CodexService.BoolVal(d, "session_cleared", false);
+                if (sec.Length > 0)
+                {
+                    a.TotpSecret = sec;
+                    string newLine = CodexService.Str(d, "line") ?? "";
+                    if (newLine.Length > 0 && !_lastRebindLines.Contains(newLine)) _lastRebindLines.Add(newLine);
+                }
+                if (cleared)
+                {
+                    a.AccessToken = ""; a.SessionToken = ""; a.AtExpires = "";
+                }
+                else
+                {
+                    string at = CodexService.Str(d, "access_token") ?? "";
+                    if (at.Length > 0)
+                    {
+                        a.AccessToken = at;
+                        a.SessionToken = CodexService.Str(d, "session_token") ?? "";
+                        string plan = CodexService.Str(d, "plan") ?? "";
+                        if (plan.Length > 0) a.Plan = plan;
+                        a.AtExpires = JwtExpiry(at);
+                    }
+                }
+                if (rebindOk)
+                {
+                    a.LastRebindAt = NowText();
+                    a.Message = "2FA 换绑成功";
+                    if (sec.Length > 0 && !_confirmedThisRun.Contains(email))
+                    {
+                        AppendHistory("CONFIRMED", a, OldSecretOf(email), sec);
+                        _confirmedThisRun.Add(email);
+                    }
+                }
+                else if (sec.Length > 0)
+                {
+                    a.Message = "新 2FA 已保存但未确认激活：" + Trunc(CodexService.Str(d, "error") ?? "", 120);
+                    if (!_confirmedThisRun.Contains(email))
+                    {
+                        AppendHistory("PENDING_ACTIVATION", a, OldSecretOf(email), sec);
+                        _confirmedThisRun.Add(email);
+                    }
+                }
+                else a.Message = "换绑失败：" + Trunc(CodexService.Str(d, "error") ?? "", 180);
+            }
+
+            a.UpdatedAt = NowText();
+            SaveStore();
+            AppendLog((ok ? "OK   " : "FAIL ") + email + " · " + a.Message);
+            _progress.SetProgress(_doneCount, Math.Max(1, _totalCount),
+                "已完成 " + _doneCount + " / " + _totalCount + " · 成功 " + _okCount, _doneCount > _okCount);
+            RefreshGridInternal(false);
+        }
+
+        string JwtExpiry(string token)
+        {
+            var p = _svc.JwtPayload(token);
+            if (p == null || !p.ContainsKey("exp") || p["exp"] == null) return "";
+            try { return DateTimeOffset.FromUnixTimeSeconds(Convert.ToInt64(p["exp"], CultureInfo.InvariantCulture)).LocalDateTime.ToString("yyyy-MM-dd HH:mm"); }
+            catch { return ""; }
+        }
+
+        void SetBusy(bool busy)
+        {
+            _busy = busy;
+            _btnImport.Enabled = !busy;
+            _btnExtract.Enabled = !busy;
+            if (_btnToCodex != null) _btnToCodex.Enabled = !busy;
+            _btnRebind.Enabled = !busy;
+            _btnDelete.Enabled = !busy;
+            _btnStop.Enabled = busy;
+            _btnStop.Visible = busy;
+        }
+
+        void Ui(Action act)
+        {
+            if (IsDisposed) return;
+            try
+            {
+                if (InvokeRequired) BeginInvoke(act);
+                else act();
+            }
+            catch { }
+        }
+
+        void AppendLog(string msg)
+        {
+            Ui(delegate
+            {
+                if (_txtLog.TextLength > 48000)
+                {
+                    string cur = _txtLog.Text;
+                    int cut = cur.IndexOf('\n', cur.Length / 2);
+                    _txtLog.Text = cut > 0 ? cur.Substring(cut + 1) : "";
+                }
+                _txtLog.AppendText("[" + DateTime.Now.ToString("HH:mm:ss") + "] " + (msg ?? "") + "\r\n");
+                _txtLog.SelectionStart = _txtLog.Text.Length;
+                _txtLog.ScrollToCaret();
+            });
+        }
+
+        bool SaveLogToFile(string path)
+        {
+            try
+            {
+                File.WriteAllText(path, _txtLog.Text ?? "", new UTF8Encoding(true));
+                return true;
+            }
+            catch { return false; }
+        }
+
+        void ExportLog()
+        {
+            try
+            {
+                if (_txtLog == null || string.IsNullOrEmpty(_txtLog.Text))
+                {
+                    _toast("当前没有日志可导出", Theme.Amber);
+                    return;
+                }
+                using (var dlg = new SaveFileDialog())
+                {
+                    dlg.Title = "导出日志";
+                    dlg.Filter = "文本文件 (*.txt)|*.txt";
+                    dlg.FileName = "CodexPanel日志_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".txt";
+                    dlg.DefaultExt = "txt";
+                    dlg.AddExtension = true;
+                    dlg.OverwritePrompt = true;
+                    string desk = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+                    if (!string.IsNullOrEmpty(desk) && Directory.Exists(desk)) dlg.InitialDirectory = desk;
+                    if (dlg.ShowDialog(FindForm()) != DialogResult.OK) return;
+                    if (!SaveLogToFile(dlg.FileName))
+                    {
+                        MessageBox.Show(FindForm(), "写入日志文件失败：\r\n" + dlg.FileName, "导出日志", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                        return;
+                    }
+                    _toast("日志已导出：" + dlg.FileName, Theme.Emerald);
+                }
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(FindForm(), "导出日志失败：" + ex.Message, "导出日志", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        static string NowText() { return DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"); }
+        static string Trunc(string s, int n) { return s == null ? "" : (s.Length <= n ? s : s.Substring(0, n) + "…"); }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && _totpTimer != null) _totpTimer.Dispose();
+            base.Dispose(disposing);
+        }
+    }
+}
