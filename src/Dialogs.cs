@@ -86,6 +86,120 @@ namespace CodexPanel
             }
         }
 
+        public static EmailRebindInput PromptEmailRebind(IWin32Window owner, string currentEmail, EmailRebindInput remembered)
+        {
+            remembered = remembered ?? new EmailRebindInput();
+            using (var f = CreateBaseDialog("换绑登录邮箱 · " + currentEmail, 580, 500, false))
+            {
+                var head = CreateHeaderBlock("换绑 ChatGPT 登录邮箱",
+                    "旧邮箱：" + currentEmail + " · 换绑后登录密码与 2FA 密钥保持不变", null);
+
+                var body = new TableLayoutPanel
+                {
+                    Dock = DockStyle.Fill,
+                    ColumnCount = 1,
+                    RowCount = 8,
+                    BackColor = Theme.BgCanvas,
+                    Padding = Theme.Pad(20, 12, 20, 10)
+                };
+                body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+                body.RowStyles.Add(new RowStyle(SizeType.Absolute, Theme.S(22)));
+                body.RowStyles.Add(new RowStyle(SizeType.Absolute, Theme.S(40)));
+                body.RowStyles.Add(new RowStyle(SizeType.Absolute, Theme.S(30)));
+                body.RowStyles.Add(new RowStyle(SizeType.Absolute, Theme.S(22)));
+                body.RowStyles.Add(new RowStyle(SizeType.Absolute, Theme.S(40)));
+                body.RowStyles.Add(new RowStyle(SizeType.Absolute, Theme.S(40)));
+                body.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+
+                body.Controls.Add(new Label { Text = "新邮箱（换绑后用它登录 ChatGPT）：", Dock = DockStyle.Fill, ForeColor = Theme.TextSecondary, Font = Theme.FTiny, TextAlign = ContentAlignment.BottomLeft }, 0, 0);
+                var tbNewEmail = new ModernInputBox { Text = remembered.NewEmail ?? "", Placeholder = "new-email@outlook.com", Dock = DockStyle.Fill, Margin = Theme.Pad(0, 4, 0, 4) };
+                body.Controls.Add(tbNewEmail, 0, 1);
+
+                var chkAuto = new CheckBox
+                {
+                    Text = "自动读取新邮箱验证码（通过 mail.leadbee.cn 接码，最长等待 180 秒）",
+                    Checked = remembered.AutoFetch,
+                    AutoSize = true,
+                    BackColor = Theme.BgCanvas,
+                    ForeColor = Theme.TextPrimary,
+                    Font = Theme.FTiny,
+                    Margin = Theme.Pad(0, 4, 0, 0)
+                };
+                body.Controls.Add(chkAuto, 0, 2);
+
+                body.Controls.Add(new Label { Text = "新邮箱接码凭证（勾选自动取码时必填；不勾选则稍后弹窗手动输入 6 位验证码）：", Dock = DockStyle.Fill, ForeColor = Theme.TextSecondary, Font = Theme.FTiny, TextAlign = ContentAlignment.BottomLeft, AutoEllipsis = true }, 0, 3);
+                var tbClientId = new ModernInputBox { Text = remembered.ClientId ?? "", Placeholder = "clientId（接码凭证）", Dock = DockStyle.Fill, Margin = Theme.Pad(0, 4, 0, 4), Enabled = chkAuto.Checked };
+                body.Controls.Add(tbClientId, 0, 4);
+                var tbRefreshToken = new ModernInputBox { Text = remembered.RefreshToken ?? "", Placeholder = "refreshToken（接码凭证）", Dock = DockStyle.Fill, Margin = Theme.Pad(0, 4, 0, 4), Enabled = chkAuto.Checked };
+                body.Controls.Add(tbRefreshToken, 0, 5);
+
+                var hint = new Label
+                {
+                    Text = "流程：协议登录旧账号 → 检查换绑资格 → 向新邮箱发送验证码 → 校验验证码完成换绑。\n" +
+                           "手动模式：开始后会弹出验证码输入框，请查看新邮箱收件箱（含垃圾箱）并填入 6 位数字。\n" +
+                           "换绑成功后列表里的邮箱会更新为新邮箱，密码与 2FA 密钥不变，旧邮箱不再用于登录。",
+                    Dock = DockStyle.Fill,
+                    ForeColor = Theme.TextMuted,
+                    Font = Theme.FTiny,
+                    AutoEllipsis = true
+                };
+                body.Controls.Add(hint, 0, 6);
+
+                chkAuto.CheckedChanged += delegate
+                {
+                    tbClientId.Enabled = chkAuto.Checked;
+                    tbRefreshToken.Enabled = chkAuto.Checked;
+                };
+
+                var footer = Theme.CreateDialogFooter(62);
+                var flow = new FlowLayoutPanel { Dock = DockStyle.Right, AutoSize = true, WrapContents = false, BackColor = Theme.BgSidebar, Margin = new Padding(0), Padding = new Padding(0) };
+                var ok = new ModernButton("发送验证码并换绑", ButtonVariant.Amber, 140) { CornerRadius = 8, Height = Theme.S(34), Margin = Theme.Pad(0, 0, 10, 0) };
+                var cancel = new ModernButton("取消", ButtonVariant.Secondary, 80) { CornerRadius = 8, Height = Theme.S(34), Margin = new Padding(0) };
+                var result = new EmailRebindInput();
+                ok.Click += delegate
+                {
+                    string newEmail = (tbNewEmail.Text ?? "").Trim();
+                    int at = newEmail.IndexOf('@');
+                    if (at <= 0 || at == newEmail.Length - 1 || newEmail.IndexOf('.', at) <= at + 1)
+                    {
+                        MessageBox.Show(f, "请填写有效的新邮箱地址。", "格式校验", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return;
+                    }
+                    if (string.Equals(newEmail, (currentEmail ?? "").Trim(), StringComparison.OrdinalIgnoreCase))
+                    {
+                        MessageBox.Show(f, "新邮箱不能与旧邮箱相同。", "格式校验", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return;
+                    }
+                    string cid = (tbClientId.Text ?? "").Trim();
+                    string rt = (tbRefreshToken.Text ?? "").Trim();
+                    if (chkAuto.Checked && (cid.Length == 0 || rt.Length < 20))
+                    {
+                        MessageBox.Show(f, "勾选自动取码时，请填写完整的新邮箱接码 clientId 与 refreshToken（长度不足 20 视为无效）。\n\n也可以取消勾选，改为手动输入新邮箱收到的验证码。", "缺少接码凭证", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return;
+                    }
+                    result.NewEmail = newEmail;
+                    result.AutoFetch = chkAuto.Checked;
+                    result.ClientId = chkAuto.Checked ? cid : "";
+                    result.RefreshToken = chkAuto.Checked ? rt : "";
+                    result.WaitSeconds = 180;
+                    f.DialogResult = DialogResult.OK;
+                    f.Close();
+                };
+                cancel.Click += delegate { f.DialogResult = DialogResult.Cancel; f.Close(); };
+                flow.Controls.Add(ok);
+                flow.Controls.Add(cancel);
+                footer.Controls.Add(flow);
+
+                f.AcceptButton = ok;
+                f.CancelButton = cancel;
+                f.Controls.Add(body);
+                f.Controls.Add(head);
+                f.Controls.Add(footer);
+                f.Shown += delegate { tbNewEmail.Focus(); };
+                return f.ShowDialog(owner) == DialogResult.OK ? result : null;
+            }
+        }
+
         public static bool EditAccountMeta(IWin32Window owner, string label, AccountMeta current, out string tag, out string note, out bool pinned)
         {
             tag = current != null ? current.Tag : "";

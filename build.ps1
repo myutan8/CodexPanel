@@ -36,7 +36,7 @@ if (-not $srcFiles -or $srcFiles.Count -eq 0) { throw '缺少 src\*.cs 源码文
 
 foreach ($need in @('Uninstall.cs', 'Setup.cs', 'README.md', 'INSTALL.md', 'LICENSE',
                     'helper\codexpanel_helper.py', 'helper\gpt2fa\protocol_login.py',
-                    'helper\gpt2fa\rebind.py', 'helper\gpt2fa\chatgpt_ops.py',
+                    'helper\gpt2fa\rebind.py', 'helper\gpt2fa\email_rebind.py', 'helper\gpt2fa\chatgpt_ops.py',
                     'helper\gpt2fa\sentinel.py', 'helper\gpt2fa\fingerprint.py',
                     'helper\gpt2fa\totp.py', 'helper\gpt2fa\__init__.py',
                     'helper\gpt2fa\LICENSE')) {
@@ -95,6 +95,7 @@ try {
         (Compress-Payload (Join-Path $root 'helper\gpt2fa\protocol_login.py') 'helper_gpt2fa_protocol_login'),
         (Compress-Payload (Join-Path $root 'helper\gpt2fa\chatgpt_ops.py') 'helper_gpt2fa_chatgpt_ops'),
         (Compress-Payload (Join-Path $root 'helper\gpt2fa\rebind.py') 'helper_gpt2fa_rebind'),
+        (Compress-Payload (Join-Path $root 'helper\gpt2fa\email_rebind.py') 'helper_gpt2fa_email_rebind'),
         (Compress-Payload (Join-Path $root 'helper\gpt2fa\LICENSE') 'helper_gpt2fa_license')
     )
     & $csc /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /out:"$setupExe" /win32icon:"$icon" `

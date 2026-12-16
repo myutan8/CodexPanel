@@ -54,6 +54,10 @@ namespace CodexPanel
         ModernButton _btnCopy;
         ModernButton _btnExport;
         ModernButton _btnDelete;
+        ModernButton _btnMore;
+        bool _emailRebindLastAuto;
+        string _emailRebindLastClientId = "";
+        string _emailRebindLastRefreshToken = "";
         StatusPill _lblEnvBadge;
         Label _lblProxyStatus;
         SplitContainer _mainSplit;
@@ -123,7 +127,7 @@ namespace CodexPanel
             head.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
             var title = new Label { Text = "提AT/改2fa", Font = Theme.FTitle, ForeColor = Theme.TextPrimary, Dock = DockStyle.Fill, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(0) };
-            var sub = new Label { Text = "账号登录 · 提取 AT · 换绑 2FA · 离线实时 6 位 TOTP · 代理池轮换与 429 自动熔断", Font = Theme.FTiny, ForeColor = Theme.TextMuted, Dock = DockStyle.Fill, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft, Margin = Theme.Pad(2, 0, 12, 0) };
+            var sub = new Label { Text = "账号登录 · 提取 AT · 换绑 2FA · 换绑邮箱 · 退出所有登录 · 离线实时 6 位 TOTP · 代理池轮换与 429 自动熔断", Font = Theme.FTiny, ForeColor = Theme.TextMuted, Dock = DockStyle.Fill, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft, Margin = Theme.Pad(2, 0, 12, 0) };
 
             var headRight = new FlowLayoutPanel
             {
@@ -345,6 +349,8 @@ namespace CodexPanel
             _btnToCodex.Click += delegate { RunOp("codex_oauth_login", SelectedAccounts()); };
             _btnRebind = new ModernButton("换绑 2FA", ButtonVariant.Amber, 76) { Height = Theme.S(32), Margin = Theme.Pad(0, 1, 5, 0) };
             _btnRebind.Click += delegate { RunOp("rebind_2fa", SelectedAccounts()); };
+            _btnMore = new ModernButton("更多 ▾", ButtonVariant.Secondary, 66) { Height = Theme.S(32), Margin = Theme.Pad(0, 1, 5, 0) };
+            _btnMore.Click += delegate { ShowMoreMenu(); };
             _btnStop = new ModernButton("停止", ButtonVariant.Danger, 54) { Height = Theme.S(32), Margin = Theme.Pad(0, 1, 5, 0), Enabled = false, Visible = false };
             _btnStop.Click += delegate { StopHelper(); };
             _btnCopy = new ModernButton("复制 ▾", ButtonVariant.Secondary, 64) { Height = Theme.S(32), Margin = Theme.Pad(0, 1, 5, 0) };
@@ -357,6 +363,7 @@ namespace CodexPanel
             barRight.Controls.Add(_btnExtract);
             barRight.Controls.Add(_btnToCodex);
             barRight.Controls.Add(_btnRebind);
+            barRight.Controls.Add(_btnMore);
             barRight.Controls.Add(_btnStop);
             barRight.Controls.Add(_btnCopy);
             barRight.Controls.Add(_btnExport);
@@ -383,7 +390,7 @@ namespace CodexPanel
             progRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
             _progress = new ModernProgressBar { Dock = DockStyle.Fill, Margin = new Padding(0) };
-            _progress.SetProgress(0, 1, "就绪 · 勾选左侧邮箱（或按空格）批量提取 AT / 换绑 2FA / 导出 · 点击「实时 2FA 码」直接复制 · 可拖动下方分隔线调整日志高度", false);
+            _progress.SetProgress(0, 1, "就绪 · 勾选左侧邮箱（或按空格）批量提取 AT / 换绑 2FA / 退出登录 / 导出 · 换绑邮箱在「更多 ▾」或右键菜单 · 点击「实时 2FA 码」直接复制", false);
             _btnClearCheck = new ModernButton("已选 0 · ✕ 取消", ButtonVariant.Amber, 104)
             {
                 PillShape = true,
@@ -499,6 +506,8 @@ namespace CodexPanel
             ctx.Items.Add("提取选中账号 AT", null, delegate { RunOp("extract_at", SelectedAccounts()); });
             ctx.Items.Add("一键登录并导入为 Codex 切号存档 (OAuth)", null, delegate { RunOp("codex_oauth_login", SelectedAccounts()); });
             ctx.Items.Add("换绑选中账号 2FA", null, delegate { RunOp("rebind_2fa", SelectedAccounts()); });
+            ctx.Items.Add("换绑登录邮箱（选中/勾选 1 个账号）…", null, delegate { PromptEmailRebind(); });
+            ctx.Items.Add("退出选中/勾选账号的所有登录设备", null, delegate { RunLogoutAll(); });
             ctx.Items.Add("打开导出中心（全格式 AT + 账号密码/新 2FA）…", null, delegate { OpenExportDialog(); });
             ctx.Items.Add(new ToolStripSeparator());
             ctx.Items.Add("移入回收站", null, delegate { DeleteSelected(); });
@@ -1364,6 +1373,15 @@ namespace CodexPanel
             var usable = targets.Where(a => !string.IsNullOrEmpty(a.Email) && !string.IsNullOrEmpty(a.Password) && !string.IsNullOrEmpty(a.TotpSecret)).ToList();
             if (usable.Count == 0) { _toast("没有可执行的账号（需完整邮箱 + 密码 + 2FA）", Theme.Amber); return; }
 
+            if (op == "logout_all")
+            {
+                string warnOut = "即将对 " + usable.Count + " 个账号执行【退出所有登录设备】。\n\n" +
+                                 "• 将先协议登录，再调用 logout_all 终止这些账号在所有设备/客户端上的会话\n" +
+                                 "• 之后原有登录态、已导出的 AT 可能失效，需要用密码 + 2FA 重新登录\n\n确定继续吗？";
+                if (MessageBox.Show(FindForm(), warnOut, "确认退出所有登录设备", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                    return;
+            }
+
             if (op == "rebind_2fa")
             {
                 string warn = "即将对 " + usable.Count + " 个账号执行【在线换绑 2FA】。\n\n" +
@@ -1436,7 +1454,7 @@ namespace CodexPanel
             string payload = _svc.SerializeJson(req);
             _doneCount = 0; _okCount = 0; _totalCount = usable.Count;
             _progress.SetProgress(0, _totalCount, "准备执行（0 / " + _totalCount + "）…", false);
-            string opName = op == "extract_at" ? "提取 AT" : (op == "codex_oauth_login" ? "Codex OAuth 导入切号存档" : "换绑 2FA");
+            string opName = op == "extract_at" ? "提取 AT" : (op == "codex_oauth_login" ? "Codex OAuth 导入切号存档" : (op == "logout_all" ? "退出所有登录设备" : "换绑 2FA"));
             AppendLog("开始" + opName + "：" + usable.Count + " 个账号 · 指纹=" +
                       (_cmbLocale.SelectedIndex <= 0 ? "自动（跟代理）" : _cmbLocale.SelectedText) + " · 间隔=" +
                       _svc.Settings.DelayMinSeconds + "~" + _svc.Settings.DelayMaxSeconds + "s · 熔断=" + _svc.Settings.CircuitBreakerLimit);
@@ -1455,6 +1473,233 @@ namespace CodexPanel
             {
                 CodexService.KillProcessTree(p);
                 AppendLog("已请求中止协议助手进程树");
+            }
+        }
+
+        void ShowMoreMenu()
+        {
+            var m = Theme.CreateDarkMenu();
+            m.Items.Add("换绑登录邮箱（修改 ChatGPT 登录邮箱）…", null, delegate { PromptEmailRebind(); });
+            m.Items.Add("退出所有登录设备（选中/勾选账号批量）", null, delegate { RunLogoutAll(); });
+            m.Items.Add(new ToolStripSeparator());
+            m.Items.Add("打开导出中心（全格式 AT + 账号密码/新 2FA）…", null, delegate { OpenExportDialog(); });
+            m.Items.Add("代理池配置…", null, delegate { EditProxyPool(); });
+            m.Items.Add("检测代理出口", null, delegate { CheckProxyAsync(); });
+            m.Closed += delegate { BeginInvoke(new Action(delegate { try { m.Dispose(); } catch { } })); };
+            m.Show(_btnMore, new Point(0, _btnMore.Height + 2));
+        }
+
+        void RunLogoutAll()
+        {
+            if (_busy) return;
+            RunOp("logout_all", SelectedAccounts());
+        }
+
+        void PromptEmailRebind()
+        {
+            if (_busy) return;
+            PersistOptions();
+            var targets = SelectedAccounts();
+            if (targets.Count == 0) { _toast("请先勾选或高亮 1 个要换绑邮箱的账号", Theme.Amber); return; }
+            if (targets.Count > 1) { _toast("换绑邮箱一次处理 1 个账号，请只勾选/选中 1 个", Theme.Amber); return; }
+            var target = targets[0];
+            if (string.IsNullOrEmpty(target.Email) || string.IsNullOrEmpty(target.Password) || string.IsNullOrEmpty(target.TotpSecret))
+            {
+                _toast("该账号缺少邮箱/密码/2FA，无法换绑邮箱", Theme.Amber);
+                return;
+            }
+
+            var remembered = new EmailRebindInput
+            {
+                AutoFetch = _emailRebindLastAuto,
+                ClientId = _emailRebindLastClientId ?? "",
+                RefreshToken = _emailRebindLastRefreshToken ?? ""
+            };
+            var input = DarkDialogs.PromptEmailRebind(FindForm(), target.Email, remembered);
+            if (input == null) return;
+            if (_accounts.Any(a => a != target && string.Equals(a.Email, input.NewEmail, StringComparison.OrdinalIgnoreCase)))
+            {
+                _toast("列表中已存在账号 " + input.NewEmail + "，请先处理重复账号", Theme.Amber);
+                return;
+            }
+
+            string modeText = input.AutoFetch ? "自动读取新邮箱验证码（最长等待 180 秒）" : "发送后弹窗手动输入新邮箱收到的 6 位验证码";
+            string warn = "即将把账号 " + target.Email + " 的登录邮箱换绑为：\n" + input.NewEmail + "\n\n" +
+                          "• 会真实向新邮箱发送验证码并完成换绑，密码与 2FA 密钥保持不变\n" +
+                          "• 取码方式：" + modeText + "\n" +
+                          "• 换绑成功后列表中的邮箱会更新为新邮箱，原邮箱不再用于登录\n\n确定继续吗？";
+            if (MessageBox.Show(FindForm(), warn, "确认换绑登录邮箱", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                return;
+
+            _emailRebindLastAuto = input.AutoFetch;
+            _emailRebindLastClientId = input.ClientId ?? "";
+            _emailRebindLastRefreshToken = input.RefreshToken ?? "";
+
+            _lastRebindLines.Clear();
+            _confirmedThisRun.Clear();
+            _runOldSecrets.Clear();
+            _runSeqCounter = 0;
+            _hasRunOrdering = true;
+            foreach (var a in _accounts)
+            {
+                a.LiveStage = "";
+                a.RunState = 0;
+                a.RunStartSeq = 0;
+                a.RunFinishSeq = 0;
+            }
+            target.RunState = 1;
+            target.LiveStage = "排队中";
+
+            var accPayload = new Dictionary<string, object>();
+            accPayload["email"] = target.Email;
+            accPayload["password"] = target.Password;
+            accPayload["totp_secret"] = target.TotpSecret;
+            accPayload["new_email"] = input.NewEmail;
+            if (input.AutoFetch)
+            {
+                accPayload["new_client_id"] = input.ClientId;
+                accPayload["new_refresh_token"] = input.RefreshToken;
+            }
+            if (!string.IsNullOrEmpty(target.Proxy)) accPayload["proxy"] = target.Proxy;
+            if (!string.IsNullOrEmpty(target.Locale)) accPayload["locale"] = target.Locale;
+
+            var options = new Dictionary<string, object>();
+            options["workers"] = 1;
+            options["timeout"] = _svc.Settings.RequestTimeoutSeconds;
+            options["mail_wait_seconds"] = input.WaitSeconds;
+            options["mail_poll_seconds"] = 5;
+            options["mail_mode"] = input.AutoFetch ? "auto" : "manual";
+            string localeSel = _cmbLocale.SelectedIndex <= 0 ? "auto" : (_cmbLocale.SelectedText ?? "auto");
+            options["locale"] = localeSel;
+
+            var req = new Dictionary<string, object>();
+            req["op"] = "rebind_email";
+            req["accounts"] = new List<Dictionary<string, object>> { accPayload };
+            req["proxy"] = _svc.Settings.DefaultProxy;
+            req["use_system_proxy"] = _svc.Settings.UseSystemProxy;
+            req["options"] = options;
+
+            string payload = _svc.SerializeJson(req);
+            _doneCount = 0; _okCount = 0; _totalCount = 1;
+            _progress.SetProgress(0, 1, "准备换绑邮箱（0 / 1）…", false);
+            AppendLog("开始换绑登录邮箱：" + target.Email + " → " + input.NewEmail + " · 模式=" + (input.AutoFetch ? "自动取码" : "手动填码"));
+            SetBusy(true);
+            RefreshGrid();
+
+            var t = new Thread(delegate() { RunEmailRebindWorker(payload); }) { IsBackground = true };
+            t.Start();
+        }
+
+        string PromptEmailCodeOnUi(string newEmail)
+        {
+            if (IsDisposed) return null;
+            if (InvokeRequired)
+            {
+                try { return (string)Invoke(new Func<string>(delegate { return PromptEmailCodeOnUi(newEmail); })); }
+                catch { return null; }
+            }
+            string prompt = "验证码已发送到 " + newEmail + "。\n请打开新邮箱收件箱（含垃圾箱），输入邮件中的 6 位数字验证码：";
+            while (true)
+            {
+                string v = DarkDialogs.PromptText(FindForm(), "输入新邮箱验证码", prompt, "");
+                if (v == null) return null;
+                v = (v ?? "").Trim().Replace(" ", "").Replace("-", "");
+                if (v.Length == 6 && v.All(char.IsDigit)) return v;
+                MessageBox.Show(FindForm(), "请输入 6 位数字验证码。", "验证码格式", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        void RunEmailRebindWorker(string payload)
+        {
+            try
+            {
+                string script = _svc.FindHelperScript();
+                if (script == null)
+                {
+                    AppendLog("找不到 helper\\codexpanel_helper.py：请确保 helper 目录在程序同级目录");
+                    return;
+                }
+                string err;
+                var proc = _svc.StartPythonHelper(script, out err);
+                if (proc == null)
+                {
+                    AppendLog("启动 Python 失败（需 Python 3.10+ 与 curl_cffi、pyotp）：" + err);
+                    return;
+                }
+                lock (_lock) { _proc = proc; _stderr.Length = 0; }
+                using (proc)
+                {
+                    proc.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e)
+                    {
+                        if (e.Data != null) { lock (_lock) { _stderr.AppendLine(e.Data); } }
+                    };
+                    proc.BeginErrorReadLine();
+                    try
+                    {
+                        byte[] bytes = new UTF8Encoding(false).GetBytes(payload + "\n");
+                        proc.StandardInput.BaseStream.Write(bytes, 0, bytes.Length);
+                        proc.StandardInput.BaseStream.Flush();
+                    }
+                    catch (Exception ex) { AppendLog("写入请求失败：" + ex.Message); }
+
+                    bool aborted = false;
+                    string line;
+                    while ((line = proc.StandardOutput.ReadLine()) != null)
+                    {
+                        if (line.Trim().Length == 0) continue;
+                        string type = "";
+                        Dictionary<string, object> d = null;
+                        try { d = _svc.DeserializeDict(line); } catch { }
+                        if (d != null) type = CodexService.Str(d, "type") ?? "";
+                        if (type == "email_awaiting_code")
+                        {
+                            string newEmail = CodexService.Str(d, "new_email") ?? "";
+                            string code = PromptEmailCodeOnUi(newEmail);
+                            if (string.IsNullOrEmpty(code))
+                            {
+                                aborted = true;
+                                AppendLog("已取消输入验证码，终止换绑");
+                                try { CodexService.KillProcessTree(proc); } catch { }
+                                break;
+                            }
+                            try
+                            {
+                                var reply = new Dictionary<string, object>();
+                                reply["code"] = code;
+                                byte[] rb = new UTF8Encoding(false).GetBytes(_svc.SerializeJson(reply) + "\n");
+                                proc.StandardInput.BaseStream.Write(rb, 0, rb.Length);
+                                proc.StandardInput.BaseStream.Flush();
+                            }
+                            catch (Exception ex) { AppendLog("写入验证码失败：" + ex.Message); aborted = true; break; }
+                            continue;
+                        }
+                        HandleEvent(line);
+                    }
+                    try { proc.StandardInput.Close(); } catch { }
+                    if (!aborted)
+                    {
+                        proc.WaitForExit();
+                        string errText;
+                        lock (_lock) { errText = _stderr.ToString().Trim(); }
+                        if (errText.Length > 0) AppendLog("stderr: " + Trunc(errText, 1200));
+                        if (proc.ExitCode != 0) AppendLog("协议助手退出码 " + proc.ExitCode);
+                    }
+                }
+            }
+            catch (Exception ex) { AppendLog("执行异常：" + ex.Message); }
+            finally
+            {
+                lock (_lock) { _proc = null; }
+                Ui(delegate
+                {
+                    foreach (var a in _accounts)
+                    {
+                        a.LiveStage = "";
+                        if (a.RunState == 1 || a.RunState == 2) a.RunState = 0;
+                    }
+                    SetBusy(false);
+                    RefreshGrid();
+                });
             }
         }
 
@@ -1539,6 +1784,12 @@ namespace CodexPanel
             string type = CodexService.Str(d, "type") ?? "";
 
             if (type == "log") { AppendLog("  " + (CodexService.Str(d, "email") ?? "") + " · " + (CodexService.Str(d, "message") ?? "")); return; }
+            if (type == "email_code_sent")
+            {
+                AppendLog("  " + (CodexService.Str(d, "email") ?? "") + " · 验证码已发送到新邮箱 " + (CodexService.Str(d, "new_email") ?? "") +
+                          "（" + ((CodexService.Str(d, "mode") ?? "") == "manual" ? "手动填码" : "自动取码") + "）");
+                return;
+            }
             if (type == "fatal") { AppendLog("错误：" + (CodexService.Str(d, "error") ?? "")); return; }
             if (type == "start") { AppendLog("协议助手已启动，共 " + CodexService.IntVal(d, "total", 0) + " 个账号"); return; }
             if (type == "done")
@@ -1817,6 +2068,31 @@ namespace CodexPanel
                 }
                 else a.Message = "换绑失败：" + Trunc(CodexService.Str(d, "error") ?? "", 180);
             }
+            else if (op == "logout_all")
+            {
+                if (ok)
+                {
+                    a.AccessToken = ""; a.SessionToken = ""; a.AtExpires = "";
+                    int devices = CodexService.IntVal(d, "logged_out_devices", 0);
+                    a.Message = devices > 0 ? ("已退出所有登录设备（" + devices + " 台）") : "已退出所有登录设备";
+                }
+                else a.Message = "退出所有登录失败：" + Trunc(CodexService.Str(d, "error") ?? "", 180);
+            }
+            else if (op == "rebind_email")
+            {
+                string newEmail = CodexService.Str(d, "new_email") ?? "";
+                string oldEmail = a.Email;
+                if (ok && newEmail.Length > 0)
+                {
+                    if (_checkedEmails.Remove(oldEmail)) _checkedEmails.Add(newEmail);
+                    a.Email = newEmail;
+                    a.Message = "邮箱换绑成功：" + oldEmail + " → " + newEmail + "（密码与 2FA 不变）";
+                }
+                else if (!ok)
+                {
+                    a.Message = "邮箱换绑失败：" + Trunc(CodexService.Str(d, "error") ?? "", 180);
+                }
+            }
 
             a.UpdatedAt = NowText();
             SaveStore();
@@ -1841,6 +2117,7 @@ namespace CodexPanel
             _btnExtract.Enabled = !busy;
             if (_btnToCodex != null) _btnToCodex.Enabled = !busy;
             _btnRebind.Enabled = !busy;
+            if (_btnMore != null) _btnMore.Enabled = !busy;
             _btnDelete.Enabled = !busy;
             _btnStop.Enabled = busy;
             _btnStop.Visible = busy;

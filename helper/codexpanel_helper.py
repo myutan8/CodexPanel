@@ -4,6 +4,8 @@
   - check_proxy            检测代理出口 IP / 地区 / ASN / 延迟，并推荐指纹地区
   - extract_at             账号密码 + 2FA → 提取 ChatGPT accessToken
   - rebind_2fa             账号密码 + 2FA → 在线换绑 TOTP 2FA（候选/激活实时落盘）
+  - rebind_email           旧邮箱+密码+2FA → 换绑新的 ChatGPT 登录邮箱（自动/手动读取新邮箱验证码）
+  - logout_all             账号密码 + 2FA → 协议登录后退出该账号所有登录设备
   - codex_oauth_login      账号密码 + 2FA → 直出 Codex 官方 OAuth 完整 auth.json（含 RT/ID/AT + 配额与 Plus 到期）
   - exchange_refresh_token 使用 refresh_token 换取完整官方 auth.json + 配额与 Plus 到期
   - fetch_quota            主动刷新指定账号的 5h/7d 配额、Plus/Pro 订阅到期日与授权/限流状态
@@ -12,6 +14,7 @@
 
 内置防封 / 防风控保护：
   - 单账号专属代理 / 代理池轮换
+  - 系统代理 / 环境变量均不可用时自动探测本机常见代理端口（7897 / 7890 / 1080 等）
   - 浏览器指纹地区对齐（us / jp / sg / gb / de / tw / hk）
   - 随机抖动间隔（delay_min ~ delay_max）
   - 连续 429 / Cloudflare / Turnstile 自动熔断保护
@@ -184,14 +187,58 @@ def _use_system_proxy(req: dict) -> bool:
     return True
 
 
+_LOCAL_PROXY_PORTS = (7897, 7890, 1080, 10808, 2080, 10809)
+_local_proxy_cache = {"at": 0.0, "url": ""}
+
+
+def _probe_local_proxy(port: int) -> str:
+    """探测本机端口是否是可用代理：返回 socks5h / http / 空串。"""
+    import socket
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.25) as sock:
+            sock.settimeout(0.35)
+            sock.sendall(bytes([5, 1, 0]))
+            if sock.recv(2) == bytes([5, 0]):
+                return "socks5h"
+    except OSError:
+        pass
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.25) as sock:
+            sock.settimeout(0.35)
+            sock.sendall(b"CONNECT chatgpt.com:443 HTTP/1.1\r\nHost: chatgpt.com:443\r\n\r\n")
+            if sock.recv(5).startswith(b"HTTP/"):
+                return "http"
+    except OSError:
+        pass
+    return ""
+
+
+def _local_proxy_fallback() -> str:
+    """系统代理/环境变量都没有时，自动探测本机常见代理端口（Clash / v2rayN 等），缓存 15 秒。"""
+    now = time.time()
+    if _local_proxy_cache["at"] and now - _local_proxy_cache["at"] < 15:
+        return _local_proxy_cache["url"]
+    url = ""
+    for port in _LOCAL_PROXY_PORTS:
+        scheme = _probe_local_proxy(port)
+        if scheme:
+            url = f"{scheme}://127.0.0.1:{port}"
+            break
+    _local_proxy_cache.update(at=now, url=url)
+    return url
+
+
 def _request_proxy(req: dict) -> str:
-    """Explicit proxy wins; otherwise follow the OS system proxy when enabled."""
+    """Explicit proxy wins; otherwise OS system proxy / env; then probe local ports; else direct."""
     explicit = norm_proxy(req.get("proxy"))
     if explicit:
         return explicit
     if not _use_system_proxy(req):
         return ""
-    return _system_proxy_url()
+    system = _system_proxy_url()
+    if system:
+        return system
+    return _local_proxy_fallback()
 
 
 def norm_locale(value) -> str:
@@ -2171,10 +2218,242 @@ def do_wake_accounts(req: dict) -> int:
     return int(stats["ok"])
 
 
+def _emit_stage(index: int, email: str, stage: str) -> None:
+    emit({"type": "stage", "index": index, "email": email, "stage": str(stage)})
+
+
+def _read_manual_code() -> str:
+    """手动接码：从 stdin 读取下一行（支持 {"code":"123456"} 或纯 6 位数字）。"""
+    try:
+        line = sys.stdin.readline()
+    except Exception:
+        return ""
+    text = str(line or "").strip()
+    if not text:
+        return ""
+    try:
+        data = json.loads(text)
+        if isinstance(data, dict):
+            return str(data.get("code") or "").strip()
+    except Exception:
+        pass
+    return text
+
+
+def do_rebind_email(req: dict) -> int:
+    """换绑 ChatGPT 登录邮箱：旧邮箱+密码+2FA 登录 → 发码到新邮箱 → 自动取码或手动填码 → verify。
+
+    每个账号对象可带 new_email / new_client_id / new_refresh_token（或放在 options 里作为默认值）：
+      - 填了新邮箱接码凭证（clientId + refreshToken）→ 自动轮询 mail.leadbee.cn 取码；
+      - 未填 → 发出 email_awaiting_code 事件后阻塞读 stdin 一行等待验证码（手动模式）。
+    """
+    from gpt2fa.email_rebind import begin_email_rebind, wait_for_mail_code, verify_email_rebind
+
+    accounts = req.get("accounts") or []
+    default_proxy = _request_proxy(req)
+    opts, delay_min, delay_max, timeout, locale, cb_limit, proxy_pool = _parse_batch_options(req)
+    mail_wait = _clamp_float(opts.get("mail_wait_seconds"), 5, 600, 180)
+    mail_poll = _clamp_float(opts.get("mail_poll_seconds"), 1, 60, 5)
+    total = len(accounts)
+    ok_count = 0
+
+    for index, account in enumerate(accounts):
+        email = str(account.get("email") or "").strip()
+        password = str(account.get("password") or "")
+        secret = clean_secret(account.get("totp_secret"))
+        new_email = str(account.get("new_email") or opts.get("new_email") or "").strip().lower()
+        client_id = str(account.get("new_client_id") or opts.get("new_client_id") or "").strip()
+        refresh_token = str(account.get("new_refresh_token") or opts.get("new_refresh_token") or "").strip()
+        manual = str(opts.get("mail_mode") or "").strip().lower() == "manual" or not (client_id and refresh_token)
+        proxy = _pick_proxy(account, default_proxy, proxy_pool, index)
+        acc_locale = norm_locale(account.get("locale")) or locale or _auto_locale_for_proxy(proxy)
+        result = {"type": "result", "index": index, "op": "rebind_email", "email": email, "new_email": new_email}
+
+        _wait_jitter(index, email, delay_min, delay_max)
+        emit({"type": "progress", "index": index, "total": total, "email": email, "stage": "准备换绑邮箱"})
+
+        try:
+            if not email or not password or not secret:
+                raise ValueError("缺少旧账号邮箱、密码或 2FA 密钥")
+            if not new_email or "@" not in new_email:
+                raise ValueError("缺少有效的新邮箱地址")
+
+            def on_stage(name, _i=index, _e=email) -> None:
+                _emit_stage(_i, _e, str(name))
+
+            session = begin_email_rebind(
+                email=email,
+                password=password,
+                totp_secret=secret,
+                new_email=new_email,
+                proxy=proxy,
+                timeout=timeout,
+                locale=acc_locale,
+                stage_cb=on_stage,
+                log=_emit_log(index, email),
+            )
+            mode = "manual" if manual else "auto"
+            emit({"type": "email_code_sent", "index": index, "email": email,
+                  "new_email": new_email, "mode": mode})
+
+            if manual:
+                emit({"type": "email_awaiting_code", "index": index, "email": email,
+                      "new_email": new_email, "mode": "manual"})
+                code = _read_manual_code()
+                if not code:
+                    raise RuntimeError("未提供验证码（已取消或输入已关闭）")
+            else:
+                emit({"type": "stage", "index": index, "email": email, "stage": "等待新邮箱验证码"})
+                code, refresh_token, mail_err = wait_for_mail_code(
+                    new_email, client_id, refresh_token,
+                    max_wait=mail_wait, poll=mail_poll, since_ts=time.time(),
+                    log=_emit_log(index, email),
+                )
+                if not code:
+                    raise RuntimeError("MAIL_TIMEOUT: " + (mail_err or "未取到验证码"))
+                emit({"type": "stage", "index": index, "email": email, "stage": "已取到验证码，正在校验"})
+
+            verify_email_rebind(session, code)
+            result.update({
+                "ok": True,
+                "old_email": email,
+                "new_email": new_email,
+                "mode": mode,
+                "mail_refresh_token": refresh_token if not manual else "",
+                "message": f"邮箱换绑成功：{email} → {new_email}（密码与 2FA 密钥不变）",
+            })
+            ok_count += 1
+        except Exception as exc:
+            result.update({
+                "ok": False,
+                "error": str(exc),
+                "error_code": str(getattr(exc, "code", "") or type(exc).__name__),
+            })
+        emit(result)
+    return ok_count
+
+
+def do_logout_all(req: dict) -> int:
+    """协议登录后退出该账号的所有登录设备（/backend-api/accounts/logout_all）。"""
+    from gpt2fa.chatgpt_ops import BackendClient, logout_all_devices
+    from gpt2fa.protocol_login import ProtocolSession, login_with_password
+
+    accounts = req.get("accounts") or []
+    default_proxy = _request_proxy(req)
+    options, delay_min, delay_max, timeout, locale, cb_limit, proxy_pool = _parse_batch_options(req)
+    total = len(accounts)
+    workers = _parse_workers(options)
+    stop_event = threading.Event()
+    lock = threading.Lock()
+    stats = {"ok": 0, "consec_risk": 0, "started": 0}
+
+    def process(index: int, account: dict) -> None:
+        if stop_event.is_set():
+            return
+        email = str(account.get("email") or "").strip()
+        _wait_jitter(index, email, delay_min, delay_max, stop_event=stop_event)
+        if stop_event.is_set():
+            return
+        with lock:
+            if stop_event.is_set():
+                return
+            stats["started"] += 1
+        password = str(account.get("password") or "")
+        secret = clean_secret(account.get("totp_secret"))
+        proxy = _pick_proxy(account, default_proxy, proxy_pool, index)
+        acc_locale = norm_locale(account.get("locale")) or locale or _auto_locale_for_proxy(proxy)
+        result = {"type": "result", "index": index, "op": "logout_all", "email": email}
+        risk = False
+        try:
+            emit({"type": "progress", "index": index, "total": total, "email": email, "stage": "协议登录"})
+            _emit_stage(index, email, "协议登录")
+
+            def on_stage(name, _i=index, _e=email) -> None:
+                _emit_stage(_i, _e, str(name))
+
+            ps = ProtocolSession(proxy=proxy, timeout=timeout, locale=acc_locale, log=_emit_log(index, email))
+            login_kwargs = dict(
+                email=email, password=password, totp_secret=secret, proxy=proxy,
+                timeout=timeout, locale=acc_locale, stage_cb=on_stage,
+                log=_emit_log(index, email), session=ps,
+            )
+            try:
+                res = login_with_password(**login_kwargs)
+            except TypeError:
+                login_kwargs.pop("session", None)
+                login_kwargs.pop("stage_cb", None)
+                res = login_with_password(**login_kwargs)
+            session = res.session if isinstance(getattr(res, "session", None), dict) else {}
+            at = str(session.get("accessToken") or "").strip()
+            if not at:
+                raise RuntimeError("登录完成但 session 未返回 accessToken")
+            emit({"type": "stage", "index": index, "email": email, "stage": "退出所有登录设备"})
+            client = BackendClient(ps, at, log=_emit_log(index, email))
+            devices = logout_all_devices(client, log=_emit_log(index, email))
+            result.update({
+                "ok": True,
+                "session_cleared": True,
+                "logged_out_devices": int(devices or 0),
+                "message": f"已退出所有登录设备（{int(devices or 0)} 台）",
+            })
+        except Exception as exc:
+            err_msg = str(exc)
+            err_code = str(getattr(exc, "code", "") or type(exc).__name__)
+            result.update({"ok": False, "error": err_msg, "error_code": err_code})
+            risk = is_risk_error(err_msg, err_code)
+
+        if result.get("ok"):
+            with lock:
+                stats["ok"] += 1
+                stats["consec_risk"] = 0
+        elif risk:
+            with lock:
+                stats["consec_risk"] += 1
+                if cb_limit > 0 and stats["consec_risk"] >= cb_limit and not stop_event.is_set():
+                    stop_event.set()
+                    emit({"type": "circuit_break", "consecutive": stats["consec_risk"],
+                          "remaining": max(0, total - stats["started"]),
+                          "reason": "连续触发频控/风控信号，已自动熔断保护剩余账号"})
+        else:
+            with lock:
+                stats["consec_risk"] = 0
+        emit(result)
+
+    if workers <= 1:
+        for index, account in enumerate(accounts):
+            process(index, account)
+    else:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            futures = [executor.submit(process, index, account) for index, account in enumerate(accounts)]
+            for fut in futures:
+                try:
+                    fut.result()
+                except Exception:
+                    pass
+    return int(stats["ok"])
+
+
+def _read_initial_request():
+    """读取首个 JSON 请求对象；不吞掉后续 stdin 行（手动接码模式还需继续读取验证码）。"""
+    collected = []
+    while True:
+        line = sys.stdin.readline()
+        if not line:
+            break
+        if not line.strip() and not collected:
+            continue
+        collected.append(line)
+        try:
+            return json.loads("".join(collected))
+        except Exception:
+            continue
+    raise ValueError("空请求或 JSON 不完整")
+
+
 def main() -> int:
     try:
-        raw = sys.stdin.read()
-        request = json.loads(raw or "{}")
+        request = _read_initial_request()
     except Exception as exc:
         emit({"type": "fatal", "error": f"请求 JSON 解析失败：{type(exc).__name__}: {exc}"})
         return 2
@@ -2209,6 +2488,10 @@ def main() -> int:
         ok_count = do_extract(request)
     elif op == "rebind_2fa":
         ok_count = do_rebind(request)
+    elif op == "rebind_email":
+        ok_count = do_rebind_email(request)
+    elif op == "logout_all":
+        ok_count = do_logout_all(request)
     elif op == "codex_oauth_login":
         ok_count = do_codex_oauth_login(request)
     elif op == "exchange_refresh_token":
