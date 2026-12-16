@@ -61,14 +61,14 @@ namespace CodexPanel
             // Header
             var head = new Panel { Height = Theme.S(54), BackColor = Theme.BgCanvas, Margin = Theme.Pad(0, 0, 0, 10) };
             head.Controls.Add(new Label { Text = "偏好设置与安全边界", Font = Theme.FTitle, ForeColor = Theme.TextPrimary, AutoSize = true, Location = new Point(0, 0) });
-            head.Controls.Add(new Label { Text = "自定义切号防封频控策略、隐私脱敏、托盘行为与本地工具链路径", Font = Theme.FTiny, ForeColor = Theme.TextMuted, AutoSize = true, Location = new Point(2, Theme.S(30)) });
+            head.Controls.Add(new Label { Text = "自定义切号频控策略、隐私脱敏、托盘行为与本地工具链路径", Font = Theme.FTiny, ForeColor = Theme.TextMuted, AutoSize = true, Location = new Point(2, Theme.S(30)) });
             var btnSave = new ModernButton("保存设置", ButtonVariant.Primary, 96) { Anchor = AnchorStyles.Top | AnchorStyles.Right };
             btnSave.Click += delegate { SaveToSettings(); };
             head.Controls.Add(btnSave);
             stack.Controls.Add(head);
 
             // Card 1: 无缝切号与防封保护
-            var c1 = MakeSectionCard("无缝切号登录 Codex · 防封防降智保护");
+            var c1 = MakeSectionCard("切号登录 Codex · 进程与频控保护");
             _chkAutoClose = new CheckBox { Text = "切号前自动优雅关闭运行中的 Codex（刷盘防 Refresh Token 碰撞）", AutoSize = true, ForeColor = Theme.TextPrimary, Margin = Theme.Pad(0, 2, 0, 6) };
             _chkAutoLaunch = new CheckBox { Text = "切号 / 回滚完成后立即启动 Codex 登录新账号（类似 Cockpit 无缝生效）", AutoSize = true, ForeColor = Theme.TextPrimary, Margin = Theme.Pad(0, 0, 0, 8) };
             c1.Controls.Add(_chkAutoClose);
@@ -233,10 +233,10 @@ namespace CodexPanel
             {
                 Text =
                     "• 快照切号 / 额度读取 / 离线 TOTP 验证码 / 环境自检：100% 纯本地运行，零网络请求，不开任何监听端口。\n" +
-                    "• 防降智设计：不搭建 API 代理网关，绝不改写 config.toml 的 provider / base_url，保持官方客户端原汁原味直连。\n" +
-                    "• 防封设计：切号前强制检测运行进程防止 Refresh Token 碰撞、自动回写最新凭据、内置切号频控守卫；\n" +
-                "  批量提取 AT / 换绑 2FA 支持代理池轮换、出口 IP 地区校验、指纹自动（优先代理出口，否则系统）或手动指定地区、随机抖动间隔与 429/CF 自动熔断。\n" +
-                    "• 明文凭据提示：accs\\*.json 与 panel\\login_accounts.json 为明文凭据，请勿同步至公有云盘。",
+                    "• 原生直连架构：不搭建 API 代理网关，绝不改写 config.toml 的 provider / base_url，保持官方客户端原生直连。\n" +
+                    "• 凭据同步保护：切号前检测运行进程避免 Refresh Token 刷新碰撞、自动回写最新凭据、内置切号冷却提醒；\n" +
+                    "  批量提取 AT / 换绑 2FA 支持代理池轮换、出口 IP 地区校验、指纹自动（优先代理出口，否则系统）或手动指定地区、随机抖动间隔与 429/CF 自动熔断。\n" +
+                    "• 明文凭据提示：数据目录（%LOCALAPPDATA%\\CodexPanel）内的 accs\\*.json 与 panel\\login_accounts.json 为明文凭据，请勿同步至公有云盘。",
                 AutoSize = true,
                 ForeColor = Theme.TextSecondary,
                 Font = Theme.FSmall,

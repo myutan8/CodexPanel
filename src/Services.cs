@@ -3268,17 +3268,19 @@ namespace CodexPanel
             {
                 items.Add(new DoctorItem
                 {
-                    Category = "进程安全",
+                    Category = "进程状态",
                     Title = "检测到 " + running.Count + " 个 Codex 客户端正在运行",
                     Severity = CheckSeverity.Warn,
-                    Detail = string.Join("，", running.Select(r => r.Display).ToArray()) + "（切换账号前建议完全退出）"
+                    Detail = string.Join("，", running.Select(r => r.Display).ToArray()) + "（切换账号前建议完全退出）",
+                    ActionLabel = "优雅关闭",
+                    ActionTag = "close_clients"
                 });
             }
             else
             {
                 items.Add(new DoctorItem
                 {
-                    Category = "进程安全",
+                    Category = "进程状态",
                     Title = "无运行中的 Codex 客户端",
                     Severity = CheckSeverity.Ok,
                     Detail = "当前可安全执行账号切换与回滚操作"
@@ -3303,8 +3305,8 @@ namespace CodexPanel
                     {
                         items.Add(new DoctorItem
                         {
-                            Category = "配置安全（防降智）",
-                            Title = "config.toml 存在本地代理网关指向（高降智风险）",
+                            Category = "配置检查",
+                            Title = "config.toml 存在本地代理网关指向",
                             Severity = CheckSeverity.Error,
                             Detail = string.Join("；", bad.ToArray()) + "（可能曾被反代工具改写，建议恢复官方直连）",
                             ActionLabel = "安全恢复直连",
@@ -3315,8 +3317,8 @@ namespace CodexPanel
                     {
                         items.Add(new DoctorItem
                         {
-                            Category = "配置安全",
-                            Title = "config.toml 未见本地 base_url 劫持",
+                            Category = "配置检查",
+                            Title = "config.toml 未见本地 base_url 改写",
                             Severity = CheckSeverity.Ok,
                             Detail = info.Count > 0 ? string.Join("  ·  ", info.ToArray()) : "配置干净，本工具不修改 provider / base_url"
                         });
@@ -3353,7 +3355,9 @@ namespace CodexPanel
                     Category = "环境清洁",
                     Title = "无 Cockpit 残留文件",
                     Severity = CheckSeverity.Ok,
-                    Detail = "目录 " + CodexHome + " 整洁"
+                    Detail = "目录 " + CodexHome + " 整洁",
+                    ActionLabel = "打开 .codex",
+                    ActionTag = "open_home"
                 });
             }
 
@@ -3364,13 +3368,13 @@ namespace CodexPanel
             int atOnlyCnt = snaps.Count(a => a.Info != null && !a.Info.Valid &&
                 (a.Info.AuthMode == "access_token_only" || (!a.Info.HasRefresh && !string.IsNullOrEmpty(a.Info.AccountId))));
             int brokenCnt = snaps.Count - fullCnt - atOnlyCnt;
-            int expiredCnt = snaps.Count(a => a.IsExpired);
+            int expiredCnt = snaps.Count(a => a.EffectiveStatusCode == "auth_expired" && a.Info != null && a.Info.Valid);
             int dupCnt = snaps.Count(a => a.Warnings.Contains("重复身份"));
             if (brokenCnt > 0 || expiredCnt > 0 || dupCnt > 0)
             {
                 var desc = new List<string> { "共 " + snaps.Count + " 个（可切号 " + fullCnt + (atOnlyCnt > 0 ? " · 仅 AT " + atOnlyCnt : "") + "）" };
                 if (brokenCnt > 0) desc.Add("损坏/缺字段 " + brokenCnt);
-                if (expiredCnt > 0) desc.Add("已过期 " + expiredCnt);
+                if (expiredCnt > 0) desc.Add("授权过期 " + expiredCnt + "（可在账号总览点「重新授权」）");
                 if (dupCnt > 0) desc.Add("重复身份 " + dupCnt);
                 items.Add(new DoctorItem
                 {
@@ -3516,8 +3520,8 @@ namespace CodexPanel
             if (last10 >= Settings.MaxSwitchesPer10Min)
                 reasons.Add("近 10 分钟内已切换 " + last10 + " 次（阈值 " + Settings.MaxSwitchesPer10Min + " 次）");
             if (reasons.Count == 0) return null;
-            return "防封防降智频控提醒：\n• " + string.Join("\n• ", reasons.ToArray()) +
-                   "\n\n高频来回切号可能触发 OpenAI 异常风控或降智。\n确认要继续切换吗？";
+            return "切号频控提醒：\n• " + string.Join("\n• ", reasons.ToArray()) +
+                   "\n\n短时间内频繁来回切号可能增加会话冲突风险。\n确认要继续切换吗？";
         }
 
         public bool HasLocalConfigHijack(out string details)
@@ -3556,7 +3560,7 @@ namespace CodexPanel
                 string cleaned = Regex.Replace(raw, "(?mi)^(\\s*base_url\\s*=\\s*\"[^\"]*(?:localhost|127\\.0\\.0\\.1|::1)[^\"]*\")", delegate(Match m)
                 {
                     count++;
-                    return "# [CodexPanel 已注释防降智] " + m.Groups[1].Value;
+                    return "# [CodexPanel 已注释本地代理] " + m.Groups[1].Value;
                 });
                 if (count == 0) { message = "未发现本地代理 base_url 劫持项"; return true; }
                 AtomicWriteText(ConfigPath, cleaned);
@@ -3575,7 +3579,7 @@ namespace CodexPanel
             var r = new AntiBanReport();
             int score = 100;
 
-            // 1. 原生直连检查（防降智）
+            // 1. 官方直连配置检查
             string hijack;
             if (HasLocalConfigHijack(out hijack))
             {
@@ -3583,7 +3587,7 @@ namespace CodexPanel
                 r.HasConfigHijack = true;
                 r.HijackDetails = hijack;
                 score -= 35;
-                r.Advisories.Add("config.toml 指向本地反代网关（" + hijack + "），高降智风险，建议立即恢复直连");
+                r.Advisories.Add("config.toml 指向本地代理网关（" + hijack + "），建议恢复官方直连配置");
             }
 
             // 2. 客户端进程锁（防 refresh_token 并发刷新碰撞）
@@ -3593,7 +3597,7 @@ namespace CodexPanel
             {
                 r.NoRunningClients = false;
                 score -= 15;
-                r.Advisories.Add("检测到 " + running.Count + " 个 Codex 客户端运行中，切号前请务必完全退出以防 Token 刷新碰撞");
+                r.Advisories.Add("检测到 " + running.Count + " 个 Codex 客户端运行中，切号前请先退出以避免 Token 刷新碰撞");
             }
 
             // 3. 切号频率检查
@@ -3620,7 +3624,7 @@ namespace CodexPanel
                 r.Advisories.Add("存档存在重复 account_id，建议清理重复副本");
             }
 
-            // 5. 额度安全裕度（避免反复撞 429 限流）
+            // 5. 额度余量检查
             if (quota != null)
             {
                 double minRem = 100;
@@ -3634,12 +3638,12 @@ namespace CodexPanel
                 {
                     r.QuotaHealthy = false;
                     score -= 15;
-                    r.Advisories.Add("当前额度余量偏低（" + Math.Round(minRem) + "%），建议提前轮换备用号以避免反复触发 429 限流/降智");
+                    r.Advisories.Add("当前额度余量偏低（" + Math.Round(minRem) + "%），建议提前切换到备用账号");
                 }
             }
 
             r.Score = Math.Max(0, Math.Min(100, score));
-            r.Level = r.Score >= 85 ? "安全防护" : (r.Score >= 60 ? "建议留意" : "存在风险");
+            r.Level = r.Score >= 85 ? "状态良好" : (r.Score >= 60 ? "建议留意" : "存在告警");
             return r;
         }
 

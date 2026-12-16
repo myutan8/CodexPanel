@@ -131,9 +131,7 @@ namespace CodexPanel
 
                 float tx = Theme.Sf(58f);
                 using (var b1 = new SolidBrush(Theme.TextPrimary))
-                    g.DrawString("CodexPanel", Theme.FBrand, b1, tx, Theme.Sf(16f));
-                using (var b2 = new SolidBrush(Theme.Emerald))
-                g.DrawString("v1.0 · 防封直连版", Theme.FTiny, b2, tx + 1f, Theme.Sf(40f));
+                    g.DrawString("CodexPanel", Theme.FBrand, b1, tx, Theme.Sf(25f));
                 using (var sep = new Pen(Theme.Border, 1f))
                     g.DrawLine(sep, Theme.S(14), brand.Height - 1, brand.Width - Theme.S(14), brand.Height - 1);
             };
@@ -151,7 +149,7 @@ namespace CodexPanel
             _navLogin = MakeNav("login2fa", "提AT/改2fa", sideW - 1, delegate { SwitchPage("login2fa"); });
             _navInst = MakeNav("instances", "独立实例", sideW - 1, delegate { SwitchPage("instances"); });
             _navTrash = MakeNav("trash", "回收站", sideW - 1, delegate { SwitchPage("trash"); });
-            _navDoctor = MakeNav("doctor", "防封自检", sideW - 1, delegate { SwitchPage("doctor"); });
+            _navDoctor = MakeNav("doctor", "自检", sideW - 1, delegate { SwitchPage("doctor"); });
             _navSettings = MakeNav("settings", "偏好设置", sideW - 1, delegate { SwitchPage("settings"); });
             navHost.Controls.AddRange(new Control[] { _navDash, _navLogin, _navInst, _navTrash, _navDoctor, _navSettings });
 

@@ -341,7 +341,7 @@ namespace CodexPanel
                 _cmbPwdLocale.SelectByValue(_svc.Settings.DefaultLocale);
             cfg.Controls.Add(_cmbPwdLocale);
 
-            cfg.Controls.Add(new Label { Text = "防封间隔(秒)", ForeColor = Theme.TextSecondary, Font = Theme.FTiny, AutoSize = true, Margin = Theme.Pad(0, 7, 4, 0) });
+            cfg.Controls.Add(new Label { Text = "请求间隔(秒)", ForeColor = Theme.TextSecondary, Font = Theme.FTiny, AutoSize = true, Margin = Theme.Pad(0, 7, 4, 0) });
             _numMinDelay = new DarkStepper(0, 60, (int)Math.Round(_svc.Settings.DelayMinSeconds), 1) { Size = Theme.Sz(66, 28), Margin = Theme.Pad(0, 0, 3, 0) };
             _numMaxDelay = new DarkStepper(0, 120, (int)Math.Round(_svc.Settings.DelayMaxSeconds), 1) { Size = Theme.Sz(66, 28), Margin = new Padding(0) };
             cfg.Controls.Add(_numMinDelay);

@@ -673,7 +673,7 @@ namespace CodexPanel
         {
             using (var f = new Form
             {
-                Text = "防封代理池配置",
+                Text = "代理池配置",
                 ClientSize = Theme.Sz(600, 390),
                 MinimumSize = Theme.Sz(500, 320),
                 StartPosition = FormStartPosition.CenterParent,
@@ -686,7 +686,7 @@ namespace CodexPanel
                 Theme.ApplyDarkTitleBar(f);
                 Theme.ApplyDialogIcon(f);
 
-                var head = Theme.CreateDialogHeader("防封代理池配置",
+                var head = Theme.CreateDialogHeader("代理池配置",
                     "每行一个代理（host:port:user:pass / http:// / socks5://），批处理多号时自动轮换出口 IP", null);
 
                 var tb = new TextBox

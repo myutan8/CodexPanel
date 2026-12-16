@@ -51,6 +51,7 @@ namespace CodexPanel
         ModernButton _btnImportHub;
         ModernButton _btnExport;
         ModernButton _btnQuotaSync;
+        ModernButton _btnReauth;
         ModernButton _btnSwitchOnly;
         ModernButton _btnSwitchLogin;
         ModernButton _btnMore;
@@ -58,6 +59,7 @@ namespace CodexPanel
 
         bool _switching;
         bool _syncingQuota;
+        bool _reauthorizing;
         int _hoverTagRow = -1;
         int _trashCount;
 
@@ -139,7 +141,7 @@ namespace CodexPanel
             kpiStack.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
 
             _kpiTotal = new KpiMiniCard { Dock = DockStyle.Fill, Caption = "存档总数", Margin = Theme.Pad(0, 0, 6, 6) };
-            _kpiHealth = new KpiMiniCard { Dock = DockStyle.Fill, Caption = "限流 / 异常", Margin = Theme.Pad(0, 0, 0, 6) };
+            _kpiHealth = new KpiMiniCard { Dock = DockStyle.Fill, Caption = "授权状态", Margin = Theme.Pad(0, 0, 0, 6) };
             _kpiShield = new KpiMiniCard { Dock = DockStyle.Fill, Caption = "今日切号 / 客户端", Margin = new Padding(0) };
 
             kpiStack.Controls.Add(_kpiTotal, 0, 0);
@@ -174,6 +176,9 @@ namespace CodexPanel
             _btnQuotaSync = new ModernButton("刷新配额", ButtonVariant.Secondary, 80) { Margin = Theme.Pad(0, 0, 6, 0) };
             _btnQuotaSync.Click += delegate { SyncAccountsQuotaAsync(BatchTargets()); };
 
+            _btnReauth = new ModernButton("重新授权", ButtonVariant.Amber, 82) { Margin = Theme.Pad(0, 0, 6, 0) };
+            _btnReauth.Click += delegate { TriggerReauthorizeFromButton(); };
+
             var btnSave = new ModernButton("保存当前", ButtonVariant.Primary, 80) { Margin = new Padding(0) };
             btnSave.Click += delegate { SaveCurrentLogin(); };
 
@@ -181,6 +186,7 @@ namespace CodexPanel
             actLeft.Controls.Add(_btnImportHub);
             actLeft.Controls.Add(_btnExport);
             actLeft.Controls.Add(_btnQuotaSync);
+            actLeft.Controls.Add(_btnReauth);
             actLeft.Controls.Add(btnSave);
 
             var actRight = new FlowLayoutPanel
@@ -395,6 +401,7 @@ namespace CodexPanel
             ctx.Items.Add("切换（仅替换存档，不重启 Codex）", null, delegate { SwitchSelected(false); });
             ctx.Items.Add("切换并登录 Codex（自动重启并立即登录）", null, delegate { SwitchSelected(true); });
             ctx.Items.Add("刷新选中/已勾选账号配额与到期时间", null, delegate { SyncAccountsQuotaAsync(BatchTargets()); });
+            ctx.Items.Add("重新授权（按账号密码 + 最新 2FA 刷新令牌）", null, delegate { ReauthorizeAccountsAsync(BatchTargets()); });
             ctx.Items.Add("账号测智（PoW 风控 / 模型满血检测）…", null, delegate { OpenOpsDialog("intel"); });
             ctx.Items.Add("唤醒账号（触发 5h 倒计时 / Token 续期）…", null, delegate { OpenOpsDialog("wake"); });
             ctx.Items.Add(new ToolStripSeparator());
@@ -518,9 +525,27 @@ namespace CodexPanel
             _quotaWeek.SetData(_lastQuota.Weekly, _lastQuota.UpdatedAt, _lastQuota.Message);
 
             int availCnt = _allAccounts.Count(a => a.EffectiveStatusCode == "ok");
-            int warnCnt = _allAccounts.Count(a => a.EffectiveStatusCode != "ok");
-            _kpiTotal.SetData(_allAccounts.Count.ToString(), "可用 " + availCnt + " 个", Theme.Sky);
-            _kpiHealth.SetData(warnCnt.ToString(), warnCnt == 0 ? "全部正常" : "429 / 过期 / 仅AT", warnCnt == 0 ? Theme.Emerald : Theme.Amber);
+            int atOnlyCnt = _allAccounts.Count(a => a.EffectiveStatusCode == "at_only");
+            int expiredCnt = _allAccounts.Count(a => a.EffectiveStatusCode == "auth_expired");
+            int rateCnt = _allAccounts.Count(a => a.EffectiveStatusCode == "rate_limited");
+            int issueCnt = expiredCnt + rateCnt;
+
+            string totalSub = atOnlyCnt > 0 ? ("可切号 " + availCnt + " · 仅AT " + atOnlyCnt) : ("可用 " + availCnt + " 个");
+            _kpiTotal.SetData(_allAccounts.Count.ToString(), totalSub, Theme.Sky);
+
+            string healthSub;
+            if (issueCnt == 0)
+            {
+                healthSub = atOnlyCnt > 0 ? ("全部有效 · 仅AT " + atOnlyCnt) : "全部授权有效";
+            }
+            else
+            {
+                var hp = new List<string>();
+                if (expiredCnt > 0) hp.Add("过期 " + expiredCnt);
+                if (rateCnt > 0) hp.Add("429 " + rateCnt);
+                healthSub = string.Join(" · ", hp.ToArray());
+            }
+            _kpiHealth.SetData(issueCnt.ToString(), healthSub, issueCnt == 0 ? Theme.Emerald : (expiredCnt > 0 ? Theme.Red : Theme.Amber));
 
             string clientTxt = _lastAntiBan.RunningClientCount == 0
                 ? "客户端未运行 · 可安全切号"
@@ -645,6 +670,7 @@ namespace CodexPanel
                 _btnClearCheck.Text = "✕ 取消(" + n + ")";
                 _btnBatchTag.Text = "+ 标签 (" + n + ")";
                 _btnExport.Text = "导出 (" + n + ")";
+                if (_btnReauth != null && !_reauthorizing) _btnReauth.Text = "重新授权(" + n + ")";
                 _btnBatchTrash.Text = "移入回收站 (" + n + ")";
                 _btnBatchTrash.Variant = ButtonVariant.Danger;
             }
@@ -653,6 +679,7 @@ namespace CodexPanel
                 _btnClearCheck.Visible = false;
                 _btnBatchTag.Text = "+ 标签";
                 _btnExport.Text = "导出";
+                if (_btnReauth != null && !_reauthorizing) _btnReauth.Text = "重新授权";
                 _btnBatchTrash.Text = _trashCount > 0 ? ("回收站 (" + _trashCount + ")") : "回收站";
                 _btnBatchTrash.Variant = ButtonVariant.Secondary;
             }
@@ -1270,6 +1297,333 @@ namespace CodexPanel
             });
         }
 
+        void TriggerReauthorizeFromButton()
+        {
+            if (_checkedLabels.Count > 0)
+            {
+                ReauthorizeAccountsAsync(BatchTargets());
+                return;
+            }
+            var expired = _allAccounts.Where(a => a.EffectiveStatusCode == "auth_expired").ToList();
+            if (expired.Count > 0)
+            {
+                ReauthorizeAccountsAsync(expired);
+                return;
+            }
+            ReauthorizeAccountsAsync(BatchTargets());
+        }
+
+        List<string> ParseSettingsProxyPool()
+        {
+            var pool = new List<string>();
+            foreach (var raw in (_svc.Settings.ProxyPoolText ?? "").Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string line = raw.Trim();
+                if (line.Length > 0 && !line.StartsWith("#")) pool.Add(line);
+            }
+            return pool;
+        }
+
+        string FormatJwtExpiryLocal(string token)
+        {
+            var p = _svc.JwtPayload(token);
+            if (p == null || !p.ContainsKey("exp") || p["exp"] == null) return "";
+            try { return DateTimeOffset.FromUnixTimeSeconds(Convert.ToInt64(p["exp"], CultureInfo.InvariantCulture)).LocalDateTime.ToString("yyyy-MM-dd HH:mm"); }
+            catch { return ""; }
+        }
+
+        // 一键重新授权：按邮箱自动匹配「提AT/改2fa」中的最新账号密码 + 2FA，重新获取完整 OAuth 令牌或最新 AT 并原地刷新存档
+        public void ReauthorizeAccountsAsync(List<AccountSnapshot> targets)
+        {
+            if (_reauthorizing) { _toast("正在执行重新授权，请稍候…", Theme.Sky); return; }
+            if (targets == null || targets.Count == 0)
+            {
+                _toast("请先勾选或选中需要重新授权的账号", Theme.Amber);
+                return;
+            }
+
+            var allLogins = _svc.LoadLoginAccounts();
+            var loginByEmail = new Dictionary<string, LoginAccount>(StringComparer.OrdinalIgnoreCase);
+            foreach (var l in allLogins)
+            {
+                if (l == null || string.IsNullOrEmpty(l.Email)) continue;
+                if (!string.IsNullOrEmpty(l.Password) && TotpEngine.IsValidSecret(l.TotpSecret))
+                    loginByEmail[l.Email.Trim()] = l;
+            }
+
+            var oauthItems = new List<Dictionary<string, object>>();
+            var atItems = new List<Dictionary<string, object>>();
+            var snapByEmail = new Dictionary<string, AccountSnapshot>(StringComparer.OrdinalIgnoreCase);
+            var matchedEmails = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var missingLabels = new List<string>();
+
+            foreach (var snap in targets)
+            {
+                if (snap == null) continue;
+                string email = snap.Info != null ? (snap.Info.Email ?? "").Trim() : "";
+                LoginAccount cred;
+                if (string.IsNullOrEmpty(email) || !loginByEmail.TryGetValue(email, out cred))
+                {
+                    missingLabels.Add(snap.Label);
+                    continue;
+                }
+                if (!matchedEmails.Add(email)) continue;
+                snapByEmail[email] = snap;
+
+                var item = new Dictionary<string, object>();
+                item["email"] = cred.Email;
+                item["password"] = cred.Password;
+                item["totp_secret"] = TotpEngine.NormalizeSecret(cred.TotpSecret);
+                if (!string.IsNullOrEmpty(cred.Proxy)) item["proxy"] = cred.Proxy;
+                if (!string.IsNullOrEmpty(cred.Locale)) item["locale"] = cred.Locale;
+
+                string plan = snap.Info != null ? (snap.Info.Plan ?? "").Trim().ToLowerInvariant() : "";
+                bool isAtOnlySnap = snap.Info != null && (snap.Info.AuthMode == "access_token_only" || !snap.Info.HasRefresh);
+                if (isAtOnlySnap || plan == "free")
+                {
+                    atItems.Add(item);
+                }
+                else
+                {
+                    if (!string.IsNullOrEmpty(plan)) item["plan"] = plan;
+                    oauthItems.Add(item);
+                }
+            }
+
+            int total = oauthItems.Count + atItems.Count;
+            if (total == 0)
+            {
+                var ans = MessageBox.Show(FindForm(),
+                    "在「提AT/改2fa」列表中未找到所选账号的密码与 2FA 记录，无法自动协议重新授权。\n\n" +
+                    "• 如需用账号密码+2FA 自动重新授权，请先前往「提AT/改2fa」导入 邮箱----密码----2FA\n" +
+                    "• 也可以直接点击上方「OAuth 授权」在无痕浏览器中重新登录\n\n是否立即跳转到「提AT/改2fa」页面？",
+                    "无法匹配账号密码 / 2FA", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+                if (ans == DialogResult.Yes) _navigate("login2fa");
+                return;
+            }
+
+            _reauthorizing = true;
+            if (_btnReauth != null) { _btnReauth.Enabled = false; _btnReauth.Text = "授权中 0/" + total; }
+            string skipHint = missingLabels.Count > 0 ? ("（已跳过 " + missingLabels.Count + " 个无密码/2FA 账号）") : "";
+            _toast("正在按最新账号密码 + 2FA 为 " + total + " 个账号重新授权…" + skipHint, Theme.Sky);
+
+            var pool = ParseSettingsProxyPool();
+            var baseOpts = new Dictionary<string, object>();
+            baseOpts["locale"] = string.IsNullOrEmpty(_svc.Settings.DefaultLocale) ? "auto" : _svc.Settings.DefaultLocale;
+            baseOpts["delay_min"] = _svc.Settings.DelayMinSeconds;
+            baseOpts["delay_max"] = _svc.Settings.DelayMaxSeconds;
+            baseOpts["timeout"] = _svc.Settings.RequestTimeoutSeconds;
+            baseOpts["circuit_breaker_limit"] = _svc.Settings.CircuitBreakerLimit;
+            baseOpts["workers"] = Math.Max(1, Math.Min(8, _svc.Settings.Workers));
+            if (pool.Count > 0) baseOpts["proxy_pool"] = pool;
+
+            string oauthPayload = "";
+            if (oauthItems.Count > 0)
+            {
+                var req = new Dictionary<string, object>();
+                req["op"] = "codex_oauth_login";
+                req["accounts"] = oauthItems;
+                req["proxy"] = _svc.Settings.DefaultProxy ?? "";
+                req["use_system_proxy"] = _svc.Settings.UseSystemProxy;
+                req["options"] = baseOpts;
+                oauthPayload = _svc.SerializeJson(req);
+            }
+            string atPayload = "";
+            if (atItems.Count > 0)
+            {
+                var req = new Dictionary<string, object>();
+                req["op"] = "extract_at";
+                req["accounts"] = atItems;
+                req["proxy"] = _svc.Settings.DefaultProxy ?? "";
+                req["use_system_proxy"] = _svc.Settings.UseSystemProxy;
+                req["options"] = baseOpts;
+                atPayload = _svc.SerializeJson(req);
+            }
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                int done = 0, okFull = 0, okAt = 0;
+                string fatalErr = "", lastErr = "";
+                bool loginsDirty = false;
+                try
+                {
+                    string script = _svc.FindHelperScript();
+                    if (script == null)
+                    {
+                        fatalErr = "找不到 helper\\codexpanel_helper.py";
+                    }
+                    else
+                    {
+                        var batches = new List<KeyValuePair<string, string>>();
+                        if (!string.IsNullOrEmpty(oauthPayload)) batches.Add(new KeyValuePair<string, string>("codex_oauth_login", oauthPayload));
+                        if (!string.IsNullOrEmpty(atPayload)) batches.Add(new KeyValuePair<string, string>("extract_at", atPayload));
+
+                        foreach (var batch in batches)
+                        {
+                            if (!string.IsNullOrEmpty(fatalErr)) break;
+                            string perr;
+                            var proc = _svc.StartPythonHelper(script, out perr);
+                            if (proc == null) { fatalErr = "启动 Python 失败（需 curl_cffi 和 pyotp）"; break; }
+
+                            using (proc)
+                            {
+                                proc.ErrorDataReceived += delegate { };
+                                proc.BeginErrorReadLine();
+                                byte[] bytes = new UTF8Encoding(false).GetBytes(batch.Value);
+                                proc.StandardInput.BaseStream.Write(bytes, 0, bytes.Length);
+                                proc.StandardInput.BaseStream.Flush();
+                                proc.StandardInput.Close();
+
+                                string line;
+                                while ((line = proc.StandardOutput.ReadLine()) != null)
+                                {
+                                    if (string.IsNullOrWhiteSpace(line)) continue;
+                                    Dictionary<string, object> ev;
+                                    try { ev = _svc.DeserializeDict(line); } catch { continue; }
+                                    if (ev == null) continue;
+                                    string type = CodexService.Str(ev, "type") ?? "";
+                                    if (type == "fatal") { fatalErr = CodexService.Str(ev, "error") ?? "依赖缺失"; break; }
+                                    if (type == "circuit_break") { lastErr = CodexService.Str(ev, "reason") ?? "触发防风控熔断"; continue; }
+                                    if (type != "result") continue;
+
+                                    done++;
+                                    string email = (CodexService.Str(ev, "email") ?? "").Trim();
+                                    AccountSnapshot snap;
+                                    if (!snapByEmail.TryGetValue(email, out snap)) continue;
+                                    bool ok = CodexService.BoolVal(ev, "ok", false);
+                                    LoginAccount loginRec;
+                                    loginByEmail.TryGetValue(email, out loginRec);
+
+                                    if (batch.Key == "codex_oauth_login")
+                                    {
+                                        if (ok && !CodexService.BoolVal(ev, "pool_only", false))
+                                        {
+                                            string at = CodexService.Str(ev, "access_token") ?? "";
+                                            string idt = CodexService.Str(ev, "id_token") ?? "";
+                                            string rt = CodexService.Str(ev, "refresh_token") ?? "";
+                                            string aid = CodexService.Str(ev, "account_id") ?? "";
+                                            string plan = CodexService.Str(ev, "plan") ?? "";
+                                            if (_svc.UpdateSnapshotTokens(snap.FilePath, idt, at, rt))
+                                            {
+                                                string metaKey = !string.IsNullOrEmpty(aid) ? aid : snap.MetaKey;
+                                                double? u5 = ev.ContainsKey("five_hour_used") && ev["five_hour_used"] != null ? (double?)CodexService.Num(ev["five_hour_used"]) : null;
+                                                double? uw = ev.ContainsKey("weekly_used") && ev["weekly_used"] != null ? (double?)CodexService.Num(ev["weekly_used"]) : null;
+                                                string st = CodexService.Str(ev, "auth_status") ?? "";
+                                                if (string.IsNullOrEmpty(st)) st = "ok";
+                                                _svc.UpdateQuotaAndStatus(metaKey, u5, CodexService.Str(ev, "five_hour_resets_at") ?? "",
+                                                    uw, CodexService.Str(ev, "weekly_resets_at") ?? "",
+                                                    CodexService.Str(ev, "subscription_until") ?? "", st, "已重新授权");
+                                                if (loginRec != null && !string.IsNullOrEmpty(at))
+                                                {
+                                                    loginRec.AccessToken = at;
+                                                    if (!string.IsNullOrEmpty(plan)) loginRec.Plan = plan;
+                                                    loginRec.AtExpires = FormatJwtExpiryLocal(at);
+                                                    loginRec.Message = "已重新授权并更新存档";
+                                                    loginRec.UpdatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+                                                    loginsDirty = true;
+                                                }
+                                                okFull++;
+                                            }
+                                        }
+                                        else
+                                        {
+                                            string fbAt = ok ? (CodexService.Str(ev, "access_token") ?? "") : (CodexService.Str(ev, "fallback_access_token") ?? "");
+                                            if (!string.IsNullOrEmpty(fbAt))
+                                            {
+                                                _svc.UpdateSnapshotTokens(snap.FilePath, "", fbAt, "");
+                                                _svc.UpdateQuotaAndStatus(snap.MetaKey, null, "", null, "", "", "at_only", "已重新提取 AT");
+                                                if (loginRec != null)
+                                                {
+                                                    loginRec.AccessToken = fbAt;
+                                                    loginRec.AtExpires = FormatJwtExpiryLocal(fbAt);
+                                                    loginRec.Message = "已重新提取 AT";
+                                                    loginRec.UpdatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+                                                    loginsDirty = true;
+                                                }
+                                                okAt++;
+                                            }
+                                            else
+                                            {
+                                                lastErr = CodexService.Str(ev, "error") ?? "重新授权失败";
+                                            }
+                                        }
+                                    }
+                                    else // extract_at
+                                    {
+                                        string at = CodexService.Str(ev, "access_token") ?? "";
+                                        if (ok && !string.IsNullOrEmpty(at))
+                                        {
+                                            _svc.UpdateSnapshotTokens(snap.FilePath, "", at, "");
+                                            _svc.UpdateQuotaAndStatus(snap.MetaKey, null, "", null, "", "", "at_only", "已重新提取 AT");
+                                            if (loginRec != null)
+                                            {
+                                                loginRec.AccessToken = at;
+                                                string st = CodexService.Str(ev, "session_token") ?? "";
+                                                if (!string.IsNullOrEmpty(st)) loginRec.SessionToken = st;
+                                                string plan = CodexService.Str(ev, "plan") ?? "";
+                                                if (!string.IsNullOrEmpty(plan)) loginRec.Plan = plan;
+                                                string exp = CodexService.Str(ev, "expires") ?? "";
+                                                loginRec.AtExpires = !string.IsNullOrEmpty(exp) ? exp : FormatJwtExpiryLocal(at);
+                                                loginRec.Message = "AT 已重新提取";
+                                                loginRec.UpdatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+                                                loginsDirty = true;
+                                            }
+                                            okAt++;
+                                        }
+                                        else
+                                        {
+                                            lastErr = CodexService.Str(ev, "error") ?? "重新提取 AT 失败";
+                                        }
+                                    }
+
+                                    int curDone = done;
+                                    try
+                                    {
+                                        BeginInvoke(new Action(delegate
+                                        {
+                                            if (_btnReauth != null) _btnReauth.Text = "授权中 " + curDone + "/" + total;
+                                            RefreshData();
+                                        }));
+                                    }
+                                    catch { }
+                                }
+                                proc.WaitForExit(10000);
+                            }
+                        }
+                        if (loginsDirty)
+                        {
+                            try { _svc.SaveLoginAccounts(allLogins); } catch { }
+                        }
+                    }
+                }
+                catch (Exception ex) { fatalErr = ex.Message; }
+
+                if (!IsDisposed)
+                {
+                    try
+                    {
+                        BeginInvoke(new Action(delegate
+                        {
+                            _reauthorizing = false;
+                            if (_btnReauth != null) _btnReauth.Enabled = true;
+                            UpdateBatchBar();
+                            _notifyGlobalRefresh();
+                            int okTotal = okFull + okAt;
+                            if (!string.IsNullOrEmpty(fatalErr))
+                                _toast("重新授权失败：" + fatalErr, Theme.Red);
+                            else if (okTotal > 0)
+                                _toast("重新授权完成：成功 " + okTotal + " / " + total +
+                                    (okAt > 0 && okFull > 0 ? ("（完整 " + okFull + " · 仅AT " + okAt + "）") : "") +
+                                    (missingLabels.Count > 0 ? ("，跳过无密码 " + missingLabels.Count) : ""), Theme.Emerald);
+                            else
+                                _toast("重新授权未成功" + (!string.IsNullOrEmpty(lastErr) ? ("：" + lastErr) : ""), Theme.Red);
+                        }));
+                    }
+                    catch { }
+                }
+            });
+        }
+
         // ────────────────────────────── 账号选择 / 切号 / 回滚 / 导出 ──────────────────────────────
 
         AccountSnapshot SelectedAccount()
@@ -1298,7 +1652,7 @@ namespace CodexPanel
             string freqWarn = _svc.CheckSwitchRiskWarning();
             if (!string.IsNullOrEmpty(freqWarn))
             {
-                var ans = MessageBox.Show(FindForm(), freqWarn, "防封防降智频控提醒",
+                var ans = MessageBox.Show(FindForm(), freqWarn, "切号频控提醒",
                     MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
                 if (ans != DialogResult.Yes) return false;
             }
@@ -1351,7 +1705,7 @@ namespace CodexPanel
             }
             if (!CheckSwitchFrequencyGuard())
             {
-                _toast("已取消切换（防封频控保护生效）", Theme.Amber);
+                _toast("已取消切换（频控冷却提醒生效）", Theme.Amber);
                 return;
             }
 
@@ -1481,6 +1835,7 @@ namespace CodexPanel
             m.Items.Add("账号测智（PoW 难度 / 风控 / 满血检测）…", null, delegate { OpenOpsDialog("intel"); });
             m.Items.Add("唤醒账号（触发 5h 倒计时 / Token 续期）…", null, delegate { OpenOpsDialog("wake"); });
             m.Items.Add("刷新全部账号配额与订阅到期", null, delegate { SyncAccountsQuotaAsync(new List<AccountSnapshot>(_allAccounts)); });
+            m.Items.Add("重新授权" + scope + "（按账号密码 + 最新 2FA）", null, delegate { ReauthorizeAccountsAsync(targets); });
             m.Items.Add("回滚到上一次切换前", null, delegate { RevertLast(); });
             m.Items.Add(new ToolStripSeparator());
             m.Items.Add("快速导出：Cockpit Tools（扁平 JSON 数组）" + scope, null, delegate { ExportBundle(targets, "cockpit"); });

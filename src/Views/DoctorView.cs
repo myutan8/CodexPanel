@@ -61,10 +61,10 @@ namespace CodexPanel
 
             // 1. Header
             var head = new Panel { Dock = DockStyle.Fill, BackColor = Theme.BgCanvas };
-            head.Controls.Add(new Label { Text = "防封防降智 · 环境自检", Font = Theme.FTitle, ForeColor = Theme.TextPrimary, AutoSize = true, Location = new Point(0, 0) });
+            head.Controls.Add(new Label { Text = "环境自检", Font = Theme.FTitle, ForeColor = Theme.TextPrimary, AutoSize = true, Location = new Point(0, 0) });
             head.Controls.Add(new Label
             {
-                Text = "检测本地代理劫持、客户端并发刷新碰撞、切号频率、Cockpit 残留、存档健康度与 Python 协议助手依赖",
+                Text = "检测当前登录态、客户端进程、config.toml 直连配置、Cockpit 残留、账号存档健康度与 Python 协议助手依赖",
                 Font = Theme.FTiny,
                 ForeColor = Theme.TextMuted,
                 AutoSize = true,
@@ -167,7 +167,7 @@ namespace CodexPanel
                 g.DrawPath(pen, path);
             }
 
-            var r = _report ?? new AntiBanReport { Score = 100, Level = "安全防护" };
+            var r = _report ?? new AntiBanReport { Score = 100, Level = "状态良好" };
             Color scColor = r.Score >= 85 ? Theme.Emerald : (r.Score >= 60 ? Theme.Amber : Theme.Red);
             Color scBg = r.Score >= 85 ? Theme.EmeraldBg : (r.Score >= 60 ? Theme.AmberBg : Theme.RedBg);
 
@@ -182,13 +182,13 @@ namespace CodexPanel
                 g.DrawString(r.Score.ToString(), Theme.FKpiNum, bNum, ringRect, Theme.SfCenter);
 
             float leftX = Theme.Sf(118f);
-            string heroTitle = "防封号 · 防降智核心防护状态";
+            string heroTitle = "本地运行环境健康度";
             using (var bTitle = new SolidBrush(Theme.TextPrimary))
                 g.DrawString(heroTitle, Theme.FHeading, bTitle, leftX, Theme.Sf(15f));
             float titleW = g.MeasureString(heroTitle, Theme.FHeading).Width;
             Theme.DrawPill(g, leftX + titleW + Theme.Sf(10f), Theme.Sf(15f), Theme.Sf(22f), r.Level, Theme.FTiny, scBg, scColor, Color.FromArgb(120, scColor));
 
-            string[] names = new[] { "原生直连防降智", "进程锁防刷新碰撞", "切号频率守卫", "无重复身份冲突", "额度安全裕度" };
+            string[] names = new[] { "官方直连配置", "无冲突客户端进程", "切号频率正常", "无重复存档身份", "额度余量充足" };
             bool[] flags = new[] { r.SafeDirect, r.NoRunningClients, r.SwitchFreqSafe, r.NoDuplicateIds, r.QuotaHealthy };
             float px = leftX, py = Theme.Sf(48f);
             float pillH = Theme.Sf(23f);
@@ -206,7 +206,7 @@ namespace CodexPanel
 
             string foot = r.Advisories.Count > 0
                 ? ("优先建议：" + r.Advisories[0])
-                : "当前环境完全符合纯原生防封规范：零反代劫持、零监听端口、切换自动同步 Refresh Token。";
+                : "当前本地环境健康：官方直连配置正常、无本地代理劫持、切号自动回写同步 Refresh Token。";
             using (var bFoot = new SolidBrush(r.Advisories.Count > 0 ? Theme.Amber : Theme.TextMuted))
                 g.DrawString(foot, Theme.FTiny, bFoot, new RectangleF(leftX, h - Theme.Sf(24f), w - leftX - Theme.Sf(16f), Theme.Sf(18f)), Theme.SfLeftEllipsis);
         }
@@ -327,11 +327,21 @@ namespace CodexPanel
             if (tag == "clean_hijack")
             {
                 if (MessageBox.Show(FindForm(),
-                        "将自动备份 config.toml 后注释其中的本地代理 base_url（127.0.0.1 / localhost），以恢复官方原生直连防降智。\n\n确认执行？",
+                        "将自动备份 config.toml 后注释其中的本地代理 base_url（127.0.0.1 / localhost），以恢复官方原生直连配置。\n\n确认执行？",
                         "安全恢复官方直连", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
                 string msg;
                 bool ok = _svc.CleanConfigHijack(out msg);
                 _toast(msg, ok ? Theme.Emerald : Theme.Red);
+                _notifyGlobalRefresh();
+                RunFullScan(false);
+            }
+            else if (tag == "close_clients")
+            {
+                if (MessageBox.Show(FindForm(), "优雅关闭当前所有运行中的 Codex 客户端，以释放 auth.json 进程锁？",
+                        "关闭 Codex 客户端", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                int closed;
+                _svc.CloseRunningClientsGracefully(3500, out closed);
+                _toast(closed > 0 ? ("已关闭 " + closed + " 个 Codex 客户端进程") : "未检测到需要关闭的进程", Theme.Emerald);
                 _notifyGlobalRefresh();
                 RunFullScan(false);
             }
@@ -341,6 +351,7 @@ namespace CodexPanel
                         "清理 Cockpit 残留", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
                 int n = _svc.CleanCockpitLeftovers();
                 _toast("已清理 " + n + " 个 Cockpit 残留文件", Theme.Emerald);
+                _notifyGlobalRefresh();
                 RunFullScan(false);
             }
             else if (tag == "open_home")
@@ -361,12 +372,12 @@ namespace CodexPanel
         {
             var ver = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
             var sb = new StringBuilder();
-            sb.AppendLine("=== CodexPanel v" + ver.Major + "." + ver.Minor + "." + ver.Build + " 防封防降智自检报告 ===");
+            sb.AppendLine("=== CodexPanel v" + ver.Major + "." + ver.Minor + "." + ver.Build + " 环境自检诊断报告 ===");
             sb.AppendLine("时间：" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
             sb.AppendLine("CODEX_HOME：" + _svc.CodexHome);
             sb.AppendLine("面板数据目录：" + _svc.DataDir);
             if (_report != null)
-                sb.AppendLine("防封综合评分：" + _report.Score + " / 100 (" + _report.Level + ")");
+                sb.AppendLine("环境健康评分：" + _report.Score + " / 100 (" + _report.Level + ")");
             sb.AppendLine();
             foreach (var it in _items)
                 sb.AppendLine("[" + it.Severity + "] [" + it.Category + "] " + it.Title + " — " + it.Detail);

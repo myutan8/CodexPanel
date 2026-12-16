@@ -290,7 +290,7 @@ namespace CodexPanel
             using (var f = CreateBaseDialog(isNew ? "新增登录 / 2FA 账号" : "编辑账号 · " + acc.Email, 580, 520, false))
             {
                 var head = CreateHeaderBlock(
-                    isNew ? "新增登录 / 2FA 账号" : "编辑账号凭据与防封代理",
+                    isNew ? "新增登录 / 2FA 账号" : "编辑账号凭据与专属代理",
                     isNew ? "填入邮箱、密码与 Base32 2FA 密钥（支持直接粘贴 otpauth:// 链接）" : ("账号：" + acc.Email),
                     null);
 
@@ -338,7 +338,7 @@ namespace CodexPanel
                 netLabels.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 72));
                 netLabels.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 28));
                 netLabels.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-                netLabels.Controls.Add(new Label { Text = "专属防封代理（留空则使用全局代理/代理池）：", Dock = DockStyle.Fill, ForeColor = Theme.TextSecondary, Font = Theme.FTiny, TextAlign = ContentAlignment.BottomLeft }, 0, 0);
+                netLabels.Controls.Add(new Label { Text = "专属代理（留空则使用全局代理/代理池）：", Dock = DockStyle.Fill, ForeColor = Theme.TextSecondary, Font = Theme.FTiny, TextAlign = ContentAlignment.BottomLeft }, 0, 0);
                 netLabels.Controls.Add(new Label { Text = "指纹地区：", Dock = DockStyle.Fill, ForeColor = Theme.TextSecondary, Font = Theme.FTiny, TextAlign = ContentAlignment.BottomLeft, Margin = Theme.Pad(10, 0, 0, 0) }, 1, 0);
                 body.Controls.Add(netLabels, 0, 6);
 
@@ -523,7 +523,7 @@ namespace CodexPanel
         public static string ConfirmRunningClients(IWin32Window owner, List<ClientProcessInfo> running)
         {
             string choice = "cancel";
-            using (var f = CreateBaseDialog("检测到 Codex 正在运行 · 防封安全锁", 540, 290, false))
+            using (var f = CreateBaseDialog("检测到 Codex 正在运行 · 进程锁保护", 540, 290, false))
             {
                 var head = CreateHeaderBlock("检测到 Codex 客户端正在运行", "直接覆盖 auth.json 易触发 Refresh Token 刷新碰撞，建议优雅重启切号", null);
                 var procs = new StringBuilder();
