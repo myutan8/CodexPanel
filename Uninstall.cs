@@ -36,7 +36,7 @@ namespace CodexPanelUninstall
                 if (!purge)
                 {
                     var r2 = MessageBox.Show(
-                        "是否同时删除账号存档（.codex\\accs）、回收站（.codex\\trash）、独立实例（.codex\\instances）与面板配置/2FA 留档（.codex\\panel）？\n\n" +
+                        "是否同时删除面板数据目录（%LOCALAPPDATA%\\CodexPanel 下的账号存档 accs、回收站 trash、独立实例 instances 与配置/2FA 留档 panel）？\n\n" +
                         "选择「否」将保留这些数据（推荐）。",
                         "清理账号数据", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
                         MessageBoxDefaultButton.Button2);
@@ -77,6 +77,12 @@ namespace CodexPanelUninstall
 
             if (purge)
             {
+                string dataDir = Environment.GetEnvironmentVariable("CODEXPANEL_DATA_DIR");
+                if (string.IsNullOrEmpty(dataDir))
+                    dataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CodexPanel");
+                try { if (Directory.Exists(dataDir)) Directory.Delete(dataDir, true); } catch { }
+
+                // 兼容清理旧版留在 .codex\ 下的目录（绝不删除官方 auth.json）
                 string codexHome = Environment.GetEnvironmentVariable("CODEX_HOME");
                 if (string.IsNullOrEmpty(codexHome))
                     codexHome = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex");

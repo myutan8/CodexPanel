@@ -152,7 +152,7 @@ namespace CodexPanel
             {
                 AutoSize = true,
                 ColumnCount = 4,
-                RowCount = 4,
+                RowCount = 5,
                 BackColor = Theme.BgCard,
                 Margin = Theme.Pad(0, 2, 0, 8)
             };
@@ -166,7 +166,12 @@ namespace CodexPanel
             pathGrid.Controls.Add(lblHomeVal, 1, 0);
             pathGrid.SetColumnSpan(lblHomeVal, 3);
 
-            pathGrid.Controls.Add(new Label { Text = "Codex 桌面端：", AutoSize = true, ForeColor = Theme.TextSecondary, Margin = Theme.Pad(0, 8, 8, 8) }, 0, 1);
+            pathGrid.Controls.Add(new Label { Text = "面板数据目录：", AutoSize = true, ForeColor = Theme.TextSecondary, Margin = Theme.Pad(0, 6, 8, 8) }, 0, 1);
+            var lblDataVal = new Label { Text = _svc.DataDir, AutoSize = false, AutoEllipsis = true, Dock = DockStyle.Fill, ForeColor = Theme.Emerald, Font = Theme.FMono, TextAlign = ContentAlignment.MiddleLeft, Margin = Theme.Pad(0, 2, 0, 6) };
+            pathGrid.Controls.Add(lblDataVal, 1, 1);
+            pathGrid.SetColumnSpan(lblDataVal, 3);
+
+            pathGrid.Controls.Add(new Label { Text = "Codex 桌面端：", AutoSize = true, ForeColor = Theme.TextSecondary, Margin = Theme.Pad(0, 8, 8, 8) }, 0, 2);
             _txtCodexDesktop = new ModernInputBox { Placeholder = "留空则自动识别 Store/MSIX 版 Codex（shell:AppsFolder\\OpenAI.Codex_...）", Dock = DockStyle.Fill, Margin = Theme.Pad(0, 2, 6, 6) };
             var btnBrowseDesktop = new ModernButton("浏览…", ButtonVariant.Secondary, 68) { Height = Theme.S(30), Margin = Theme.Pad(0, 2, 6, 6) };
             btnBrowseDesktop.Click += delegate { BrowseExe(_txtCodexDesktop, "选择 Codex 桌面端 exe"); };
@@ -178,11 +183,11 @@ namespace CodexPanel
                 if (!string.IsNullOrEmpty(f)) { _txtCodexDesktop.Text = f; _toast("已定位桌面端：" + disp, Theme.Emerald); }
                 else _toast("未检测到 Codex 桌面应用，将回退使用 CLI", Theme.Amber);
             };
-            pathGrid.Controls.Add(_txtCodexDesktop, 1, 1);
-            pathGrid.Controls.Add(btnBrowseDesktop, 2, 1);
-            pathGrid.Controls.Add(btnAutoDesktop, 3, 1);
+            pathGrid.Controls.Add(_txtCodexDesktop, 1, 2);
+            pathGrid.Controls.Add(btnBrowseDesktop, 2, 2);
+            pathGrid.Controls.Add(btnAutoDesktop, 3, 2);
 
-            pathGrid.Controls.Add(new Label { Text = "codex.exe 路径：", AutoSize = true, ForeColor = Theme.TextSecondary, Margin = Theme.Pad(0, 8, 8, 8) }, 0, 2);
+            pathGrid.Controls.Add(new Label { Text = "codex.exe 路径：", AutoSize = true, ForeColor = Theme.TextSecondary, Margin = Theme.Pad(0, 8, 8, 8) }, 0, 3);
             _txtCodexExe = new ModernInputBox { Placeholder = "留空则自动从 PATH / CODEX_EXE 检测", Dock = DockStyle.Fill, Margin = Theme.Pad(0, 2, 6, 6) };
             var btnBrowseCodex = new ModernButton("浏览…", ButtonVariant.Secondary, 68) { Height = Theme.S(30), Margin = Theme.Pad(0, 2, 6, 6) };
             btnBrowseCodex.Click += delegate { BrowseExe(_txtCodexExe, "选择 codex.exe"); };
@@ -193,27 +198,28 @@ namespace CodexPanel
                 if (!string.IsNullOrEmpty(f)) { _txtCodexExe.Text = f; _toast("已定位：" + f, Theme.Emerald); }
                 else _toast("未在 PATH 中找到 codex.exe", Theme.Amber);
             };
-            pathGrid.Controls.Add(_txtCodexExe, 1, 2);
-            pathGrid.Controls.Add(btnBrowseCodex, 2, 2);
-            pathGrid.Controls.Add(btnAutoCodex, 3, 2);
+            pathGrid.Controls.Add(_txtCodexExe, 1, 3);
+            pathGrid.Controls.Add(btnBrowseCodex, 2, 3);
+            pathGrid.Controls.Add(btnAutoCodex, 3, 3);
 
-            pathGrid.Controls.Add(new Label { Text = "Python 路径：", AutoSize = true, ForeColor = Theme.TextSecondary, Margin = Theme.Pad(0, 8, 8, 4) }, 0, 3);
+            pathGrid.Controls.Add(new Label { Text = "Python 路径：", AutoSize = true, ForeColor = Theme.TextSecondary, Margin = Theme.Pad(0, 8, 8, 4) }, 0, 4);
             _txtPythonExe = new ModernInputBox { Placeholder = "留空则自动检测 python / py -3（仅提取 AT / 换绑 2FA 需要）", Dock = DockStyle.Fill, Margin = Theme.Pad(0, 2, 6, 2) };
             var btnBrowsePy = new ModernButton("浏览…", ButtonVariant.Secondary, 68) { Height = Theme.S(30), Margin = Theme.Pad(0, 2, 0, 2) };
             btnBrowsePy.Click += delegate { BrowseExe(_txtPythonExe, "选择 python.exe"); };
-            pathGrid.Controls.Add(_txtPythonExe, 1, 3);
-            pathGrid.Controls.Add(btnBrowsePy, 2, 3);
+            pathGrid.Controls.Add(_txtPythonExe, 1, 4);
+            pathGrid.Controls.Add(btnBrowsePy, 2, 4);
             c3.Controls.Add(pathGrid);
 
             var dirRow = new FlowLayoutPanel { AutoSize = true, WrapContents = true, BackColor = Theme.BgCard, Margin = new Padding(0) };
             AddQuickOpen(dirRow, "打开 .codex", _svc.CodexHome);
+            AddQuickOpen(dirRow, "打开数据目录", _svc.DataDir);
             AddQuickOpen(dirRow, "打开 accs 存档", _svc.AccDir);
             AddQuickOpen(dirRow, "打开 instances", _svc.InstDir);
             AddQuickOpen(dirRow, "打开 panel 配置", _svc.PanelDir);
             var btnAcl = new ModernButton("复制目录权限加固命令 (icacls)", ButtonVariant.Secondary, 180) { Height = Theme.S(29), Font = Theme.FTiny, Margin = Theme.Pad(0, 2, 0, 2) };
             btnAcl.Click += delegate
             {
-                string cmd = "icacls \"" + _svc.AccDir + "\" /inheritance:r /grant:r \"%USERNAME%:(OI)(CI)F\"";
+                string cmd = "icacls \"" + _svc.DataDir + "\" /inheritance:r /grant:r \"%USERNAME%:(OI)(CI)F\"";
                 try { Clipboard.SetText(cmd); _toast("已复制 icacls 加固命令到剪贴板", Theme.Emerald); } catch { }
             };
             dirRow.Controls.Add(btnAcl);

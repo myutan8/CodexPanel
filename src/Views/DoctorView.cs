@@ -364,6 +364,7 @@ namespace CodexPanel
             sb.AppendLine("=== CodexPanel v" + ver.Major + "." + ver.Minor + "." + ver.Build + " 防封防降智自检报告 ===");
             sb.AppendLine("时间：" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
             sb.AppendLine("CODEX_HOME：" + _svc.CodexHome);
+            sb.AppendLine("面板数据目录：" + _svc.DataDir);
             if (_report != null)
                 sb.AppendLine("防封综合评分：" + _report.Score + " / 100 (" + _report.Level + ")");
             sb.AppendLine();

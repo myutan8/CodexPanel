@@ -154,13 +154,14 @@ namespace CodexPanel
         }
 
         public string CodexHome { get; private set; }
+        public string DataDir { get; private set; }
         public AppSettings Settings { get; private set; }
 
-        public string AccDir { get { return Path.Combine(CodexHome, "accs"); } }
+        public string AccDir { get { return Path.Combine(DataDir, "accs"); } }
         public string AuthPath { get { return Path.Combine(CodexHome, "auth.json"); } }
         public string LastPath { get { return Path.Combine(AccDir, "_last.json"); } }
-        public string InstDir { get { return Path.Combine(CodexHome, "instances"); } }
-        public string PanelDir { get { return Path.Combine(CodexHome, "panel"); } }
+        public string InstDir { get { return Path.Combine(DataDir, "instances"); } }
+        public string PanelDir { get { return Path.Combine(DataDir, "panel"); } }
         public string SessionsDir { get { return Path.Combine(CodexHome, "sessions"); } }
         public string ConfigPath { get { return Path.Combine(CodexHome, "config.toml"); } }
         public string MetaPath { get { return Path.Combine(PanelDir, "meta.json"); } }
@@ -168,24 +169,143 @@ namespace CodexPanel
         public string LoginStorePath { get { return Path.Combine(PanelDir, "login_accounts.json"); } }
         public string HistoryPath { get { return Path.Combine(PanelDir, "twofa_history.log"); } }
         public string SwitchLogPath { get { return Path.Combine(PanelDir, "switch_log.json"); } }
-        public string TrashDir { get { return Path.Combine(CodexHome, "trash"); } }
+        public string TrashDir { get { return Path.Combine(DataDir, "trash"); } }
         public string TrashManifestPath { get { return Path.Combine(TrashDir, "manifest.json"); } }
 
         readonly List<SwitchRecord> _switchLog = new List<SwitchRecord>();
 
         public CodexService()
         {
-            CodexHome = Environment.GetEnvironmentVariable("CODEX_HOME");
-            if (string.IsNullOrEmpty(CodexHome))
-                CodexHome = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex");
+            string envCodexHome = Environment.GetEnvironmentVariable("CODEX_HOME");
+            string envDataDir = Environment.GetEnvironmentVariable("CODEXPANEL_DATA_DIR");
+            CodexHome = !string.IsNullOrEmpty(envCodexHome)
+                ? envCodexHome
+                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex");
+            if (!string.IsNullOrEmpty(envDataDir))
+                DataDir = envDataDir;
+            else if (!string.IsNullOrEmpty(envCodexHome))
+                DataDir = CodexHome; // 显式指定 CODEX_HOME 时保持沙箱隔离，不影响用户默认数据目录
+            else
+                DataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CodexPanel");
+
+            // 默认模式下自动将旧版 .codex\ 下的 accs/panel/trash/instances 无损迁移至独立数据目录
+            if (string.IsNullOrEmpty(envDataDir) && string.IsNullOrEmpty(envCodexHome))
+            {
+                try { MigrateLegacySubdirs(CodexHome, DataDir); } catch { }
+            }
+
             Settings = new AppSettings();
             LoadSettings();
             LoadMeta();
             LoadSwitchLog();
         }
 
+        public static int MigrateLegacySubdirs(string legacyRoot, string targetRoot)
+        {
+            if (string.IsNullOrEmpty(legacyRoot) || string.IsNullOrEmpty(targetRoot)) return 0;
+            string legFull = Path.GetFullPath(legacyRoot).TrimEnd('\\', '/');
+            string tgtFull = Path.GetFullPath(targetRoot).TrimEnd('\\', '/');
+            if (string.Equals(legFull, tgtFull, StringComparison.OrdinalIgnoreCase)) return 0;
+
+            int migrated = 0;
+            bool movedInstances = false;
+            foreach (var sub in new[] { "accs", "panel", "trash", "instances" })
+            {
+                string oldSub = Path.Combine(legFull, sub);
+                string newSub = Path.Combine(tgtFull, sub);
+                if (!Directory.Exists(oldSub)) continue;
+                try
+                {
+                    Directory.CreateDirectory(tgtFull);
+                    if (!Directory.Exists(newSub))
+                    {
+                        try
+                        {
+                            Directory.Move(oldSub, newSub);
+                            migrated++;
+                            if (sub == "instances") movedInstances = true;
+                            continue;
+                        }
+                        catch { }
+                    }
+                    if (MergeMoveDirectory(oldSub, newSub) > 0)
+                    {
+                        migrated++;
+                        if (sub == "instances") movedInstances = true;
+                    }
+                }
+                catch { }
+            }
+
+            if (movedInstances)
+            {
+                try
+                {
+                    string oldInst = Path.Combine(legFull, "instances");
+                    string newInst = Path.Combine(tgtFull, "instances");
+                    if (Directory.Exists(newInst))
+                    {
+                        foreach (var d in Directory.GetDirectories(newInst))
+                        {
+                            string cfg = Path.Combine(d, "config.toml");
+                            if (!File.Exists(cfg)) continue;
+                            string text = File.ReadAllText(cfg, Encoding.UTF8);
+                            if (text.IndexOf(oldInst, StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
+                                string updated = Regex.Replace(text, Regex.Escape(oldInst), newInst.Replace("$", "$$"), RegexOptions.IgnoreCase);
+                                File.WriteAllText(cfg, updated, new UTF8Encoding(false));
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
+            return migrated;
+        }
+
+        static int MergeMoveDirectory(string sourceDir, string destDir)
+        {
+            int moved = 0;
+            Directory.CreateDirectory(destDir);
+            foreach (var file in Directory.GetFiles(sourceDir))
+            {
+                string destFile = Path.Combine(destDir, Path.GetFileName(file));
+                try
+                {
+                    if (!File.Exists(destFile))
+                    {
+                        try { File.Move(file, destFile); }
+                        catch
+                        {
+                            File.Copy(file, destFile, false);
+                            try { File.Delete(file); } catch { }
+                        }
+                        moved++;
+                    }
+                    else
+                    {
+                        // 目标已存在时保留目标文件，不覆盖
+                    }
+                }
+                catch { }
+            }
+            foreach (var sub in Directory.GetDirectories(sourceDir))
+            {
+                string destSub = Path.Combine(destDir, Path.GetFileName(sub));
+                moved += MergeMoveDirectory(sub, destSub);
+            }
+            try
+            {
+                if (Directory.GetFiles(sourceDir).Length == 0 && Directory.GetDirectories(sourceDir).Length == 0)
+                    Directory.Delete(sourceDir, false);
+            }
+            catch { }
+            return moved;
+        }
+
         public void EnsureDirs()
         {
+            try { Directory.CreateDirectory(DataDir); } catch { }
             try { Directory.CreateDirectory(AccDir); } catch { }
             try { Directory.CreateDirectory(PanelDir); } catch { }
         }
@@ -3237,16 +3357,19 @@ namespace CodexPanel
                 });
             }
 
-            // 5. 账号存档健康度
+            // 5. 账号存档健康度（区分「完整可切号」「仅 AT 号池」与真正损坏/过期/重复）
             AuthInfo dummy;
             var snaps = cachedSnaps ?? LoadSnapshots(out dummy);
-            int invalid = snaps.Count(a => a.Info == null || !a.Info.Valid);
+            int fullCnt = snaps.Count(a => a.Info != null && a.Info.Valid);
+            int atOnlyCnt = snaps.Count(a => a.Info != null && !a.Info.Valid &&
+                (a.Info.AuthMode == "access_token_only" || (!a.Info.HasRefresh && !string.IsNullOrEmpty(a.Info.AccountId))));
+            int brokenCnt = snaps.Count - fullCnt - atOnlyCnt;
             int expiredCnt = snaps.Count(a => a.IsExpired);
             int dupCnt = snaps.Count(a => a.Warnings.Contains("重复身份"));
-            if (invalid > 0 || expiredCnt > 0 || dupCnt > 0)
+            if (brokenCnt > 0 || expiredCnt > 0 || dupCnt > 0)
             {
-                var desc = new List<string> { "共 " + snaps.Count + " 个存档" };
-                if (invalid > 0) desc.Add("无效 " + invalid);
+                var desc = new List<string> { "共 " + snaps.Count + " 个（可切号 " + fullCnt + (atOnlyCnt > 0 ? " · 仅 AT " + atOnlyCnt : "") + "）" };
+                if (brokenCnt > 0) desc.Add("损坏/缺字段 " + brokenCnt);
                 if (expiredCnt > 0) desc.Add("已过期 " + expiredCnt);
                 if (dupCnt > 0) desc.Add("重复身份 " + dupCnt);
                 items.Add(new DoctorItem
@@ -3264,9 +3387,15 @@ namespace CodexPanel
                 items.Add(new DoctorItem
                 {
                     Category = "存档健康",
-                    Title = "全部 " + snaps.Count + " 个账号存档正常",
+                    Title = atOnlyCnt > 0
+                        ? ("账号存档正常（可切号 " + fullCnt + " · 仅 AT " + atOnlyCnt + "）")
+                        : ("全部 " + snaps.Count + " 个账号存档正常"),
                     Severity = CheckSeverity.Ok,
-                    Detail = "未发现损坏、重复身份或已过期 Token"
+                    Detail = atOnlyCnt > 0
+                        ? ("数据目录 " + DataDir + " 正常；仅 AT 记录用于号池查看与导出，不参与切号")
+                        : ("数据目录 " + DataDir + " 正常，未发现损坏、重复身份或已过期 Token"),
+                    ActionLabel = "打开存档目录",
+                    ActionTag = "open_accs"
                 });
             }
 

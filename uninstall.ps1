@@ -9,8 +9,8 @@
 #   - 删除桌面 / 开始菜单快捷方式
 #   - 删除“应用和功能”卸载项
 #   - 删除安装目录
-#   - 保留账号存档（%USERPROFILE%\.codex\accs）与独立实例（.codex\instances）
-# -PurgeData：同时删除 accs、trash（回收站）、instances、panel（账号登录列表 / 2FA 留档）目录。不会删除 auth.json，也不会删除 Codex 本身。
+#   - 保留面板数据目录（%LOCALAPPDATA%\CodexPanel 下的 accs / trash / instances / panel）
+# -PurgeData：同时删除 %LOCALAPPDATA%\CodexPanel（及旧版 .codex\ 下的 accs/trash/instances/panel）。不会删除 auth.json，也不会删除 Codex 本身。
 
 param(
     [switch]$PurgeData,
@@ -37,11 +37,16 @@ foreach ($l in $links) {
 Remove-Item -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\CodexPanel' -Recurse -Force -ErrorAction SilentlyContinue
 
 if ($PurgeData) {
+    $dataDir = if ($env:CODEXPANEL_DATA_DIR) { $env:CODEXPANEL_DATA_DIR } else { Join-Path $env:LOCALAPPDATA 'CodexPanel' }
+    if (Test-Path -LiteralPath $dataDir) {
+        Remove-Item -LiteralPath $dataDir -Recurse -Force -ErrorAction SilentlyContinue
+        Write-Host ('已删除面板数据目录：' + $dataDir)
+    }
     $codexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' }
     foreach ($d in @((Join-Path $codexHome 'accs'), (Join-Path $codexHome 'trash'), (Join-Path $codexHome 'instances'), (Join-Path $codexHome 'panel'))) {
         if (Test-Path -LiteralPath $d) {
             Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue
-            Write-Host ('已删除数据目录：' + $d)
+            Write-Host ('已删除旧版数据目录：' + $d)
         }
     }
     Write-Host '已按 -PurgeData 清理账号存档与实例目录（auth.json 未动）。'

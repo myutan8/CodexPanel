@@ -83,7 +83,7 @@
 | **提AT / 改2fa 工作台** | 批量粘贴或 `.txt` 导入（兼容 `----` / `:` / `\|` / Tab、自动区分代理与接码链接）；纯本地离线 **RFC 6238 6 位 TOTP 实时验证码**（点击即复制）；支持按「已有 AT / 未提取 / 已换绑新 2FA / 未换绑 2FA / 失败 / 套餐」精准筛选、**勾选精准批处理**、**执行期实时队列置顶排序（正在执行中 → 最新完成批次 → 排队中 / 未执行）**、**1~8 并发**、单号专属代理与**代理池轮换**、出口 IP/地区/ASN 检测、指纹自动对齐、随机抖动间隔、瞬态自动重试与 **429/CF 连续风控熔断**；换绑新 2FA 密钥实时落盘至 `twofa_history.log`；底部协议执行日志区支持**上下拖拽分隔栏自由调节高度**与导出/清空。 |
 | **全格式统一导出中心** | 双页签导出中心，覆盖官方 `auth.json` 分文件目录、Cockpit Tools 扁平 JSON 数组、**Sub2API 标准导入包（`sub2api-data` v1）**、**CPA / CLIProxyAPI（分账号 `.json` 目录 / JSON / JSONL）**、Session JSON、Agent Identity、PAT JSON、纯 `refresh_token`、纯 `access_token`、仅已换绑新 2FA 素材行与 Excel UTF-8 BOM `.csv`，支持主面板选中存档交叉匹配密码/2FA 导出。 |
 | **独立 CLI 实例多开** | 为每个账号分配独立 `CODEX_HOME`（`instances\<标签>\`），直连官方 `codex.exe`，零共享 Token 避免多开冲突，支持凭据同步状态检测、一键同步与独立启动。 |
-| **回收站与环境自检 (Doctor)** | 软删除保护（切号存档与登录/2FA 账号删除均先入 `.codex\trash\`，可按类型筛选并随时还原）；环境自检提供综合状态评估、进程锁检查、`config.toml` 本地反代 `base_url` 检查与一键恢复、Cockpit 残留清理及 Python 依赖自检。 |
+| **回收站与环境自检 (Doctor)** | 软删除保护（切号存档与登录/2FA 账号删除均先入 `%LOCALAPPDATA%\CodexPanel\trash\`，可按类型筛选并随时还原）；环境自检提供综合状态评估、进程锁检查、`config.toml` 本地反代 `base_url` 检查与一键恢复、Cockpit 残留清理、存档健康分类（区分可切号 / 仅 AT / 损坏）及 Python 依赖自检。 |
 | **双主题、托盘与隐私模式** | 支持 **Dark / Light** 实时热切换、隐私脱敏模式（一键遮罩邮箱/密钥/Token 便于截图录屏）、系统托盘快捷切号与单实例唤醒。 |
 
 ---
@@ -98,7 +98,7 @@ CodexPanel 采用 **「C# 本地桌面控制台（零常驻网络） + 按需短
 flowchart LR
     UI["C# WinForms UI (.NET 4.8)<br/>主窗口 / 子窗口 / 托盘 / 双主题"]
     SVC["CodexService 本地核心层<br/>原子切号 · 进程锁 · 配额解析 · 回收站 · 模型目录"]
-    FS["%CODEX_HOME% 本地文件系统<br/>auth.json · accs/ · instances/ · trash/ · panel/"]
+    FS["本地文件系统隔离存储<br/>.codex/auth.json (官方) · %LOCALAPPDATA%/CodexPanel/ (accs·panel·trash·instances)"]
     OAUTH["OAuthFlow (一次性 PKCE 回调)<br/>无痕浏览器 → localhost:1455"]
     PY["helper/codexpanel_helper.py<br/>一次性短进程 (stdin JSON → stdout NDJSON)"]
     G2F["helper/gpt2fa/ 协议引擎<br/>TLS 指纹模拟 · Sentinel · 协议登录 · 2FA 换绑"]
@@ -234,8 +234,8 @@ python -m pip install -U curl_cffi pyotp
 
 ### 升级与卸载
 
-- **覆盖升级**：退出 CodexPanel 后直接运行新版 `CodexPanel-Setup.exe`（或替换便携版文件），原有 `%USERPROFILE%\.codex\` 下的存档、实例与 2FA 留档将完整保留。
-- **卸载**：在 Windows「设置 → 应用 → 已安装的应用」中卸载 **Codex 账号面板**，或运行安装目录下的 `Uninstall.exe`（默认询问是否保留 `.codex\accs` / `trash` / `instances` / `panel`，绝不删除官方 `auth.json`）。静默卸载：`Uninstall.exe --silent`（加 `--purge` 将同时清除面板数据目录）。
+- **覆盖升级**：退出 CodexPanel 后直接运行新版 `CodexPanel-Setup.exe`（或替换便携版文件），`%LOCALAPPDATA%\CodexPanel\` 下的存档、实例与 2FA 留档将完整保留（旧版留在 `.codex\` 下的目录也会在首次启动时自动无损迁移）。
+- **卸载**：在 Windows「设置 → 应用 → 已安装的应用」中卸载 **Codex 账号面板**，或运行安装目录下的 `Uninstall.exe`（默认询问是否保留 `%LOCALAPPDATA%\CodexPanel` 数据目录，绝不删除官方 `auth.json`）。静默卸载：`Uninstall.exe --silent`（加 `--purge` 将同时清除面板数据目录）。
 
 ---
 
@@ -277,12 +277,12 @@ python -m pip install -U curl_cffi pyotp
 1. 在左侧文本框粘贴账号素材（每行 `邮箱----密码----2FA`，可选第 4 段 `----AT` / `----代理` / `----接码URL`，兼容 `:` / `|` / Tab 及 `otpauth://`）或点击 **`从 .txt 导入`**，点击靛紫色 **`导入`** 按钮入表。
 2. 表格实时显示纯本地计算的 **6 位动态 2FA 验证码与倒计时**，单击验证码单元格即可复制。
 3. 勾选目标账号（支持表头全选 / 空格勾选），配置全局代理或代理池、指纹与并发数后点击 **`提取 AT`**、**`导入切号存档`** 或 **`换绑 2FA`**。
-4. 换绑过程中服务端生成的候选密钥与激活密钥均会实时追加落盘至 `.codex\panel\twofa_history.log`（点击右上角 **`2FA 变更历史`** 可随时查阅与导出），避免异常中断丢密钥。
+4. 换绑过程中服务端生成的候选密钥与激活密钥均会实时追加落盘至 `%LOCALAPPDATA%\CodexPanel\panel\twofa_history.log`（点击右上角 **`2FA 变更历史`** 可随时查阅与导出），避免异常中断丢密钥。
 5. 底部协议执行日志区支持**上下拖动分隔栏自由调整高度**，并支持一键导出或清空日志。
 
 ### 6. 独立 CLI 多开实例与环境自检
 
-- **独立实例**：从任意有效存档一键创建隔离 `CODEX_HOME` 目录（`.codex\instances\<标签>\`）并启动独立 `codex.exe` 窗口，互不抢占全局 `auth.json`。
+- **独立实例**：从任意有效存档一键创建隔离 `CODEX_HOME` 目录（`%LOCALAPPDATA%\CodexPanel\instances\<标签>\`）并启动独立 `codex.exe` 窗口，互不抢占全局 `auth.json`。
 - **环境自检**：一键扫描当前登录态、运行进程、是否存在 `config.toml` 本地代理劫持（提供自动备份后安全注释恢复）、Cockpit 残留文件、重复身份存档与 Python 依赖状态，支持复制诊断报告。
 
 ### 快捷键一览
@@ -326,25 +326,26 @@ python -m pip install -U curl_cffi pyotp
 
 ## 本地数据位置与权限加固
 
-所有运行数据默认存放在 `%USERPROFILE%\.codex\`（可通过环境变量 `CODEX_HOME` 重定向）：
+CodexPanel 将**官方 Codex 目录**与**面板自身数据目录**完全隔离，避免污染 `%USERPROFILE%\.codex\` 或因重置 Codex 误删账号数据（旧版数据会在首次启动时自动无损迁移）：
 
 ```text
-.codex\
-├─ auth.json                 # 当前官方 Codex 登录态
-├─ config.toml               # Codex 官方配置（本工具不改写路由）
-├─ models_cache.json         # 官方 Codex CLI 模型缓存（只读同步模型与挡位）
-├─ accs\                     # 账号快照：<标签>.json、_last.json
-├─ trash\                    # 回收站暂存（manifest.json + 软删除凭据）
-├─ instances\<标签>\         # 独立 CLI 多开实例目录
-└─ panel\                    # settings.json、meta.json、switch_log.json、
-                             # login_accounts.json、twofa_history.log
+%USERPROFILE%\.codex\                # 官方 Codex 目录（可通过 CODEX_HOME 重定向，本工具仅读写 auth.json）
+├─ auth.json                         # 当前官方 Codex 登录态
+├─ config.toml                       # Codex 官方配置（本工具不改写路由）
+└─ models_cache.json                 # 官方 Codex CLI 模型缓存（只读同步模型与挡位）
+
+%LOCALAPPDATA%\CodexPanel\           # 面板独立数据目录（可通过 CODEXPANEL_DATA_DIR 重定向）
+├─ accs\                             # 账号快照：<标签>.json、_last.json
+├─ trash\                            # 回收站暂存（manifest.json + 软删除凭据）
+├─ instances\<标签>\                 # 独立 CLI 多开实例目录
+└─ panel\                            # settings.json、meta.json、switch_log.json、
+                                     # login_accounts.json、twofa_history.log
 ```
 
 > **安全提醒**：`accs\*.json` 与 `panel\login_accounts.json` 包含**明文凭据（Token / 密码 / 2FA 密钥）**，请勿同步至公有云盘或提交到 Git 仓库。可在「偏好设置」中一键复制或手动执行以下 Windows ACL 权限加固命令，仅允许当前用户访问：
 >
 > ```powershell
-> icacls "$env:USERPROFILE\.codex\accs" /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F"
-> icacls "$env:USERPROFILE\.codex\panel" /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F"
+> icacls "$env:LOCALAPPDATA\CodexPanel" /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F"
 > ```
 
 ---

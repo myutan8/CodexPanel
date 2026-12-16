@@ -112,10 +112,11 @@ if (-not $NoRegistry) {
 
 Write-Host ''
 Write-Host ('安装完成：' + $targetExe) -ForegroundColor Green
-Write-Host '账号数据仍保存在 Codex 自己的目录中：'
-$codexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' }
-Write-Host ('  ' + $codexHome + '\accs        （账号快照）')
-Write-Host ('  ' + $codexHome + '\instances   （独立 CLI 实例）')
+Write-Host '面板数据独立存放，不污染官方 .codex 目录：'
+$dataDir = if ($env:CODEXPANEL_DATA_DIR) { $env:CODEXPANEL_DATA_DIR } else { Join-Path $env:LOCALAPPDATA 'CodexPanel' }
+Write-Host ('  ' + $dataDir + '\accs        （账号快照）')
+Write-Host ('  ' + $dataDir + '\instances   （独立 CLI 实例）')
+Write-Host ('  ' + $dataDir + '\panel       （配置与 2FA 留档）')
 Write-Host '安装程序未修改任何 Codex 配置或登录态。'
 Write-Host '「账号登录 / 2FA」功能需要本机 Python 3.10+，并安装依赖：python -m pip install curl_cffi pyotp'
 Write-Host ''

@@ -28,7 +28,7 @@ SHA256SUMS.txt         文件 SHA256 清单
 1. 完全退出 Codex 桌面应用、VS Code 中的 Codex 和所有 Codex CLI 窗口。
 2. 建议备份现有登录态与存档：
    - `%USERPROFILE%\.codex\auth.json`
-   - `%USERPROFILE%\.codex\accs\`（如果已存在）
+   - `%LOCALAPPDATA%\CodexPanel\`（如果已存在；旧版 `.codex\accs` 会在首次启动时自动无损迁移）
 3. 把 zip 包解压到一个普通文件夹（不要在压缩包内直接运行）。
 
 ### 1. 校验安装包（推荐）
@@ -102,9 +102,10 @@ Get-Content .\SHA256SUMS.txt
 
 运行新版 `CodexPanel-Setup.exe` 即可覆盖程序文件并保留：
 
-- `%USERPROFILE%\.codex\accs\`（账号快照）
-- `%USERPROFILE%\.codex\instances\`（独立实例）
-- `auth.json` 与 `config.toml`
+- `%LOCALAPPDATA%\CodexPanel\accs\`（账号快照）
+- `%LOCALAPPDATA%\CodexPanel\instances\`（独立实例）
+- `%LOCALAPPDATA%\CodexPanel\panel\`（面板配置与 2FA 留档）
+- `%USERPROFILE%\.codex\auth.json` 与 `config.toml`
 
 升级前请先退出 Codex 账号面板和 Codex 客户端。
 
@@ -114,7 +115,7 @@ Get-Content .\SHA256SUMS.txt
 
 **方式 B**：运行安装目录里的 `Uninstall.exe`。
 
-卸载时会询问是否同时删除账号存档（`.codex\accs`）、回收站（`.codex\trash`）、独立实例（`.codex\instances`）与面板配置/2FA 留档（`.codex\panel`）；默认保留。
+卸载时会询问是否同时删除面板数据目录（`%LOCALAPPDATA%\CodexPanel` 下的 `accs` / `trash` / `instances` / `panel`）；默认保留。
 删除安装目录、快捷方式和卸载项；**不会删除 `auth.json`，也不会卸载 Codex 客户端**。
 
 静默卸载（保留账号数据）：
@@ -154,13 +155,13 @@ Get-Content .\SHA256SUMS.txt
 
 **如何提取 AT / 换绑 2FA**
 工具栏「提AT/改2fa」→ 粘贴 `邮箱----密码----2FA` → 导入到列表 → 选中后点「提取 AT」或「换绑 2FA」。
-换绑结果会弹出新的素材行（请保存）；数据在 `.codex\panel\login_accounts.json` 与 `.codex\panel\twofa_history.log`。
+换绑结果会弹出新的素材行（请保存）；数据在 `%LOCALAPPDATA%\CodexPanel\panel\login_accounts.json` 与 `%LOCALAPPDATA%\CodexPanel\panel\twofa_history.log`。
 
 **启动独立 CLI 实例提示找不到 codex**
 安装官方 Codex CLI，或设置环境变量 `CODEX_EXE` 指向 `codex.exe`。
 
 **便携使用**
-不运行安装程序，直接双击 `CodexPanel.exe` 即可；账号数据仍读写 `%USERPROFILE%\.codex\`。
+不运行安装程序，直接双击 `CodexPanel.exe` 即可；面板数据独立保存在 `%LOCALAPPDATA%\CodexPanel\`，官方目录 `%USERPROFILE%\.codex\` 仅读写 `auth.json`。
 
 ## 数据与安全
 
@@ -168,7 +169,7 @@ Get-Content .\SHA256SUMS.txt
 - 可收紧存档目录权限：
 
 ```powershell
-icacls "$env:USERPROFILE\.codex\accs" /inheritance:r /grant:r "$env:USERNAME:(OI)(CI)F"
+icacls "$env:LOCALAPPDATA\CodexPanel" /inheritance:r /grant:r "$env:USERNAME:(OI)(CI)F"
 ```
 
 - 快照管理不发送网络请求；只有「提AT/改2fa」里由你触发的操作会联网调用 OpenAI。

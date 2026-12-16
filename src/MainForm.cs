@@ -49,6 +49,7 @@ namespace CodexPanel
         System.Windows.Forms.Timer _refreshTimer;
         System.Windows.Forms.Timer _debounceTimer;
         FileSystemWatcher _watcher;
+        FileSystemWatcher _dataWatcher;
         Thread _wakeThread;
         volatile bool _stopping;
 
@@ -512,25 +513,41 @@ namespace CodexPanel
             try
             {
                 _svc.EnsureDirs();
+                FileSystemEventHandler onFs = delegate(object s, FileSystemEventArgs e)
+                {
+                    string name = (e.Name ?? "").ToLowerInvariant();
+                    if (name.EndsWith("auth.json") || name.StartsWith("accs\\") || name.StartsWith("trash\\"))
+                    {
+                        try { BeginInvoke(new Action(delegate { _debounceTimer.Stop(); _debounceTimer.Start(); })); } catch { }
+                    }
+                };
                 if (Directory.Exists(_svc.CodexHome))
                 {
                     _watcher = new FileSystemWatcher(_svc.CodexHome)
+                    {
+                        IncludeSubdirectories = false,
+                        NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.CreationTime,
+                        EnableRaisingEvents = true
+                    };
+                    _watcher.Changed += onFs;
+                    _watcher.Created += onFs;
+                    _watcher.Deleted += onFs;
+                }
+                if (Directory.Exists(_svc.DataDir) && !string.Equals(_svc.DataDir, _svc.CodexHome, StringComparison.OrdinalIgnoreCase))
+                {
+                    _dataWatcher = new FileSystemWatcher(_svc.DataDir)
                     {
                         IncludeSubdirectories = true,
                         NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.CreationTime,
                         EnableRaisingEvents = true
                     };
-                    FileSystemEventHandler onFs = delegate(object s, FileSystemEventArgs e)
-                    {
-                        string name = (e.Name ?? "").ToLowerInvariant();
-                        if (name.EndsWith("auth.json") || name.StartsWith("accs\\") || name.StartsWith("trash\\"))
-                        {
-                            try { BeginInvoke(new Action(delegate { _debounceTimer.Stop(); _debounceTimer.Start(); })); } catch { }
-                        }
-                    };
-                    _watcher.Changed += onFs;
-                    _watcher.Created += onFs;
-                    _watcher.Deleted += onFs;
+                    _dataWatcher.Changed += onFs;
+                    _dataWatcher.Created += onFs;
+                    _dataWatcher.Deleted += onFs;
+                }
+                else if (_watcher != null)
+                {
+                    _watcher.IncludeSubdirectories = true;
                 }
             }
             catch { }
@@ -620,6 +637,7 @@ namespace CodexPanel
             }
             if (_loginView != null && _loginView.IsBusy) _loginView.StopHelper();
             if (_watcher != null) { _watcher.EnableRaisingEvents = false; _watcher.Dispose(); }
+            if (_dataWatcher != null) { _dataWatcher.EnableRaisingEvents = false; _dataWatcher.Dispose(); }
             if (_refreshTimer != null) { _refreshTimer.Stop(); _refreshTimer.Dispose(); }
             if (_debounceTimer != null) { _debounceTimer.Stop(); _debounceTimer.Dispose(); }
             if (_tray != null) { _tray.Visible = false; _tray.Dispose(); }
