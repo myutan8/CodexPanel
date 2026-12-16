@@ -608,6 +608,18 @@ namespace CodexPanel
 
         void RunCodexOAuthBatch(List<LoginAccount> accs, string proxy, string locale, double dmin, double dmax)
         {
+            // 自动将通过账号密码 + 2FA 导入的凭据同步留底到「提AT/改2fa」，避免后续导出密码/2FA 或重新授权时缺失
+            try
+            {
+                int synced = _svc.UpsertLoginAccounts(accs);
+                if (synced > 0)
+                {
+                    AppendLog("已同步保存 " + synced + " 条账号密码与 2FA 至「提AT/改2fa」列表");
+                    Ui(NotifyUpdated);
+                }
+            }
+            catch { }
+
             var list = new List<Dictionary<string, object>>();
             foreach (var a in accs)
             {
@@ -629,6 +641,7 @@ namespace CodexPanel
             opts["delay_max"] = Math.Max(dmin, dmax);
             opts["timeout"] = _svc.Settings.RequestTimeoutSeconds;
             opts["circuit_breaker_limit"] = _svc.Settings.CircuitBreakerLimit;
+            opts["workers"] = Math.Max(1, Math.Min(64, _svc.Settings.Workers));
             var pool = GetProxyPool();
             if (pool.Count > 0) opts["proxy_pool"] = pool;
             req["options"] = opts;
@@ -723,6 +736,23 @@ namespace CodexPanel
                                         CodexService.Str(ev, "subscription_until") ?? "",
                                         CodexService.Str(ev, "auth_status") ?? (poolOnly ? "at_only" : "ok"),
                                         CodexService.Str(ev, "auth_detail") ?? "");
+                                    if (op == "codex_oauth_login" && !string.IsNullOrEmpty(em) && !string.IsNullOrEmpty(at))
+                                    {
+                                        try
+                                        {
+                                            _svc.UpsertLoginAccounts(new[]
+                                            {
+                                                new LoginAccount
+                                                {
+                                                    Email = em,
+                                                    AccessToken = at,
+                                                    Plan = plan,
+                                                    Message = poolOnly ? ("已加入号池「" + fl + "」") : ("已转存切号存档「" + fl + "」")
+                                                }
+                                            });
+                                        }
+                                        catch { }
+                                    }
                                     AppendLog((poolOnly ? "✓ 已加入号池（仅 AT）「" : "✓ 已导入切号存档「") + fl + "」(" + em + " · " + (string.IsNullOrEmpty(plan) ? "—" : plan.ToUpperInvariant()) + ")");
                                     Ui(NotifyUpdated);
                                 }

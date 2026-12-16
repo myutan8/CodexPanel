@@ -862,18 +862,21 @@ def _parse_batch_options(req: dict):
     delay_max = _clamp_float(options.get("delay_max", max(delay_min, delay_single)), delay_min, 120.0, max(delay_min, delay_single))
     timeout = _clamp_float(options.get("timeout", 40), 10.0, 120.0, 40.0)
     locale = norm_locale(options.get("locale", ""))
-    cb_limit = _clamp_int(options.get("circuit_breaker_limit", 2), 0, 20, 2)
+    cb_limit = _clamp_int(options.get("circuit_breaker_limit", 6), 0, 100, 6)
     raw_pool = options.get("proxy_pool") or []
     proxy_pool = [norm_proxy(p) for p in raw_pool if str(p or "").strip()]
     return options, delay_min, delay_max, timeout, locale, cb_limit, proxy_pool
 
 
 def _parse_workers(options: dict) -> int:
+    raw = options.get("workers")
+    if raw is None:
+        raw = options.get("concurrency")
     try:
-        value = int(options.get("workers", 1) or 1)
+        value = int(raw if raw is not None else 2)
     except Exception:
-        value = 1
-    return max(1, min(8, value))
+        value = 2
+    return max(1, min(64, value))
 
 
 def _is_transient_extract_error(error: str, error_code: str) -> bool:

@@ -28,6 +28,8 @@ namespace CodexPanel
         ModernButton _btnSave;
 
         int _tab; // 0 = 授权文件, 1 = 账号密码/2FA
+        int _unmatchedSelectedSnapCount;
+        bool _hasSelectedScopeInMaterialTab;
         string _cachedOutput = "";
         int _cachedCount;
 
@@ -82,13 +84,34 @@ namespace CodexPanel
             if (selectedLogins != null && selectedLogins.Count > 0)
             {
                 _selectedLogins = selectedLogins;
+                _hasSelectedScopeInMaterialTab = true;
             }
             else if (_selectedSnaps.Count > 0)
             {
-                // 如果从主面板选中了快照并切到「导出账号密码/2FA」，按邮箱自动匹配对应登录素材！
-                var emails = new HashSet<string>(_selectedSnaps.Where(a => a.Info != null && !string.IsNullOrEmpty(a.Info.Email))
-                    .Select(a => a.Info.Email), StringComparer.OrdinalIgnoreCase);
-                _selectedLogins = _allLogins.Where(l => emails.Contains(l.Email)).ToList();
+                // 从主面板选中存档切到「导出账号密码/2FA」时，仅自动选中匹配到本地密码/2FA 的账号，纯令牌导入账号默认跳过不选中
+                var loginByEmail = new Dictionary<string, LoginAccount>(StringComparer.OrdinalIgnoreCase);
+                foreach (var l in _allLogins)
+                {
+                    if (l != null && !string.IsNullOrEmpty(l.Email)) loginByEmail[l.Email.Trim()] = l;
+                }
+                _selectedLogins = new List<LoginAccount>();
+                var seenEmails = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                int unmatched = 0;
+                foreach (var snap in _selectedSnaps)
+                {
+                    string em = snap != null && snap.Info != null ? (snap.Info.Email ?? "").Trim() : "";
+                    LoginAccount matched;
+                    if (!string.IsNullOrEmpty(em) && loginByEmail.TryGetValue(em, out matched))
+                    {
+                        if (seenEmails.Add(em)) _selectedLogins.Add(matched);
+                    }
+                    else
+                    {
+                        unmatched++;
+                    }
+                }
+                _unmatchedSelectedSnapCount = unmatched;
+                _hasSelectedScopeInMaterialTab = true;
             }
             else _selectedLogins = new List<LoginAccount>();
 
@@ -283,7 +306,13 @@ namespace CodexPanel
             else
             {
                 var scopes = new List<string>();
-                if (_selectedLogins.Count > 0) scopes.Add("当前勾选 / 匹配邮箱（" + _selectedLogins.Count + " 个）");
+                if (_hasSelectedScopeInMaterialTab)
+                {
+                    if (_unmatchedSelectedSnapCount > 0)
+                        scopes.Add("当前选中可导出（" + _selectedLogins.Count + " / " + _selectedSnaps.Count + " 个，已跳过仅令牌）");
+                    else
+                        scopes.Add("当前勾选 / 匹配邮箱（" + _selectedLogins.Count + " 个）");
+                }
                 scopes.Add("全部登录 / 2FA 账号（" + _allLogins.Count + " 个）");
                 scopes.Add("仅已提取 AT 的账号（" + _allLogins.Count(a => !string.IsNullOrEmpty(a.AccessToken)) + " 个）");
                 int reboundCnt = _allLogins.Count(a => !string.IsNullOrEmpty(a.LastRebindAt) || (a.Message ?? "").IndexOf("换绑成功", StringComparison.Ordinal) >= 0);
@@ -308,7 +337,7 @@ namespace CodexPanel
         List<LoginAccount> ActiveLogins()
         {
             int idx = _cmbScope.SelectedIndex;
-            bool hasSel = _selectedLogins.Count > 0;
+            bool hasSel = _hasSelectedScopeInMaterialTab;
             if (hasSel && idx == 0) return _selectedLogins;
             int offset = hasSel ? idx - 1 : idx;
             if (offset == 1) return _allLogins.Where(a => !string.IsNullOrEmpty(a.AccessToken)).ToList();
@@ -385,10 +414,15 @@ namespace CodexPanel
                     : (key == "mat_pat_json" ? "将已提取的 AT 导出为 personal_access_token JSON。"
                     : (key == "mat_csv" ? "带 UTF-8 BOM 的标准 CSV 表格，Excel 双击打开不乱码，包含邮箱/密码/最新2FA/换绑时间/AT/代理。"
                     : "标准文本行格式（始终包含最新 2FA 密钥），可直接粘贴导入或备份。"))))))));
-                _lblSummary.Text = "内容预览（共 " + cnt + " 条素材记录）：";
+                bool showingFilteredSnapScope = _hasSelectedScopeInMaterialTab && _cmbScope.SelectedIndex == 0 && _unmatchedSelectedSnapCount > 0;
+                _lblSummary.Text = showingFilteredSnapScope
+                    ? ("内容预览（共 " + cnt + " 条 · 已自动跳过 " + _unmatchedSelectedSnapCount + " 个仅令牌账号，无本地密码/2FA）：")
+                    : ("内容预览（共 " + cnt + " 条素材记录）：");
                 _txtPreview.Text = cnt > 0
                     ? (_cachedOutput.Length > 12000 ? (_cachedOutput.Substring(0, 12000) + "\r\n…（预览已截断）") : _cachedOutput)
-                : "（当前范围下没有可导出的登录/2FA 账号；可先在「提AT/改2fa」页导入账号密码与 2FA）";
+                    : (showingFilteredSnapScope
+                        ? ("（当前选中的 " + _selectedSnaps.Count + " 个账号均为仅令牌导入，无本地密码/2FA，已自动跳过；\r\n如需导出 Token 请切换上方「导出授权文件」页签，或在上方「导出范围」选择「全部登录 / 2FA 账号」）")
+                        : "（当前范围下没有可导出的登录/2FA 账号；可先在「提AT/改2fa」或主界面「+ 导入」导入账号密码与 2FA）");
             }
         }
 

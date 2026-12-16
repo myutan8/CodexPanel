@@ -508,6 +508,7 @@ namespace CodexPanel
         RectangleF _minusRect;
         RectangleF _plusRect;
         int _hoverBtn; // -1 minus, 1 plus, 0 none
+        TextBox _editBox;
 
         public event EventHandler ValueChanged;
 
@@ -569,6 +570,56 @@ namespace CodexPanel
             if (!Enabled || e.Button != MouseButtons.Left) return;
             if (_minusRect.Contains(e.Location)) Value = _val - _step;
             else if (_plusRect.Contains(e.Location)) Value = _val + _step;
+            else BeginInlineEdit();
+        }
+
+        void BeginInlineEdit()
+        {
+            if (_editBox != null) return;
+            int left = (int)Math.Ceiling(_minusRect.Right) + 1;
+            int right = (int)Math.Floor(_plusRect.Left) - 1;
+            if (right - left < 14) return;
+            int th = Math.Max(14, Font.Height + 2);
+            var tb = new TextBox
+            {
+                BorderStyle = BorderStyle.None,
+                TextAlign = HorizontalAlignment.Center,
+                Font = Font,
+                BackColor = Theme.BgInput,
+                ForeColor = Theme.TextPrimary,
+                Text = _val.ToString(),
+                MaxLength = 4,
+                Location = new Point(left, Math.Max(1, (Height - th) / 2)),
+                Size = new Size(right - left, th)
+            };
+            bool finished = false;
+            Action<bool> finish = delegate(bool commit)
+            {
+                if (finished) return;
+                finished = true;
+                if (commit)
+                {
+                    int parsed;
+                    if (int.TryParse((tb.Text ?? "").Trim(), out parsed)) Value = parsed;
+                }
+                _editBox = null;
+                try { Controls.Remove(tb); tb.Dispose(); } catch { }
+                Invalidate();
+            };
+            tb.KeyDown += delegate(object s, KeyEventArgs ke)
+            {
+                if (ke.KeyCode == Keys.Enter) { ke.SuppressKeyPress = true; finish(true); }
+                else if (ke.KeyCode == Keys.Escape) { ke.SuppressKeyPress = true; finish(false); }
+            };
+            tb.KeyPress += delegate(object s, KeyPressEventArgs pe)
+            {
+                if (!char.IsControl(pe.KeyChar) && !char.IsDigit(pe.KeyChar)) pe.Handled = true;
+            };
+            tb.LostFocus += delegate { finish(true); };
+            _editBox = tb;
+            Controls.Add(tb);
+            tb.Focus();
+            tb.SelectAll();
         }
 
         protected override void OnMouseWheel(MouseEventArgs e)

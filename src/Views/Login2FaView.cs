@@ -271,14 +271,16 @@ namespace CodexPanel
             rowW.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
             rowW.Controls.Add(new Label { Text = "并发数", ForeColor = Theme.TextSecondary, Font = Theme.FTiny, AutoSize = true, Margin = Theme.Pad(0, 6, 6, 0) }, 0, 0);
-            _numWorkers = new DarkStepper(1, 8, 1, 1) { Size = Theme.Sz(68, 27), Margin = Theme.Pad(0, 0, 14, 0) };
+            _numWorkers = new DarkStepper(1, 64, 2, 1) { Size = Theme.Sz(76, 27), Margin = Theme.Pad(0, 0, 14, 0) };
+            _numWorkers.ValueChanged += delegate { if (_svc != null) { _svc.Settings.Workers = _numWorkers.Value; _svc.SaveSettings(); } };
             rowW.Controls.Add(_numWorkers, 1, 0);
 
             rowW.Controls.Add(new Label { Text = "风控熔断", ForeColor = Theme.TextSecondary, Font = Theme.FTiny, AutoSize = true, Margin = Theme.Pad(0, 6, 6, 0) }, 2, 0);
-            _numCircuit = new DarkStepper(0, 10, 2, 1) { Size = Theme.Sz(68, 27), Margin = Theme.Pad(0, 0, 10, 0) };
+            _numCircuit = new DarkStepper(0, 100, 6, 1) { Size = Theme.Sz(76, 27), Margin = Theme.Pad(0, 0, 10, 0) };
+            _numCircuit.ValueChanged += delegate { if (_svc != null) { _svc.Settings.CircuitBreakerLimit = _numCircuit.Value; _svc.SaveSettings(); } };
             rowW.Controls.Add(_numCircuit, 3, 0);
 
-            rowW.Controls.Add(new Label { Text = "1=串行，高并发建议配合代理池", ForeColor = Theme.TextMuted, Font = Theme.FTiny, Dock = DockStyle.Fill, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft, Margin = Theme.Pad(0, 0, 0, 2) }, 4, 0);
+            rowW.Controls.Add(new Label { Text = "点中间数字可自定义 · 熔断 0=关闭（默认 2 / 6）", ForeColor = Theme.TextMuted, Font = Theme.FTiny, Dock = DockStyle.Fill, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft, Margin = Theme.Pad(0, 0, 0, 2) }, 4, 0);
             rightInner.Controls.Add(rowW, 0, 2);
 
             // Row D: 换绑选项
@@ -556,8 +558,8 @@ namespace CodexPanel
             else { _cmbLocale.SelectedIndex = 0; _cmbLocale.SelectByValue(loc); }
             _numDelayMin.Value = Math.Max(0, Math.Min(60, (int)Math.Round(_svc.Settings.DelayMinSeconds)));
             _numDelayMax.Value = Math.Max(_numDelayMin.Value, Math.Min(120, (int)Math.Round(_svc.Settings.DelayMaxSeconds)));
-            _numCircuit.Value = Math.Max(0, Math.Min(10, _svc.Settings.CircuitBreakerLimit));
-            _numWorkers.Value = Math.Max(1, Math.Min(8, _svc.Settings.Workers));
+            _numCircuit.Value = Math.Max(0, Math.Min(100, _svc.Settings.CircuitBreakerLimit));
+            _numWorkers.Value = Math.Max(1, Math.Min(64, _svc.Settings.Workers));
             _chkClearChats.Checked = _svc.Settings.RebindClearChats;
             _cmbLogoutMode.SelectedIndex = _svc.Settings.RebindKeepSession ? 1 : 0;
         }
@@ -1336,6 +1338,72 @@ namespace CodexPanel
             }
         }
 
+        List<string> BuildLatestReboundMaterialLines()
+        {
+            var linesByEmail = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var order = new List<string>();
+            Action<string> addLine = delegate(string ln)
+            {
+                if (string.IsNullOrWhiteSpace(ln)) return;
+                string clean = ln.Trim();
+                int sep = clean.IndexOf("----", StringComparison.Ordinal);
+                string key = sep > 0 ? clean.Substring(0, sep).Trim() : clean;
+                if (!linesByEmail.ContainsKey(key)) order.Add(key);
+                linesByEmail[key] = clean;
+            };
+
+            // 1) 从历史留档 twofa_history.log 解析全部已确认（CONFIRMED）的新 2FA 纯素材行（按时间顺序覆盖，保留每个邮箱最新一条）
+            try
+            {
+                if (File.Exists(_svc.HistoryPath))
+                {
+                    foreach (var raw in File.ReadAllLines(_svc.HistoryPath, Encoding.UTF8))
+                    {
+                        if (raw.IndexOf("[CONFIRMED]", StringComparison.Ordinal) < 0) continue;
+                        int idx = raw.IndexOf("line=", StringComparison.Ordinal);
+                        if (idx >= 0) addLine(raw.Substring(idx + 5));
+                    }
+                }
+            }
+            catch { }
+
+            // 2) 合并当前列表中已换绑的账号最新密钥
+            foreach (var a in _accounts)
+            {
+                if (IsAccountRebound(a) && !string.IsNullOrEmpty(a.Email) && !string.IsNullOrEmpty(a.TotpSecret))
+                    addLine(a.Email + "----" + a.Password + "----" + a.TotpSecret);
+            }
+
+            // 3) 优先覆盖本次运行刚换绑成功的结果行
+            foreach (var ln in _lastRebindLines) addLine(ln);
+
+            var result = new List<string>();
+            // 倒序输出：最新换绑的排在最前面
+            for (int i = order.Count - 1; i >= 0; i--)
+            {
+                string val;
+                if (linesByEmail.TryGetValue(order[i], out val)) result.Add(val);
+            }
+            return result;
+        }
+
+        void ShowRebindResultsDialog(IWin32Window owner, List<string> explicitLines)
+        {
+            var lines = (explicitLines != null && explicitLines.Count > 0) ? explicitLines : BuildLatestReboundMaterialLines();
+            if (lines.Count == 0)
+            {
+                MessageBox.Show(owner ?? FindForm(),
+                    "暂无已确认成功的 2FA 换绑结果。\n执行「换绑 2FA」成功后，最新 邮箱----密码----新2FA 素材行会自动汇总在这里。",
+                    "换绑结果", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            DarkDialogs.ShowTextViewer(owner ?? FindForm(),
+                "换绑结果 · 请妥善保存新的 2FA 素材",
+                "以下 " + lines.Count + " 个账号的新密钥已自动落盘到列表与 twofa_history.log（按最新换绑倒序，已按邮箱去重）：",
+                string.Join("\r\n", lines.ToArray()),
+                "rebind_2fa_new_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".txt");
+        }
+
         void ShowHistoryDialog()
         {
             string text = File.Exists(_svc.HistoryPath)
@@ -1343,7 +1411,8 @@ namespace CodexPanel
                 : "暂无 2FA 变更记录。\n执行「换绑 2FA」时，服务端生成的候选密钥与激活密钥都会实时写入：\n" + _svc.HistoryPath;
             DarkDialogs.ShowTextViewer(FindForm(), "2FA 密钥变更历史留档",
                 "文件位置：" + _svc.HistoryPath + "（包含 CANDIDATE / CONFIRMED / PENDING_ACTIVATION，防止异常断电丢密钥）",
-                text, "twofa_history_" + DateTime.Now.ToString("yyyyMMdd") + ".txt");
+                text, "twofa_history_" + DateTime.Now.ToString("yyyyMMdd") + ".txt",
+                "查看换绑结果", delegate(Form ownerForm) { ShowRebindResultsDialog(ownerForm, null); });
         }
 
         // ────────────────────────────── 执行协议助手（提取 AT / 换绑 2FA） ──────────────────────────────
@@ -1521,10 +1590,7 @@ namespace CodexPanel
                     RefreshGrid();
                     if (op == "rebind_2fa" && _lastRebindLines.Count > 0)
                     {
-                        DarkDialogs.ShowTextViewer(FindForm(), "换绑结果 · 请妥善保存新的 2FA 素材",
-                            "以下 " + _lastRebindLines.Count + " 个账号的新密钥已自动落盘到列表与 twofa_history.log：",
-                            string.Join("\r\n", _lastRebindLines.ToArray()),
-                            "rebind_2fa_new_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".txt");
+                        ShowRebindResultsDialog(FindForm(), _lastRebindLines);
                     }
                 });
             }

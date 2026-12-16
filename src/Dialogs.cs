@@ -409,16 +409,28 @@ namespace CodexPanel
             }
         }
 
-        // Antigravity 风格通用文本 / 历史留档 / 换绑结果查看弹窗（支持自动识别路径打开目录 + 圆角终端卡片 + 一键复制/导出）
+        // Antigravity 风格通用文本 / 历史留档 / 换绑结果查看弹窗（支持自动识别路径打开目录 + 可选扩展按钮 + 圆角终端卡片 + 一键复制/导出）
         public static void ShowTextViewer(IWin32Window owner, string title, string subtitle, string text, string exportDefaultName)
         {
-            using (var f = CreateTextViewerForm(title, subtitle, text, exportDefaultName))
+            ShowTextViewer(owner, title, subtitle, text, exportDefaultName, null, null);
+        }
+
+        public static void ShowTextViewer(IWin32Window owner, string title, string subtitle, string text, string exportDefaultName,
+            string extraBtnText, Action<Form> onExtraClick)
+        {
+            using (var f = CreateTextViewerForm(title, subtitle, text, exportDefaultName, extraBtnText, onExtraClick))
             {
                 f.ShowDialog(owner);
             }
         }
 
         public static Form CreateTextViewerForm(string title, string subtitle, string text, string exportDefaultName)
+        {
+            return CreateTextViewerForm(title, subtitle, text, exportDefaultName, null, null);
+        }
+
+        public static Form CreateTextViewerForm(string title, string subtitle, string text, string exportDefaultName,
+            string extraBtnText, Action<Form> onExtraClick)
         {
             var f = CreateBaseDialog(title, 820, 520, true);
             {
@@ -448,7 +460,26 @@ namespace CodexPanel
                     }
                 }
 
-                var head = CreateHeaderBlock(title, subtitle, btnOpenFolder);
+                ModernButton btnExtra = null;
+                if (!string.IsNullOrEmpty(extraBtnText) && onExtraClick != null)
+                {
+                    btnExtra = new ModernButton(extraBtnText, ButtonVariant.Blue, 114) { CornerRadius = 8, Height = Theme.S(32), Font = Theme.FTiny };
+                    btnExtra.Click += delegate { onExtraClick(f); };
+                }
+
+                Control headerRight = null;
+                if (btnExtra != null && btnOpenFolder != null)
+                {
+                    var rf = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = Theme.BgSidebar, Padding = new Padding(0), Margin = new Padding(0) };
+                    btnExtra.Margin = Theme.Pad(0, 0, 8, 0);
+                    btnOpenFolder.Margin = new Padding(0);
+                    rf.Controls.Add(btnExtra);
+                    rf.Controls.Add(btnOpenFolder);
+                    headerRight = rf;
+                }
+                else headerRight = (Control)btnExtra ?? btnOpenFolder;
+
+                var head = CreateHeaderBlock(title, subtitle, headerRight);
 
                 var tb = new TextBox
                 {

@@ -1414,7 +1414,7 @@ namespace CodexPanel
             baseOpts["delay_max"] = _svc.Settings.DelayMaxSeconds;
             baseOpts["timeout"] = _svc.Settings.RequestTimeoutSeconds;
             baseOpts["circuit_breaker_limit"] = _svc.Settings.CircuitBreakerLimit;
-            baseOpts["workers"] = Math.Max(1, Math.Min(8, _svc.Settings.Workers));
+            baseOpts["workers"] = Math.Max(1, Math.Min(64, _svc.Settings.Workers));
             if (pool.Count > 0) baseOpts["proxy_pool"] = pool;
 
             string oauthPayload = "";

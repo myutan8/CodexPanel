@@ -420,9 +420,9 @@ namespace CodexPanel
         public string DefaultLocale = "auto";
         public double DelayMinSeconds = 3.0;
         public double DelayMaxSeconds = 8.0;
-        public int CircuitBreakerLimit = 2;
+        public int CircuitBreakerLimit = 6;
         public int RequestTimeoutSeconds = 40;
-        public int Workers = 1;
+        public int Workers = 2;
         public bool EnableSwitchCooldownGuard = true;
         public int SwitchCooldownSeconds = 60;
         public int MaxSwitchesPer10Min = 3;

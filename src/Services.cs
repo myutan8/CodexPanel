@@ -392,9 +392,9 @@ namespace CodexPanel
         if (string.IsNullOrEmpty(Settings.DefaultLocale)) Settings.DefaultLocale = "auto";
                 Settings.DelayMinSeconds = Math.Max(0, Math.Min(60, NumVal(d, "delay_min_seconds", 3.0)));
                 Settings.DelayMaxSeconds = Math.Max(Settings.DelayMinSeconds, Math.Min(120, NumVal(d, "delay_max_seconds", 8.0)));
-                Settings.CircuitBreakerLimit = Math.Max(0, Math.Min(10, IntVal(d, "circuit_breaker_limit", 2)));
+                Settings.CircuitBreakerLimit = Math.Max(0, Math.Min(100, IntVal(d, "circuit_breaker_limit", 6)));
         Settings.RequestTimeoutSeconds = Math.Max(10, Math.Min(120, IntVal(d, "request_timeout_seconds", 40)));
-        Settings.Workers = Math.Max(1, Math.Min(8, IntVal(d, "workers", 1)));
+        Settings.Workers = Math.Max(1, Math.Min(64, IntVal(d, "workers", 2)));
                 Settings.EnableSwitchCooldownGuard = BoolVal(d, "enable_switch_cooldown_guard", true);
                 Settings.SwitchCooldownSeconds = Math.Max(0, Math.Min(600, IntVal(d, "switch_cooldown_seconds", 60)));
                 Settings.MaxSwitchesPer10Min = Math.Max(1, Math.Min(30, IntVal(d, "max_switches_per_10min", 3)));
@@ -2040,6 +2040,49 @@ namespace CodexPanel
             }
             catch { }
             return list;
+        }
+
+        public int UpsertLoginAccounts(IEnumerable<LoginAccount> incoming)
+        {
+            if (incoming == null) return 0;
+            var all = LoadLoginAccounts();
+            var byEmail = new Dictionary<string, LoginAccount>(StringComparer.OrdinalIgnoreCase);
+            foreach (var cur in all)
+            {
+                if (cur != null && !string.IsNullOrEmpty(cur.Email))
+                    byEmail[cur.Email.Trim()] = cur;
+            }
+            int changed = 0;
+            string now = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+            foreach (var inc in incoming)
+            {
+                if (inc == null || string.IsNullOrEmpty(inc.Email)) continue;
+                string em = inc.Email.Trim();
+                LoginAccount target;
+                if (!byEmail.TryGetValue(em, out target))
+                {
+                    target = new LoginAccount { Email = em };
+                    all.Add(target);
+                    byEmail[em] = target;
+                }
+                if (!string.IsNullOrEmpty(inc.Password)) target.Password = inc.Password;
+                if (!string.IsNullOrEmpty(inc.TotpSecret) && TotpEngine.IsValidSecret(inc.TotpSecret))
+                    target.TotpSecret = TotpEngine.NormalizeSecret(inc.TotpSecret);
+                if (!string.IsNullOrEmpty(inc.Proxy)) target.Proxy = inc.Proxy;
+                if (!string.IsNullOrEmpty(inc.Locale)) target.Locale = inc.Locale;
+                if (!string.IsNullOrEmpty(inc.AccessToken)) target.AccessToken = inc.AccessToken;
+                if (!string.IsNullOrEmpty(inc.SessionToken)) target.SessionToken = inc.SessionToken;
+                if (!string.IsNullOrEmpty(inc.Plan)) target.Plan = inc.Plan;
+                if (!string.IsNullOrEmpty(inc.AtExpires)) target.AtExpires = inc.AtExpires;
+                if (!string.IsNullOrEmpty(inc.LastRebindAt)) target.LastRebindAt = inc.LastRebindAt;
+                if (!string.IsNullOrEmpty(inc.Note) && string.IsNullOrEmpty(target.Note)) target.Note = inc.Note;
+                if (!string.IsNullOrEmpty(inc.Message)) target.Message = inc.Message;
+                else if (string.IsNullOrEmpty(target.Message)) target.Message = "已导入";
+                target.UpdatedAt = now;
+                changed++;
+            }
+            if (changed > 0) SaveLoginAccounts(all);
+            return changed;
         }
 
         public void SaveLoginAccounts(IEnumerable<LoginAccount> accounts)

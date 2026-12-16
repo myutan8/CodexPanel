@@ -275,7 +275,7 @@ namespace CodexPanel
             row1.Controls.Add(_cmbEffort, 4, 0);
 
             row1.Controls.Add(new Label { Text = "并发", ForeColor = Theme.TextSecondary, Font = Theme.FTiny, AutoSize = true, Margin = Theme.Pad(0, 9, 4, 0) }, 5, 0);
-            _numConcurrency = new DarkStepper(1, 8, Math.Max(1, Math.Min(8, _svc.Settings.Workers)), 1) { Dock = DockStyle.Fill, Margin = Theme.Pad(0, 3, 10, 3) };
+            _numConcurrency = new DarkStepper(1, 32, Math.Max(1, Math.Min(32, _svc.Settings.Workers)), 1) { Dock = DockStyle.Fill, Margin = Theme.Pad(0, 3, 10, 3) };
             row1.Controls.Add(_numConcurrency, 6, 0);
 
             row1.Controls.Add(new Label { Text = "间隔", ForeColor = Theme.TextSecondary, Font = Theme.FTiny, AutoSize = true, Margin = Theme.Pad(0, 9, 4, 0) }, 7, 0);
@@ -415,7 +415,7 @@ namespace CodexPanel
             row1.Controls.Add(_cmbMode, 0, 0);
 
             row1.Controls.Add(new Label { Text = "并发", ForeColor = Theme.TextSecondary, Font = Theme.FTiny, AutoSize = true, Margin = Theme.Pad(0, 9, 4, 0) }, 1, 0);
-            _numConcurrency = new DarkStepper(1, 8, Math.Max(1, Math.Min(8, _svc.Settings.Workers)), 1) { Dock = DockStyle.Fill, Margin = Theme.Pad(0, 3, 10, 3) };
+            _numConcurrency = new DarkStepper(1, 32, Math.Max(1, Math.Min(32, _svc.Settings.Workers)), 1) { Dock = DockStyle.Fill, Margin = Theme.Pad(0, 3, 10, 3) };
             row1.Controls.Add(_numConcurrency, 2, 0);
 
             row1.Controls.Add(new Label { Text = "间隔(s)", ForeColor = Theme.TextSecondary, Font = Theme.FTiny, AutoSize = true, Margin = Theme.Pad(0, 9, 4, 0) }, 3, 0);
@@ -1134,7 +1134,9 @@ namespace CodexPanel
             }
 
             var opts = new Dictionary<string, object>();
-            opts["concurrency"] = _numConcurrency != null ? _numConcurrency.Value : 1;
+            int conc = _numConcurrency != null ? _numConcurrency.Value : 2;
+            opts["concurrency"] = conc;
+            opts["workers"] = conc;
             opts["delay_min"] = _numDelay.Value;
             opts["delay_max"] = _numDelay.Value + (_numDelay.Value > 0 ? 2 : 0);
             opts["circuit_breaker_limit"] = _svc.Settings.CircuitBreakerLimit;
