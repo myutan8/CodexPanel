@@ -2,9 +2,10 @@
 
 # CodexPanel
 
-**面向 Windows 的开源 Codex 本地多账号管理、防封切号与协议工具台**
+**面向 Windows 的开源 Codex 本地多账号管理、安全切号与协议工具台**
 
-[![Release](https://img.shields.io/badge/release-v1.0.0-10b981?style=flat-square)](https://github.com/myutan8/CodexPanel/releases)
+[![Release](https://img.shields.io/badge/release-v1.0.0-10b981?style=flat-square)](https://github.com/myutan8/CodexPanel/releases/latest)
+[![Download win-x64](https://img.shields.io/badge/开包即用-下载%20win--x64%20安装包-2563eb?style=flat-square&logo=windows)](https://github.com/myutan8/CodexPanel/releases/download/v1.0.0/CodexPanel-1.0.0-win-x64.zip)
 [![License: MIT](https://img.shields.io/badge/license-MIT-3b82f6?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0ea5e9?style=flat-square)](#环境要求)
 [![Build](https://img.shields.io/badge/.NET%20Framework-4.8%20(Zero--SDK)-6366f1?style=flat-square)](#方式三从源码零-sdk-构建)
@@ -12,19 +13,27 @@
 
 纯原生直连官方 Codex · 不开常驻端口 · 不搭本地反代网关 · 不改写 `config.toml` 请求路由
 
-[核心功能](#核心功能) · [技术路线与参考来源](#技术路线与参考来源) · [安装与部署](#安装与部署) · [快速上手](#快速上手与使用指南) · [导入导出兼容](#导入--导出格式兼容矩阵) · [安全边界](#安全边界与免责声明)
+**[⬇️ 开包即用：直接下载 win-x64 成品包](https://github.com/myutan8/CodexPanel/releases/download/v1.0.0/CodexPanel-1.0.0-win-x64.zip)** · [全部版本 (Releases)](https://github.com/myutan8/CodexPanel/releases/latest) · [核心功能](#核心功能) · [技术路线](#技术路线与参考来源) · [安装与部署](#安装与部署) · [快速上手](#快速上手与使用指南)
 
 </div>
 
 ---
 
+> ### 🚀 小白两步上手（开包即用 / AI 一键部署）
+>
+> - **方式 A · 开包即用（推荐）**：直接点击下载 👉 **[CodexPanel-1.0.0-win-x64.zip](https://github.com/myutan8/CodexPanel/releases/download/v1.0.0/CodexPanel-1.0.0-win-x64.zip)**（或访问 [最新 Release 页](https://github.com/myutan8/CodexPanel/releases/latest)）→ 解压后双击 **`CodexPanel-Setup.exe`** 安装（或直接双击 `CodexPanel.exe` 便携运行）即可使用，无需管理员权限。
+> - **方式 B · 交给 AI 一键部署**：如果不想自己折腾下载或 Python 环境，直接复制本仓库链接发给你的 AI 助手（Antigravity / Codex / Cursor / Claude Code 等）：
+>   ```text
+>   帮我把 https://github.com/myutan8/CodexPanel 这个项目下载并一键安装部署好（顺便帮我配好 curl_cffi 和 pyotp 依赖）
+>   ```
+
 ## 项目简介
 
 **CodexPanel** 是一款专为 OpenAI Codex（桌面端 MSIX 与官方 CLI `codex.exe`）打造的 Windows 本地多账号管理与切号工具。
 
-针对多账号使用过程中最常见的 **Refresh Token 并发刷新碰撞**、**本地中转网关导致的降智/风控**、**账号配额与订阅到期不透明** 以及 **2FA / Access Token 维护繁琐** 等痛点，CodexPanel 坚持 **「纯本地原子快照切换 + 按需一次性短进程协议助手」** 的极简架构：
+针对多账号使用过程中常见的 **Refresh Token 并发刷新碰撞**、**本地中转代理改动配置**、**账号配额与订阅到期不透明** 以及 **2FA / Access Token 维护繁琐** 等痛点，CodexPanel 坚持 **「纯本地原子快照切换 + 按需一次性短进程协议助手」** 的极简架构：
 
-- **防封防降智设计**：绝不搭建本地代理网关，不监听端口，不修改 Codex 官方直连链路；切号前自动检测运行中的 Codex 进程、优雅退出并回写最新 Refresh Token，保留 `_last.json` 一键回滚点。
+- **原生直连与凭据保护设计**：不搭建本地代理网关，不监听常驻端口，不修改 Codex 官方直连链路；切号前自动检测运行中的 Codex 进程、优雅退出并回写最新 Refresh Token，保留 `_last.json` 一键回滚点。
 - **零重型依赖与极小体积**：主程序使用 Windows 自带 `.NET Framework 4.8` 编译为单个原生 WinForms 可执行文件（`CodexPanel.exe` 约 398 KB，`CodexPanel-Setup.exe` GZip 压缩安装包约 251 KB），无需 Electron、无需 WebView2 运行时、无需管理员权限。
 - **开箱即用的现代化体验**：提供深色（Dark）/ 浅色（Light）双主题热切换、高 DPI（100%~200%）自适应、隐私脱敏模式、回收站防误删、系统托盘快速切号与多格式导入导出中心。
 
@@ -51,7 +60,7 @@
   - [3. 切换与切换并登录](#3-切换与切换并登录)
   - [4. 账号测智与一键唤醒](#4-账号测智与一键唤醒)
   - [5. 提AT / 改2fa 与离线 TOTP 工作台](#5-提at--改2fa-与离线-totp-工作台)
-  - [6. 独立 CLI 多开实例与防封自检](#6-独立-cli-多开实例与防封自检)
+  - [6. 独立 CLI 多开实例与环境自检](#6-独立-cli-多开实例与环境自检)
   - [快捷键一览](#快捷键一览)
 - [导入 / 导出格式兼容矩阵](#导入--导出格式兼容矩阵)
 - [网络代理、指纹与并发风控策略](#网络代理指纹与并发风控策略)
@@ -74,7 +83,7 @@
 | **提AT / 改2fa 工作台** | 批量粘贴或 `.txt` 导入（兼容 `----` / `:` / `\|` / Tab、自动区分代理与接码链接）；纯本地离线 **RFC 6238 6 位 TOTP 实时验证码**（点击即复制）；支持**勾选精准批处理**、**1~8 并发**、单号专属代理与**代理池轮换**、出口 IP/地区/ASN 检测、指纹自动对齐、随机抖动间隔、瞬态自动重试与 **429/CF 连续风控熔断**；换绑新 2FA 密钥实时落盘至 `twofa_history.log`；底部协议执行日志区支持**上下拖拽分隔栏自由调节高度**与导出/清空。 |
 | **全格式统一导出中心** | 双页签导出中心，覆盖官方 `auth.json` 分文件目录、Cockpit Tools 扁平 JSON 数组、Sub2API JSON、CPA JSONL、Session JSON、Agent Identity、PAT JSON、纯 `refresh_token`、纯 `access_token`、仅已换绑新 2FA 素材行与 Excel UTF-8 BOM `.csv`，支持主面板选中存档交叉匹配密码/2FA 导出。 |
 | **独立 CLI 实例多开** | 为每个账号分配独立 `CODEX_HOME`（`instances\<标签>\`），直连官方 `codex.exe`，零共享 Token 避免多开冲突，支持凭据同步状态检测、一键同步与独立启动。 |
-| **回收站与防封自检 (Doctor)** | 软删除保护（切号存档与登录/2FA 账号删除均先入 `.codex\trash\`，可按类型筛选并随时还原）；防封自检提供 0~100 综合防护评分、进程锁检查、`config.toml` 本地反代 `base_url` 劫持检测与一键安全恢复、Cockpit 残留清理及 Python 依赖自检。 |
+| **回收站与环境自检 (Doctor)** | 软删除保护（切号存档与登录/2FA 账号删除均先入 `.codex\trash\`，可按类型筛选并随时还原）；环境自检提供综合状态评估、进程锁检查、`config.toml` 本地反代 `base_url` 检查与一键恢复、Cockpit 残留清理及 Python 依赖自检。 |
 | **双主题、托盘与隐私模式** | 支持 **Dark / Light** 实时热切换、隐私脱敏模式（一键遮罩邮箱/密钥/Token 便于截图录屏）、系统托盘快捷切号与单实例唤醒。 |
 
 ---
@@ -149,7 +158,7 @@ codex-panel/
 │     ├─ Login2FaView.cs         # 提AT / 改2fa 工作台（含可拖拽日志分隔栏）
 │     ├─ InstancesView.cs        # 独立 CLI 实例多开管理
 │     ├─ TrashView.cs            # 回收站工作台
-│     ├─ DoctorView.cs           # 防封防降智健康自检
+│     ├─ DoctorView.cs           # 环境健康自检工作台
 │     └─ SettingsView.cs         # 偏好设置与安全边界
 ├─ helper/
 │  ├─ codexpanel_helper.py       # 一次性短进程协议助手（并发执行、代理池、熔断与 NDJSON 输出）
@@ -271,10 +280,10 @@ python -m pip install -U curl_cffi pyotp
 4. 换绑过程中服务端生成的候选密钥与激活密钥均会实时追加落盘至 `.codex\panel\twofa_history.log`（点击右上角 **`2FA 变更历史`** 可随时查阅与导出），避免异常中断丢密钥。
 5. 底部协议执行日志区支持**上下拖动分隔栏自由调整高度**，并支持一键导出或清空日志。
 
-### 6. 独立 CLI 多开实例与防封自检
+### 6. 独立 CLI 多开实例与环境自检
 
 - **独立实例**：从任意有效存档一键创建隔离 `CODEX_HOME` 目录（`.codex\instances\<标签>\`）并启动独立 `codex.exe` 窗口，互不抢占全局 `auth.json`。
-- **防封自检**：一键扫描当前登录态、运行进程、是否存在 `config.toml` 本地代理劫持（提供自动备份后安全注释恢复）、Cockpit 残留文件、重复身份存档与 Python 依赖状态，支持复制诊断报告。
+- **环境自检**：一键扫描当前登录态、运行进程、是否存在 `config.toml` 本地代理劫持（提供自动备份后安全注释恢复）、Cockpit 残留文件、重复身份存档与 Python 依赖状态，支持复制诊断报告。
 
 ### 快捷键一览
 
@@ -342,9 +351,9 @@ python -m pip install -U curl_cffi pyotp
 
 ## 安全边界与免责声明
 
-1. **纯本地运行承诺**：快照管理、额度读取、离线 TOTP、回收站、导出与防封自检均 100% 本地执行，零遥测、零统计上报、无后台常驻监听服务。
+1. **纯本地运行承诺**：快照管理、额度读取、离线 TOTP、回收站、导出与环境自检均 100% 本地执行，零遥测、零统计上报、无后台常驻监听服务。
 2. **仅显式操作触发外网请求**：仅当用户明确点击「OAuth 授权」「刷新配额」「账号测智」「唤醒账号」「提取 AT」「换绑 2FA」「检测出口」时，才直连 OpenAI 官方接口或所配置的代理出口。
-3. **免责声明**：本项目仅用于个人合法持有账号的本地备份、环境隔离与效率管理。请遵守 OpenAI 服务条款与当地法律法规，因违规滥用、高频并发或凭据保管不当导致的账号受限或数据损失由使用者自行承担。
+3. **免责声明**：本项目仅用于个人合法持有账号的本地备份、环境隔离与效率管理。软件内置的进程检测、频控冷却、随机间隔与熔断机制仅用于减少本地冲突与误操作，**不对账号状态或是否触发平台风控作任何保证**。请遵守 OpenAI 服务条款与当地法律法规，因违规滥用、高频并发或凭据保管不当导致的账号受限或数据损失由使用者自行承担。
 
 ---
 
