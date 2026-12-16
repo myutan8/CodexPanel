@@ -43,12 +43,12 @@ foreach ($need in @('Uninstall.cs', 'Setup.cs', 'README.md', 'INSTALL.md', 'LICE
     if (-not (Test-Path -LiteralPath (Join-Path $root $need))) { throw "缺少构建输入：$need" }
 }
 
-if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
-New-Item -ItemType Directory -Force -Path $stage | Out-Null
+$buildStage = Join-Path ([System.IO.Path]::GetTempPath()) ('codexpanel-stage-' + [System.Guid]::NewGuid().ToString('N').Substring(0, 8))
+New-Item -ItemType Directory -Force -Path $buildStage | Out-Null
 
-$appExe = Join-Path $stage 'CodexPanel.exe'
-$uninstallExe = Join-Path $stage 'Uninstall.exe'
-$setupExe = Join-Path $stage 'CodexPanel-Setup.exe'
+$appExe = Join-Path $buildStage 'CodexPanel.exe'
+$uninstallExe = Join-Path $buildStage 'Uninstall.exe'
+$setupExe = Join-Path $buildStage 'CodexPanel-Setup.exe'
 
 Write-Host ('编译 CodexPanel.exe（' + $srcFiles.Count + ' 个源码模块）...')
 & $csc /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /out:"$appExe" /win32icon:"$icon" `
@@ -107,26 +107,42 @@ try {
 }
 
 foreach ($f in @('README.md', 'INSTALL.md', 'LICENSE')) {
-    Copy-Item -LiteralPath (Join-Path $root $f) -Destination (Join-Path $stage $f) -Force
+    Copy-Item -LiteralPath (Join-Path $root $f) -Destination (Join-Path $buildStage $f) -Force
 }
-Copy-Item -LiteralPath (Join-Path $root 'helper') -Destination (Join-Path $stage 'helper') -Recurse -Force
-Get-ChildItem -LiteralPath (Join-Path $stage 'helper') -Recurse -Directory -Filter '__pycache__' -ErrorAction SilentlyContinue |
+Copy-Item -LiteralPath (Join-Path $root 'helper') -Destination (Join-Path $buildStage 'helper') -Recurse -Force
+Get-ChildItem -LiteralPath (Join-Path $buildStage 'helper') -Recurse -Directory -Filter '__pycache__' -ErrorAction SilentlyContinue |
     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-$helperTest = Join-Path $stage 'helper\test_helper.py'
+$helperTest = Join-Path $buildStage 'helper\test_helper.py'
 if (Test-Path -LiteralPath $helperTest) { Remove-Item -LiteralPath $helperTest -Force }
 
 $lines = @()
-foreach ($f in (Get-ChildItem -LiteralPath $stage -File -Recurse | Sort-Object FullName)) {
+foreach ($f in (Get-ChildItem -LiteralPath $buildStage -File -Recurse | Sort-Object FullName)) {
     if ($f.Name -eq 'SHA256SUMS.txt') { continue }
     $hash = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-    $rel = $f.FullName.Substring($stage.Length + 1).Replace('\', '/')
+    $rel = $f.FullName.Substring($buildStage.Length + 1).Replace('\', '/')
     $lines += ($hash + '  ' + $rel)
 }
-Set-Content -LiteralPath (Join-Path $stage 'SHA256SUMS.txt') -Value $lines -Encoding ASCII
+Set-Content -LiteralPath (Join-Path $buildStage 'SHA256SUMS.txt') -Value $lines -Encoding ASCII
 
 $zip = Join-Path $dist ("CodexPanel-$Version-win-x64.zip")
+New-Item -ItemType Directory -Force -Path $dist | Out-Null
 if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
-Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -Force
+Compress-Archive -Path (Join-Path $buildStage '*') -DestinationPath $zip -Force
+
+# 安全同步到 dist\CodexPanel-<Version>-win-x64（即使其中的 CodexPanel.exe 正在运行也不会误删 helper 等文件）
+New-Item -ItemType Directory -Force -Path $stage | Out-Null
+foreach ($bf in (Get-ChildItem -LiteralPath $buildStage -File -Recurse)) {
+    $rel = $bf.FullName.Substring($buildStage.Length + 1)
+    $dst = Join-Path $stage $rel
+    $dstDir = Split-Path -Parent $dst
+    if (-not (Test-Path -LiteralPath $dstDir)) { New-Item -ItemType Directory -Force -Path $dstDir | Out-Null }
+    try {
+        Copy-Item -LiteralPath $bf.FullName -Destination $dst -Force
+    } catch {
+        Write-Host ('提示：dist 目录中的 ' + $rel + ' 正在运行，已跳过覆盖（最新产物在 ' + $zip + '）') -ForegroundColor Yellow
+    }
+}
+Remove-Item -LiteralPath $buildStage -Recurse -Force -ErrorAction SilentlyContinue
 
 # 同步生成开源发布产物：release\CodexPanel-<Version>-win-x64.zip / source.zip / SHA256SUMS.txt
 $releaseDir = Join-Path $root 'release'

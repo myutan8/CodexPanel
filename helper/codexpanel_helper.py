@@ -1494,9 +1494,12 @@ def _send_codex_ping(
 
     default_chain = DEFAULT_WAKE_MODELS if prefer_cheapest else DEFAULT_INTEL_MODELS
     models_to_try = [model] if model else list(default_chain)
+    # 单一指定模型遇到临时上游错误时也允许重试 1 次
+    if len(models_to_try) == 1:
+        models_to_try = [models_to_try[0], models_to_try[0]]
     last_err = ""
     last_status = 0
-    for mdl in models_to_try:
+    for mdl_idx, mdl in enumerate(models_to_try):
         # 若携带 reasoning 被 400 拒绝，自动降级为不带 reasoning 再试一次
         attempts = [effort, ""] if effort else [""]
         for try_effort in attempts:
@@ -1574,10 +1577,20 @@ def _send_codex_ping(
                             stream_error = str(er.get("message") or er.get("code") or "").strip() or stream_error
                     reply = ("".join(text_parts) or "".join(fallback_parts)).strip()
                     if not reply and stream_error:
+                        last_err = "上游错误：" + stream_error
+                        last_status = 200
+                        low_err = stream_error.lower()
+                        is_transient_stream = any(k in low_err for k in (
+                            "our server", "server", "overloaded", "temporar", "try again",
+                            "internal", "unavailable", "bad gateway", "timeout", "high demand",
+                        ))
+                        if is_transient_stream and mdl_idx < len(models_to_try) - 1:
+                            time.sleep(0.5)
+                            break
                         return {
                             "ok": False,
                             "http_status": 200,
-                            "error": "上游错误：" + stream_error,
+                            "error": last_err,
                             "latency_ms": ms,
                         }
                     if max_reply_chars > 0:
@@ -1599,11 +1612,17 @@ def _send_codex_ping(
                 last_err = f"HTTP {r.status_code}: {err_body}"
                 if r.status_code == 400 and try_effort and "reasoning" in err_body.lower():
                     continue
+                if r.status_code in (500, 502, 503, 504) and mdl_idx < len(models_to_try) - 1:
+                    time.sleep(0.5)
+                    break
                 if r.status_code not in (400, 404):
                     return {"ok": False, "http_status": last_status, "error": last_err, "latency_ms": ms}
                 break
             except Exception as exc:
                 last_err = str(exc)
+                if mdl_idx < len(models_to_try) - 1:
+                    time.sleep(0.5)
+                    break
                 return {"ok": False, "http_status": last_status, "error": last_err, "latency_ms": 0}
     return {"ok": False, "http_status": last_status, "error": last_err or "Codex 请求失败", "latency_ms": 0}
 
@@ -2080,11 +2099,27 @@ def do_wake_accounts(req: dict) -> int:
                     wake_detail = f"唤醒失败：{ping.get('error', '')[:80]}"
                     risk = is_risk_error(wake_detail, "")
 
-            # 唤醒后立即刷新 wham/usage，拿到最新的 5h/7d 倒计时
+            # 唤醒后立即刷新 wham/usage，拿到最新的 5h/7d 倒计时（偶发超时自动重试 1 次）
             emit({"type": "stage", "index": index, "label": label, "email": email, "stage": "读取最新倒计时"})
             probe = probe_usage_and_subscription(at, acct_id, proxy=proxy, timeout=min(25.0, timeout), log=_emit_log(index, email))
-            result.update(probe)
-            result["ok"] = wake_ok and bool(probe.get("ok", True))
+            if not probe.get("ok") and probe.get("http_status") not in (401, 403, 429):
+                time.sleep(0.6)
+                probe = probe_usage_and_subscription(at, acct_id, proxy=proxy, timeout=min(25.0, timeout), log=_emit_log(index, email))
+
+            probe_ok = bool(probe.get("ok"))
+            if probe_ok:
+                result.update(probe)
+            elif not wake_ok:
+                result.update(probe)
+            else:
+                # 极简对话已成功唤醒，不让倒计时查询偶发超时把「已唤醒」误标为「唤醒失败」或污染 auth_status
+                result["auth_status"] = "ok"
+                wake_detail = f"{wake_detail} · 倒计时稍后刷新"
+
+            if wake_mode != "refresh_only":
+                result["ok"] = wake_ok
+            else:
+                result["ok"] = probe_ok or (refreshed is not None)
             result["token_refreshed"] = refreshed is not None
             result["wake_model"] = wake_model
             result["wake_detail"] = wake_detail

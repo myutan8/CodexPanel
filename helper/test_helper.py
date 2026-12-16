@@ -381,6 +381,40 @@ def main():
                       and len(wake_calls) == 2 and all(c.get("prefer_cheapest") is True and c.get("reasoning_effort") == "low" and c.get("prompt") == "hi" for c in wake_calls),
                       str(wake_calls))
 
+                # 回归测试：唤醒 ping 成功但 wham/usage 偶发失败时，绝不可误判为「唤醒失败」
+                h.probe_usage_and_subscription = lambda at, aid="", proxy="", timeout=15, log=None: {"ok": False, "auth_status": "error", "http_status": 0}
+                ev_wf = run_capture(h.do_wake_accounts, {
+                    "accounts": [{"label": "w_ok", "email": "wok@example.com", "access_token": "AT_X", "refresh_token": "rt_demo", "account_id": "acct_1"}],
+                    "options": {"wake_mode": "ping", "delay_min": 0, "delay_max": 0},
+                })
+                wf_res = [e for e in ev_wf if e.get("type") == "result"]
+                check("wake_accounts 唤醒成功但倒计时查询超时时仍返回 ok=True 且 auth_status=ok",
+                      len(wf_res) == 1 and wf_res[0].get("ok") is True and wf_res[0].get("auth_status") == "ok" and "已唤醒" in wf_res[0].get("wake_detail", ""),
+                      str(wf_res))
+
+                # 回归测试：_send_codex_ping 遇到 SSE 临时上游错误（Our servers...）时自动回退下一个低耗模型并成功
+                import curl_cffi.requests as _cffi_req
+                orig_post_ping = _cffi_req.post
+                ping_models = []
+                class _FakeResp:
+                    def __init__(self, code, text):
+                        self.status_code = code
+                        self.text = text
+                def _fake_post_fallback(url, **kw):
+                    mdl = (kw.get("json") or {}).get("model", "")
+                    ping_models.append(mdl)
+                    if len(ping_models) == 1:
+                        return _FakeResp(200, 'data: {"type":"response.failed","response":{"error":{"message":"Our servers are currently experiencing high demand"}}}\n')
+                    return _FakeResp(200, f'data: {{"type":"response.completed","response":{{"model":"{mdl}","output":[{{"content":[{{"text":"OK"}}]}}]}}}}\n')
+                try:
+                    _cffi_req.post = _fake_post_fallback
+                    pr = orig_ping("AT_X", "acct_1", prompt="hi", prefer_cheapest=True, reasoning_effort="low", timeout=5)
+                    check("_send_codex_ping 遇到 Our servers 上游抖动自动回退下一个模型并成功",
+                          pr.get("ok") is True and len(ping_models) == 2 and ping_models[0] != ping_models[1],
+                          f"models={ping_models} pr={pr}")
+                finally:
+                    _cffi_req.post = orig_post_ping
+
                 # 网络全挂时 probe_usage_and_subscription & probe_account_intelligence(pow) 必须返回 ok=False
                 import curl_cffi.requests as _cffi_req
                 orig_get, orig_post = _cffi_req.get, _cffi_req.post
