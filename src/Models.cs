@@ -318,6 +318,10 @@ namespace CodexPanel
         public string LastRebindAt = "";
         public string Note = "";
         public string LiveStage = "";
+        // 运行期实时排序状态（不落盘）：0=未执行, 1=排队中, 2=正在执行, 3=已完成
+        public int RunState;
+        public int RunStartSeq;
+        public int RunFinishSeq;
     }
 
     internal sealed class TrashItem

@@ -64,6 +64,8 @@ namespace CodexPanel
         int _doneCount;
         int _okCount;
         int _totalCount;
+        int _runSeqCounter;
+        bool _hasRunOrdering;
 
         public int AccountCount { get { return _accounts.Count; } }
         public bool IsBusy { get { return _busy; } }
@@ -332,8 +334,8 @@ namespace CodexPanel
             _btnImport.Click += delegate { ImportLines(); };
             _txtSearch = new ModernInputBox { Placeholder = "搜索邮箱 / 备注…", Dock = DockStyle.Fill, MinimumSize = Theme.Sz(90, 32), Height = Theme.S(32), Margin = Theme.Pad(0, 1, 6, 1) };
             _txtSearch.TextChanged += delegate { RefreshGridInternal(false); };
-            _cmbFilter = new DarkDropdown { Size = Theme.Sz(94, 32), Margin = Theme.Pad(0, 1, 8, 0) };
-            _cmbFilter.SetItems(new[] { "全部", "已有 AT", "未提取", "已换绑新 2FA", "失败", "Plus/Pro", "Free" }, 0);
+            _cmbFilter = new DarkDropdown { Size = Theme.Sz(108, 32), Margin = Theme.Pad(0, 1, 8, 0) };
+            _cmbFilter.SetItems(new[] { "全部", "已有 AT", "未提取", "已换绑新 2FA", "未换绑 2FA", "失败", "Plus/Pro", "Free" }, 0);
             _cmbFilter.SelectedIndexChanged += delegate { RefreshGridInternal(false); };
 
             var barRight = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = false, BackColor = Theme.BgCanvas, Padding = new Padding(0), Margin = new Padding(0) };
@@ -766,24 +768,43 @@ namespace CodexPanel
 
         public void RefreshGrid() { RefreshGridInternal(true); }
 
+        static bool IsAccountRebound(LoginAccount a)
+        {
+            if (a == null) return false;
+            return !string.IsNullOrEmpty(a.LastRebindAt) || (a.Message ?? "").IndexOf("换绑成功", StringComparison.Ordinal) >= 0;
+        }
+
+        static int RunSortBucket(LoginAccount a)
+        {
+            if (a == null) return 3;
+            if (a.RunState == 2) return 0; // 正在执行中
+            if (a.RunState == 3) return 1; // 已执行完成（按完成时间倒序：上一批执行好紧跟在执行中下方）
+            if (a.RunState == 1) return 2; // 排队中
+            return 3;                      // 未执行
+        }
+
         void RefreshGridInternal(bool notify)
         {
             string kw = (_txtSearch.Text ?? "").Trim().ToLowerInvariant();
             int mode = _cmbFilter.SelectedIndex;
             _filtered.Clear();
 
-            foreach (var a in _accounts)
+            var origIdx = new Dictionary<LoginAccount, int>(_accounts.Count);
+            for (int idx = 0; idx < _accounts.Count; idx++)
             {
+                var a = _accounts[idx];
+                origIdx[a] = idx;
                 if (mode == 1 && string.IsNullOrEmpty(a.AccessToken)) continue;
                 if (mode == 2 && !string.IsNullOrEmpty(a.AccessToken)) continue;
-                if (mode == 3 && string.IsNullOrEmpty(a.LastRebindAt) && (a.Message ?? "").IndexOf("换绑成功", StringComparison.Ordinal) < 0) continue;
-                if (mode == 4 && (a.Message ?? "").IndexOf("失败", StringComparison.Ordinal) < 0) continue;
-                if (mode == 5)
+                if (mode == 3 && !IsAccountRebound(a)) continue;
+                if (mode == 4 && IsAccountRebound(a)) continue;
+                if (mode == 5 && (a.Message ?? "").IndexOf("失败", StringComparison.Ordinal) < 0) continue;
+                if (mode == 6)
                 {
                     string p = (a.Plan ?? "").ToLowerInvariant();
                     if (p != "plus" && p != "pro" && p != "team") continue;
                 }
-                if (mode == 6)
+                if (mode == 7)
                 {
                     string p = (a.Plan ?? "").ToLowerInvariant();
                     if (p != "free") continue;
@@ -794,6 +815,29 @@ namespace CodexPanel
                     if (hay.IndexOf(kw, StringComparison.Ordinal) < 0) continue;
                 }
                 _filtered.Add(a);
+            }
+
+            if (_hasRunOrdering && _filtered.Count > 1)
+            {
+                _filtered.Sort(delegate(LoginAccount x, LoginAccount y)
+                {
+                    int bx = RunSortBucket(x), by = RunSortBucket(y);
+                    if (bx != by) return bx.CompareTo(by);
+                    if (bx == 0)
+                    {
+                        int c = x.RunStartSeq.CompareTo(y.RunStartSeq);
+                        if (c != 0) return c;
+                    }
+                    else if (bx == 1)
+                    {
+                        // 最新完成的一批紧排在「正在执行中」下方，再往下依次为更早完成的批次
+                        int c = y.RunFinishSeq.CompareTo(x.RunFinishSeq);
+                        if (c != 0) return c;
+                    }
+                    int ix = origIdx.ContainsKey(x) ? origIdx[x] : 0;
+                    int iy = origIdx.ContainsKey(y) ? origIdx[y] : 0;
+                    return ix.CompareTo(iy);
+                });
             }
 
             var validEmails = new HashSet<string>(_accounts.Select(x => x.Email ?? ""), StringComparer.OrdinalIgnoreCase);
@@ -836,7 +880,11 @@ namespace CodexPanel
         static string FormatStatusText(LoginAccount a)
         {
             if (a == null) return "";
-            string statusText = !string.IsNullOrEmpty(a.LiveStage) ? ("⟳ " + a.LiveStage) : (a.Message ?? "");
+            string statusText;
+            if (!string.IsNullOrEmpty(a.LiveStage))
+                statusText = (a.RunState == 1 ? "⏳ " : "⟳ ") + a.LiveStage;
+            else
+                statusText = a.Message ?? "";
             if (!string.IsNullOrEmpty(a.LastRebindAt) && statusText.IndexOf("换绑", StringComparison.Ordinal) < 0)
                 statusText = "✓新2FA · " + statusText;
             if (!string.IsNullOrEmpty(a.Note)) statusText = "[" + Trunc(a.Note, 16) + "] " + statusText;
@@ -948,7 +996,9 @@ namespace CodexPanel
             else if (e.ColumnIndex == 7)
             {
                 string msg = a.LiveStage.Length > 0 ? a.LiveStage : (a.Message ?? "");
-                if (a.LiveStage.Length > 0) e.CellStyle.ForeColor = Theme.Sky;
+                if (a.RunState == 2) e.CellStyle.ForeColor = Theme.Sky;
+                else if (a.RunState == 1) e.CellStyle.ForeColor = Theme.TextMuted;
+                else if (a.LiveStage.Length > 0) e.CellStyle.ForeColor = Theme.Sky;
                 else if (msg.IndexOf("失败", StringComparison.Ordinal) >= 0 || msg.IndexOf("熔断", StringComparison.Ordinal) >= 0) e.CellStyle.ForeColor = Theme.Red;
                 else if (msg.IndexOf("成功", StringComparison.Ordinal) >= 0 || msg.IndexOf("已提取", StringComparison.Ordinal) >= 0 || msg.IndexOf("转存", StringComparison.Ordinal) >= 0) e.CellStyle.ForeColor = Theme.Emerald;
                 else e.CellStyle.ForeColor = Theme.Amber;
@@ -1238,8 +1288,9 @@ namespace CodexPanel
             m.Items.Add("导出纯 AT（每行一条 access_token .txt）", null, delegate { ExportMaterialFormat("mat_at_only", "txt", "codexpanel_at_"); });
             m.Items.Add("导出 AT：Session JSON（accessToken / authProvider）", null, delegate { ExportMaterialFormat("mat_session_json", "json", "codexpanel_at_session_"); });
             m.Items.Add("导出 AT：Cockpit Tools（扁平 JSON · 仅含 AT 无 RT）", null, delegate { ExportMaterialFormat("mat_cockpit_json", "json", "codexpanel_at_cockpit_"); });
-            m.Items.Add("导出 AT：sub2api 格式（仅含 AT）", null, delegate { ExportMaterialFormat("mat_sub2api_json", "json", "codexpanel_at_sub2api_"); });
-            m.Items.Add("导出 AT：cpa 格式（JSONL · 仅含 AT）", null, delegate { ExportMaterialFormat("mat_cpa_jsonl", "jsonl", "codexpanel_at_cpa_"); });
+            m.Items.Add("导出 AT：sub2api 标准导入包（sub2api-data v1 · 仅含 AT）", null, delegate { ExportMaterialFormat("mat_sub2api_json", "json", "codexpanel_at_sub2api_"); });
+            m.Items.Add("导出 AT：CPA / CLIProxyAPI（JSON · 仅含 AT）", null, delegate { ExportMaterialFormat("mat_cpa_json", "json", "codexpanel_at_cpa_"); });
+            m.Items.Add("导出 AT：CPA 格式（JSONL · 仅含 AT）", null, delegate { ExportMaterialFormat("mat_cpa_jsonl", "jsonl", "codexpanel_at_cpa_"); });
             m.Items.Add(new ToolStripSeparator());
             m.Items.Add("导出新 2FA 素材（仅已换绑：邮箱----密码----新2FA）", null, delegate { ExportMaterialFormat("mat_rebound", "txt", "codexpanel_new2fa_"); });
             m.Items.Add("导出纯素材（邮箱----密码----最新2FA）", null, delegate { ExportMaterialFormat("mat_basic", "txt", "codexpanel_accounts_"); });
@@ -1254,7 +1305,7 @@ namespace CodexPanel
             Func<LoginAccount, bool> pred = null;
             if (formatKey == "mat_rebound")
                 pred = a => !string.IsNullOrEmpty(a.LastRebindAt) || (a.Message ?? "").IndexOf("换绑成功", StringComparison.Ordinal) >= 0;
-            else if (formatKey == "mat_at_only" || formatKey == "mat_session_json" || formatKey == "mat_cockpit_json" || formatKey == "mat_sub2api_json" || formatKey == "mat_cpa_jsonl")
+            else if (formatKey == "mat_at_only" || formatKey == "mat_session_json" || formatKey == "mat_cockpit_json" || formatKey == "mat_sub2api_json" || formatKey == "mat_cpa_json" || formatKey == "mat_cpa_jsonl")
                 pred = a => !string.IsNullOrEmpty(a.AccessToken);
 
             var list = CopyOrExportTargets(pred != null, pred);
@@ -1326,9 +1377,19 @@ namespace CodexPanel
             _lastRebindLines.Clear();
             _confirmedThisRun.Clear();
             _runOldSecrets.Clear();
+            _runSeqCounter = 0;
+            _hasRunOrdering = true;
+            foreach (var a in _accounts)
+            {
+                a.LiveStage = "";
+                a.RunState = 0;
+                a.RunStartSeq = 0;
+                a.RunFinishSeq = 0;
+            }
             foreach (var a in usable)
             {
                 _runOldSecrets[a.Email] = a.TotpSecret ?? "";
+                a.RunState = 1;
                 a.LiveStage = "排队中";
             }
 
@@ -1451,7 +1512,11 @@ namespace CodexPanel
                 lock (_lock) { _proc = null; }
                 Ui(delegate
                 {
-                    foreach (var a in _accounts) a.LiveStage = "";
+                    foreach (var a in _accounts)
+                    {
+                        a.LiveStage = "";
+                        if (a.RunState == 1 || a.RunState == 2) a.RunState = 0;
+                    }
                     SetBusy(false);
                     RefreshGrid();
                     if (op == "rebind_2fa" && _lastRebindLines.Count > 0)
@@ -1506,7 +1571,21 @@ namespace CodexPanel
                 Ui(delegate
                 {
                     var a = _accounts.FirstOrDefault(x => string.Equals(x.Email, em, StringComparison.OrdinalIgnoreCase));
-                    if (a != null) { a.LiveStage = stage; UpdateLiveStageInGrid(a); }
+                    if (a != null)
+                    {
+                        bool becameActive = a.RunState != 2;
+                        a.LiveStage = stage;
+                        if (becameActive)
+                        {
+                            a.RunState = 2;
+                            a.RunStartSeq = ++_runSeqCounter;
+                            RefreshGridInternal(false);
+                        }
+                        else
+                        {
+                            UpdateLiveStageInGrid(a);
+                        }
+                    }
                     _progress.SetProgress(_doneCount, Math.Max(1, _totalCount),
                         "处理中 (" + Math.Min(_totalCount, _doneCount + 1) + "/" + _totalCount + ") · " + PrivacyHelper.MaskEmail(em, _svc.Settings.PrivacyMode) + " · " + stage, false);
                 });
@@ -1577,6 +1656,8 @@ namespace CodexPanel
             bool ok = CodexService.BoolVal(d, "ok", false);
             var a = EnsureAccount(email);
             a.LiveStage = "";
+            a.RunState = 3;
+            a.RunFinishSeq = ++_runSeqCounter;
             _doneCount++;
             if (ok) _okCount++;
 

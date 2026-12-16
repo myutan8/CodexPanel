@@ -35,10 +35,12 @@ namespace CodexPanel
         {
             "Cockpit Tools（扁平 JSON 数组）",
             "官方 auth.json（按标签分文件目录）",
-            "sub2api 格式（{\"accounts\":[...]}）",
-            "cpa 格式（每行一条 JSONL）",
+            "sub2api 标准导入包（sub2api-data v1，直接导入后台）",
+            "CPA / CLIProxyAPI（按账号分文件 .json 目录，推荐）",
+            "CPA / CLIProxyAPI（JSON 单文件 / 数组）",
+            "CPA 格式（每行一条 JSONL）",
             "Session JSON（accessToken / authProvider）",
-            "Agent Identity JSON（auth_mode=agentIdentity）",
+            "Agent Identity JSON（兼容封装格式）",
             "Personal Access Token JSON（personal_access_token）",
             "Refresh Token JSON（{\"refresh_token\":...}）",
             "纯 refresh_token 清单（每行 rt_...）",
@@ -46,7 +48,7 @@ namespace CodexPanel
         };
         static readonly string[] AuthKeys = new[]
         {
-            "cockpit", "official_dir", "sub2api", "cpa_jsonl", "session_json", "agent_identity", "pat_json", "refresh_token_json", "refresh_tokens", "access_tokens"
+            "cockpit", "official_dir", "sub2api", "cpa_dir", "cpa_json", "cpa_jsonl", "session_json", "agent_identity", "pat_json", "refresh_token_json", "refresh_tokens", "access_tokens"
         };
 
         static readonly string[] MaterialFormats = new[]
@@ -58,14 +60,15 @@ namespace CodexPanel
             "带专属代理素材行（邮箱----密码----2FA----代理）",
             "导出 AT：Cockpit Tools（扁平 JSON 数组）",
             "导出 AT：Session JSON（accessToken 格式）",
-            "导出 AT：sub2api 格式（{\"accounts\":[...]}）",
-            "导出 AT：cpa 格式（JSONL）",
+            "导出 AT：sub2api 标准导入包（sub2api-data v1 · 仅含 AT）",
+            "导出 AT：CPA / CLIProxyAPI（JSON · 仅含 AT）",
+            "导出 AT：CPA 格式（JSONL · 仅含 AT）",
             "导出 AT：Personal Access Token JSON",
             "Excel CSV 表格（UTF-8 BOM，含换绑时间）"
         };
         static readonly string[] MaterialKeys = new[]
         {
-            "mat_at_only", "mat_rebound", "mat_basic", "mat_with_at", "mat_with_proxy", "mat_cockpit_json", "mat_session_json", "mat_sub2api_json", "mat_cpa_jsonl", "mat_pat_json", "mat_csv"
+            "mat_at_only", "mat_rebound", "mat_basic", "mat_with_at", "mat_with_proxy", "mat_cockpit_json", "mat_session_json", "mat_sub2api_json", "mat_cpa_json", "mat_cpa_jsonl", "mat_pat_json", "mat_csv"
         };
 
         public ExportDialog(CodexService svc, int initialTab,
@@ -283,7 +286,9 @@ namespace CodexPanel
                 if (_selectedLogins.Count > 0) scopes.Add("当前勾选 / 匹配邮箱（" + _selectedLogins.Count + " 个）");
                 scopes.Add("全部登录 / 2FA 账号（" + _allLogins.Count + " 个）");
                 scopes.Add("仅已提取 AT 的账号（" + _allLogins.Count(a => !string.IsNullOrEmpty(a.AccessToken)) + " 个）");
-                scopes.Add("仅已换绑新 2FA 的账号（" + _allLogins.Count(a => !string.IsNullOrEmpty(a.LastRebindAt) || (a.Message ?? "").IndexOf("换绑成功", StringComparison.Ordinal) >= 0) + " 个）");
+                int reboundCnt = _allLogins.Count(a => !string.IsNullOrEmpty(a.LastRebindAt) || (a.Message ?? "").IndexOf("换绑成功", StringComparison.Ordinal) >= 0);
+                scopes.Add("仅已换绑新 2FA 的账号（" + reboundCnt + " 个）");
+                scopes.Add("仅未换绑 2FA 的账号（" + (_allLogins.Count - reboundCnt) + " 个）");
                 _cmbScope.SetItems(scopes, 0);
                 _cmbFormat.SetItems(MaterialFormats, 0);
             }
@@ -308,6 +313,7 @@ namespace CodexPanel
             int offset = hasSel ? idx - 1 : idx;
             if (offset == 1) return _allLogins.Where(a => !string.IsNullOrEmpty(a.AccessToken)).ToList();
             if (offset == 2) return _allLogins.Where(a => !string.IsNullOrEmpty(a.LastRebindAt) || (a.Message ?? "").IndexOf("换绑成功", StringComparison.Ordinal) >= 0).ToList();
+            if (offset == 3) return _allLogins.Where(a => string.IsNullOrEmpty(a.LastRebindAt) && (a.Message ?? "").IndexOf("换绑成功", StringComparison.Ordinal) < 0).ToList();
             return _allLogins;
         }
 
@@ -325,15 +331,18 @@ namespace CodexPanel
             {
                 var snaps = ActiveSnapshots();
                 _cachedCount = snaps.Count;
-                if (key == "official_dir")
+                if (key == "official_dir" || key == "cpa_dir")
                 {
-                    _lblDesc.Text = "会在目标目录下创建带时间戳的子目录，逐个复制为官方标准 <标签>.json 文件。";
+                    bool isCpa = key == "cpa_dir";
+                    _lblDesc.Text = isCpa
+                        ? "严格按 CLIProxyAPI（CPA）官方规范，在目标目录下为每个账号生成独立 <标签>.json 文件（可直接放入 auth-dir）。"
+                        : "会在目标目录下创建带时间戳的子目录，逐个复制为官方标准 <标签>.json 文件。";
                     _btnCopy.Enabled = false;
                     _btnSave.Text = "选择导出目录…";
                     var sb = new StringBuilder();
                     foreach (var a in snaps) sb.AppendLine("  • " + a.Label + ".json   (" + a.EmailText + " · " + a.PlanText + ")");
                     _cachedOutput = sb.ToString();
-                    _lblSummary.Text = "待导出文件清单（共 " + snaps.Count + " 个官方 auth.json 存档）：";
+                    _lblSummary.Text = "待导出文件清单（共 " + snaps.Count + (isCpa ? " 个 CLIProxyAPI auth-dir JSON 文件）：" : " 个官方 auth.json 存档）：");
                     _txtPreview.Text = snaps.Count > 0 ? _cachedOutput : "（当前范围下没有可导出的切号存档）";
                 }
                 else
@@ -341,15 +350,16 @@ namespace CodexPanel
                     _btnCopy.Enabled = snaps.Count > 0;
                     _btnSave.Text = "导出到文件…";
                     _cachedOutput = _svc.ExportBundleJson(snaps, key);
-                    _lblDesc.Text = key == "sub2api" ? "兼容 Sub2API 批量导入（{\"accounts\":[...]}，credentials 含 access_token / id_token / refresh_token / account_id / email）。"
+                    _lblDesc.Text = key == "sub2api" ? "严格兼容 Wei-Shaw/sub2api 标准导入格式（type=sub2api-data, version=1, proxies=[], platform=openai, type=oauth, chatgpt_account_id / client_id / expires_at）。"
                         : (key == "cockpit" ? "兼容 Cockpit Tools 标准扁平 JSON 数组（id_token / access_token / refresh_token / account_id / last_refresh / email / type=codex / expired / tags / account_name / account_structure / group）。"
+                        : (key == "cpa_json" ? "严格兼容 CLIProxyAPI（CPA）官方字段（type=codex / id_token / access_token / refresh_token / account_id / last_refresh / email / expired / plan_type）；单号输出单对象，多号输出数组。"
+                        : (key == "cpa_jsonl" ? "每行一条紧凑 JSON，字段与 CLIProxyAPI（CPA）官方规范完全一致（含 expired 与 plan_type）。"
                         : (key == "session_json" ? "标准 Session JSON（user.email / account.id / accessToken / authProvider=openai）。"
                         : (key == "pat_json" ? "个人访问令牌 JSON（personal_access_token / account_id）。"
                         : (key == "refresh_token_json" ? "Refresh Token JSON 对象（{\"refresh_token\":\"rt_...\"}）。"
-                        : (key == "agent_identity" ? "兼容 auth_mode = agentIdentity 授权数组格式。"
-                        : (key == "cpa_jsonl" ? "每行一条扁平 JSON（含 type=codex 与全部 Token 字段）。"
+                        : (key == "agent_identity" ? "兼容封装格式（auth_mode=agentIdentity + tokens，便于通用工具解析导入）。"
                         : (key == "refresh_tokens" ? "每行一条裸 refresh_token，可直接用于批量换取或迁移。"
-                        : "每行一条纯 access_token（不含邮箱前缀），可直接粘贴导入。")))))));
+                        : "每行一条纯 access_token（不含邮箱前缀），可直接粘贴导入。"))))))));
                     _lblSummary.Text = "内容预览（共 " + snaps.Count + " 个账号 · " + _cachedOutput.Length + " 字符）：";
                     _txtPreview.Text = _cachedOutput.Length > 12000 ? (_cachedOutput.Substring(0, 12000) + "\r\n…（预览已截断，复制/导出将包含完整内容）") : _cachedOutput;
                 }
@@ -361,7 +371,7 @@ namespace CodexPanel
                 _cachedOutput = CodexService.ExportLoginMaterials(logins, key, out cnt);
                 _cachedCount = cnt;
                 _btnCopy.Enabled = cnt > 0;
-                bool isJson = key == "mat_cockpit_json" || key == "mat_session_json" || key == "mat_sub2api_json" || key == "mat_pat_json";
+                bool isJson = key == "mat_cockpit_json" || key == "mat_session_json" || key == "mat_sub2api_json" || key == "mat_cpa_json" || key == "mat_pat_json";
                 _btnSave.Text = key == "mat_csv" ? "导出 CSV 文件…" : (isJson ? "导出 JSON 文件…" : (key == "mat_cpa_jsonl" ? "导出 JSONL 文件…" : "导出 TXT 文件…"));
                 _lblDesc.Text = key == "mat_at_only"
                     ? "仅导出纯 access_token（每行一条，不含邮箱前缀），方便直接粘贴到任意支持 AT 导入的工具。"
@@ -369,11 +379,12 @@ namespace CodexPanel
                     ? "仅导出已完成 2FA 换绑的账号（自动写入最新 2FA 密钥：邮箱----密码----新2FA）。"
                     : (key == "mat_session_json" ? "将已提取的 AT 导出为标准 Session JSON（含 user.email / account.id / accessToken / authProvider）。"
                     : (key == "mat_cockpit_json" ? "将已提取的 AT 导出为 Cockpit Tools 扁平 JSON 数组（仅含 AT；id_token / refresh_token 为空，完整账号请用「导出授权文件」中的 Cockpit 格式）。"
-                    : (key == "mat_sub2api_json" ? "将已提取的 AT 导出为 Sub2API 格式 JSON。"
-                    : (key == "mat_cpa_jsonl" ? "将已提取的 AT 导出为 CPA 扁平 JSONL。"
+                    : (key == "mat_sub2api_json" ? "严格兼容 Sub2API sub2api-data v1 导入包（type=oauth，无 RT 自动附带 expires_at + auto_pause_on_expired=true）。"
+                    : (key == "mat_cpa_json" ? "按 CLIProxyAPI（CPA）官方字段导出 JSON（含 expired / plan_type；仅含 AT 无 RT，完整账号请用「导出授权文件」）。"
+                    : (key == "mat_cpa_jsonl" ? "按 CLIProxyAPI（CPA）官方字段导出 JSONL（含 expired / plan_type；仅含 AT 无 RT）。"
                     : (key == "mat_pat_json" ? "将已提取的 AT 导出为 personal_access_token JSON。"
                     : (key == "mat_csv" ? "带 UTF-8 BOM 的标准 CSV 表格，Excel 双击打开不乱码，包含邮箱/密码/最新2FA/换绑时间/AT/代理。"
-                    : "标准文本行格式（始终包含最新 2FA 密钥），可直接粘贴导入或备份。")))))));
+                    : "标准文本行格式（始终包含最新 2FA 密钥），可直接粘贴导入或备份。"))))))));
                 _lblSummary.Text = "内容预览（共 " + cnt + " 条素材记录）：";
                 _txtPreview.Text = cnt > 0
                     ? (_cachedOutput.Length > 12000 ? (_cachedOutput.Substring(0, 12000) + "\r\n…（预览已截断）") : _cachedOutput)
@@ -412,26 +423,37 @@ namespace CodexPanel
                 return;
             }
 
-            if (_tab == 0 && key == "official_dir")
+            if (_tab == 0 && (key == "official_dir" || key == "cpa_dir"))
             {
-                using (var dlg = new FolderBrowserDialog { Description = "选择导出目录（将新建带时间戳的子目录存放官方 auth.json 文件）" })
+                bool isCpa = key == "cpa_dir";
+                using (var dlg = new FolderBrowserDialog { Description = isCpa ? "选择导出目录（将新建带时间戳的子目录存放 CLIProxyAPI 分账号 .json 文件）" : "选择导出目录（将新建带时间戳的子目录存放官方 auth.json 文件）" })
                 {
                     if (dlg.ShowDialog(this) != DialogResult.OK) return;
                     try
                     {
-                        string sub = Path.Combine(dlg.SelectedPath, "CodexPanel-export-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"));
-                        Directory.CreateDirectory(sub);
+                        string prefix = isCpa ? "CodexPanel-cpa-" : "CodexPanel-export-";
+                        string sub = Path.Combine(dlg.SelectedPath, prefix + DateTime.Now.ToString("yyyyMMdd-HHmmss"));
                         int n = 0;
-                        foreach (var a in ActiveSnapshots())
+                        if (isCpa)
                         {
-                            if (File.Exists(a.FilePath))
-                            {
-                                File.Copy(a.FilePath, Path.Combine(sub, Path.GetFileName(a.FilePath)), true);
-                                n++;
-                            }
+                            _svc.ExportCpaFolder(ActiveSnapshots(), sub, out n);
+                            MessageBox.Show(this, "已导出 " + n + " 个 CLIProxyAPI（CPA）账号文件到：\n" + sub + "\n\n可直接复制到 CLIProxyAPI 的 auth-dir 目录中使用。", "导出完成",
+                                MessageBoxButtons.OK, MessageBoxIcon.Information);
                         }
-                        MessageBox.Show(this, "已导出 " + n + " 个官方 auth.json 存档到：\n" + sub, "导出完成",
-                            MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        else
+                        {
+                            Directory.CreateDirectory(sub);
+                            foreach (var a in ActiveSnapshots())
+                            {
+                                if (File.Exists(a.FilePath))
+                                {
+                                    File.Copy(a.FilePath, Path.Combine(sub, Path.GetFileName(a.FilePath)), true);
+                                    n++;
+                                }
+                            }
+                            MessageBox.Show(this, "已导出 " + n + " 个官方 auth.json 存档到：\n" + sub, "导出完成",
+                                MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        }
                         Close();
                     }
                     catch (Exception ex) { MessageBox.Show(this, "导出失败：" + ex.Message, "导出中心", MessageBoxButtons.OK, MessageBoxIcon.Error); }
@@ -439,8 +461,8 @@ namespace CodexPanel
                 return;
             }
 
-            string ext = (key == "cockpit" || key == "sub2api" || key == "agent_identity" || key == "session_json" || key == "pat_json" || key == "refresh_token_json" ||
-                          key == "mat_cockpit_json" || key == "mat_session_json" || key == "mat_sub2api_json" || key == "mat_pat_json") ? "json"
+            string ext = (key == "cockpit" || key == "sub2api" || key == "cpa_json" || key == "agent_identity" || key == "session_json" || key == "pat_json" || key == "refresh_token_json" ||
+                          key == "mat_cockpit_json" || key == "mat_session_json" || key == "mat_sub2api_json" || key == "mat_cpa_json" || key == "mat_pat_json") ? "json"
                 : ((key == "cpa_jsonl" || key == "mat_cpa_jsonl") ? "jsonl" : (key == "mat_csv" ? "csv" : "txt"));
             string filter = ext == "json" ? "JSON 文件 (*.json)|*.json"
                 : (ext == "jsonl" ? "JSON Lines (*.jsonl)|*.jsonl"

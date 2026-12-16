@@ -80,8 +80,8 @@
 | **三合一万能导入 & 无痕 OAuth** | ① **无痕浏览器 OAuth 授权**：自动拉起 Chrome 无痕 / Edge InPrivate 完成官方 Codex PKCE 登录并一次性监听回调，防 Cookie 串号；② **账号密码 + 2FA 协议批量登录**：直出完整可切号 `auth.json` 并附带配额与订阅到期；③ **万能粘贴 / 文件导入**：自动识别官方 `auth.json`、Cockpit Tools、Sub2API、CPA、Session JSON、Agent Identity、`at-...` 与纯 `refresh_token`。 |
 | **双模式安全切号** | 工具栏、表格右键及系统托盘均区分 **「切换」**（仅原子替换 `auth.json`，不重启客户端）与 **「切换并登录」**（优雅关闭 Codex → 回写旧号最新 RT → 原子切换 → 自动识别 MSIX 桌面端或 CLI 立即启动登录）；支持一键回滚到 `_last.json` 与智能推荐安全切号。 |
 | **账号测智 & 一键唤醒工作台** | ① **账号测智**：自动同步本机 `%CODEX_HOME%\models_cache.json` 模型目录与对应推理强度挡位（`low` / `medium` / `high` / `xhigh` / `max` / `ultra` / `persistent`），支持 **1~8 并发实测**，内置 **鹈鹕骑车 SVG 测图**（实时矢量预览 + 浏览器多号画廊对比）、**逻辑推理盲测（不变量自动判卷）**、**自定义 Prompt** 与 **零额度 Sentinel PoW 快筛**；② **唤醒账号**：默认自动选用**最低消耗模型（`gpt-5.6-luna` → `gpt-6-luna`）+ `low` 强度发 `"hi"`** 提前开启 5h 倒计时，支持 **1~8 并发唤醒**、自动续期与仅 Token 保活。 |
-| **提AT / 改2fa 工作台** | 批量粘贴或 `.txt` 导入（兼容 `----` / `:` / `\|` / Tab、自动区分代理与接码链接）；纯本地离线 **RFC 6238 6 位 TOTP 实时验证码**（点击即复制）；支持**勾选精准批处理**、**1~8 并发**、单号专属代理与**代理池轮换**、出口 IP/地区/ASN 检测、指纹自动对齐、随机抖动间隔、瞬态自动重试与 **429/CF 连续风控熔断**；换绑新 2FA 密钥实时落盘至 `twofa_history.log`；底部协议执行日志区支持**上下拖拽分隔栏自由调节高度**与导出/清空。 |
-| **全格式统一导出中心** | 双页签导出中心，覆盖官方 `auth.json` 分文件目录、Cockpit Tools 扁平 JSON 数组、Sub2API JSON、CPA JSONL、Session JSON、Agent Identity、PAT JSON、纯 `refresh_token`、纯 `access_token`、仅已换绑新 2FA 素材行与 Excel UTF-8 BOM `.csv`，支持主面板选中存档交叉匹配密码/2FA 导出。 |
+| **提AT / 改2fa 工作台** | 批量粘贴或 `.txt` 导入（兼容 `----` / `:` / `\|` / Tab、自动区分代理与接码链接）；纯本地离线 **RFC 6238 6 位 TOTP 实时验证码**（点击即复制）；支持按「已有 AT / 未提取 / 已换绑新 2FA / 未换绑 2FA / 失败 / 套餐」精准筛选、**勾选精准批处理**、**执行期实时队列置顶排序（正在执行中 → 最新完成批次 → 排队中 / 未执行）**、**1~8 并发**、单号专属代理与**代理池轮换**、出口 IP/地区/ASN 检测、指纹自动对齐、随机抖动间隔、瞬态自动重试与 **429/CF 连续风控熔断**；换绑新 2FA 密钥实时落盘至 `twofa_history.log`；底部协议执行日志区支持**上下拖拽分隔栏自由调节高度**与导出/清空。 |
+| **全格式统一导出中心** | 双页签导出中心，覆盖官方 `auth.json` 分文件目录、Cockpit Tools 扁平 JSON 数组、**Sub2API 标准导入包（`sub2api-data` v1）**、**CPA / CLIProxyAPI（分账号 `.json` 目录 / JSON / JSONL）**、Session JSON、Agent Identity、PAT JSON、纯 `refresh_token`、纯 `access_token`、仅已换绑新 2FA 素材行与 Excel UTF-8 BOM `.csv`，支持主面板选中存档交叉匹配密码/2FA 导出。 |
 | **独立 CLI 实例多开** | 为每个账号分配独立 `CODEX_HOME`（`instances\<标签>\`），直连官方 `codex.exe`，零共享 Token 避免多开冲突，支持凭据同步状态检测、一键同步与独立启动。 |
 | **回收站与环境自检 (Doctor)** | 软删除保护（切号存档与登录/2FA 账号删除均先入 `.codex\trash\`，可按类型筛选并随时还原）；环境自检提供综合状态评估、进程锁检查、`config.toml` 本地反代 `base_url` 检查与一键恢复、Cockpit 残留清理及 Python 依赖自检。 |
 | **双主题、托盘与隐私模式** | 支持 **Dark / Light** 实时热切换、隐私脱敏模式（一键遮罩邮箱/密钥/Token 便于截图录屏）、系统托盘快捷切号与单实例唤醒。 |
@@ -128,8 +128,8 @@ flowchart LR
 本项目在交互设计、格式生态与底层协议实现上参考或集成了以下开源项目与业界标准：
 
 1. **Cockpit Tools**：参考了其「无痕浏览器 OAuth 授权」「切号后立即重启并登录客户端」的工作流体验，并在导入/导出中心完整兼容 Cockpit Tools 标准扁平 JSON 数组格式（同时兼容旧版嵌套格式导入）。
-2. **Sub2API**：参考了其高信息密度的账号总览视觉排版（双行剩余额度进度条、刷新倒计时、会员到期预警与授权状态徽章）及 `{"accounts":[...]}` 批量导入导出规范。
-3. **CPA（Codex Proxy / Account JSONL）**：兼容单行扁平 JSONL 账号导入与导出格式，方便在不同管理工具之间无损迁移账号资产。
+2. **Sub2API**：参考了其高信息密度的账号总览视觉排版（双行剩余额度进度条、刷新倒计时、会员到期预警与授权状态徽章），并严格对齐 `Wei-Shaw/sub2api` 的 `sub2api-data` v1 导入导出协议（`proxies` / `platform=openai` / `type=oauth` / `chatgpt_account_id` / `client_id` / `expires_at`）。
+3. **CPA（CLIProxyAPI）**：严格对齐 `router-for-me/CLIProxyAPI` 的 Codex `auth-dir` JSON 规范（`type=codex` / `id_token` / `access_token` / `refresh_token` / `account_id` / `last_refresh` / `email` / `expired` / `plan_type`），支持按账号分文件目录、JSON 单文件/数组与 JSONL 导出。
 4. **[gpt-2fa-porter](helper/gpt2fa/LICENSE)（MIT License）**：`helper/gpt2fa/` 下的浏览器指纹画像、Sentinel 校验、协议登录与在线 TOTP 2FA 换绑核心引擎来源于 `gpt-2fa-porter`（`Copyright (c) 2026 maile456`），完整保留原始 MIT 许可证文件。
 5. **Simon Willison — *Pelican Riding a Bicycle* SVG Benchmark**：账号测智模块内置的「鹈鹕骑车 SVG 测图」灵感来源于业界广泛用于直观检验前沿模型绘图与空间推理能力的经典基准提示词，结合本地矢量渲染与浏览器画廊实现多账号横向目视对比。
 6. **开放标准与官方客户端规范**：
@@ -305,8 +305,8 @@ python -m pip install -U curl_cffi pyotp
 |---|:---:|:---:|---|
 | 官方 `auth.json`（单文件 / 文件夹） | ✅ | ✅ | 标准三件套（`id_token` / `access_token` / `refresh_token`），可直接切号 |
 | Cockpit Tools 扁平 JSON 数组 | ✅ | ✅ | 完整字段含 `type=codex`、`expired`、`tags`、`account_name`、`account_structure`（同时兼容旧版嵌套 Cockpit 导入） |
-| Sub2API JSON（`{"accounts":[...]}`） | ✅ | ✅ | `platform=openai`、`type=oauth`、`credentials` 完整字段 |
-| CPA JSONL（单行扁平 JSON） | ✅ | ✅ | 每行一条 `.jsonl`，适合批量管道处理 |
+| Sub2API 标准导入包（`sub2api-data` v1） | ✅ | ✅ | 严格对齐 `Wei-Shaw/sub2api`：`type=sub2api-data`、`version=1`、`proxies=[]`、`platform=openai`、`type=oauth`、`chatgpt_account_id`、`client_id`、`expires_at`（无 RT 自动附带 `auto_pause_on_expired=true`） |
+| CPA / CLIProxyAPI（分文件 `.json` 目录 / JSON / JSONL） | ✅ | ✅ | 严格对齐 `CLIProxyAPI`：`type=codex`、`expired`、`plan_type` 及完整三件套，支持直接导出分账号 `.json` 放入 `auth-dir` |
 | Session JSON / Agent Identity / PAT JSON | ✅ | ✅ | 兼容 `accessToken`、`auth_mode=agentIdentity`、`personal_access_token` |
 | 纯 `refresh_token`（`rt_...`） | ✅ | ✅ | 导入时自动调用官方 `oauth/token` 换取完整存档 |
 | 纯 `access_token`（每行一条，无邮箱前缀） | ✅ | ✅ | 导入为「仅 AT」号池记录；导出提供独立纯 AT 清单 |

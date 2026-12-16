@@ -1483,10 +1483,11 @@ namespace CodexPanel
             m.Items.Add("刷新全部账号配额与订阅到期", null, delegate { SyncAccountsQuotaAsync(new List<AccountSnapshot>(_allAccounts)); });
             m.Items.Add("回滚到上一次切换前", null, delegate { RevertLast(); });
             m.Items.Add(new ToolStripSeparator());
-                m.Items.Add("快速导出：Cockpit Tools（扁平 JSON 数组）" + scope, null, delegate { ExportBundle(targets, "cockpit"); });
+            m.Items.Add("快速导出：Cockpit Tools（扁平 JSON 数组）" + scope, null, delegate { ExportBundle(targets, "cockpit"); });
             m.Items.Add("快速导出：官方 auth.json（按标签分文件）" + scope, null, delegate { ExportOfficialFolder(targets); });
-            m.Items.Add("快速导出：sub2api 格式" + scope, null, delegate { ExportBundle(targets, "sub2api"); });
-            m.Items.Add("快速导出：cpa 格式（JSONL）" + scope, null, delegate { ExportBundle(targets, "cpa_jsonl"); });
+            m.Items.Add("快速导出：sub2api 标准导入包 (sub2api-data v1)" + scope, null, delegate { ExportBundle(targets, "sub2api"); });
+            m.Items.Add("快速导出：CPA / CLIProxyAPI（分文件 .json 目录）" + scope, null, delegate { ExportCpaFolder(targets); });
+            m.Items.Add("快速导出：CPA / CLIProxyAPI（JSONL）" + scope, null, delegate { ExportBundle(targets, "cpa_jsonl"); });
             m.Items.Add("快速导出：Session JSON（accessToken）" + scope, null, delegate { ExportBundle(targets, "session_json"); });
             m.Items.Add(new ToolStripSeparator());
             m.Items.Add("打开回收站（还原误删账号）", null, delegate { _navigate("trash"); });
@@ -1593,6 +1594,23 @@ namespace CodexPanel
                     foreach (var a in targets)
                         if (File.Exists(a.FilePath)) { File.Copy(a.FilePath, Path.Combine(sub, Path.GetFileName(a.FilePath)), true); n++; }
                     _toast("已导出 " + n + " 个官方存档到 " + sub, Theme.Emerald);
+                }
+                catch (Exception ex) { _toast("导出失败：" + ex.Message, Theme.Red); }
+            }
+        }
+
+        void ExportCpaFolder(List<AccountSnapshot> targets)
+        {
+            if (targets.Count == 0) { _toast("没有可导出的账号存档", Theme.Amber); return; }
+            using (var dlg = new FolderBrowserDialog { Description = "选择导出目录（将创建带时间戳的子目录，存放 CLIProxyAPI 分账号 .json 文件）" })
+            {
+                if (dlg.ShowDialog(FindForm()) != DialogResult.OK) return;
+                try
+                {
+                    string sub = Path.Combine(dlg.SelectedPath, "CodexPanel-cpa-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"));
+                    int n;
+                    _svc.ExportCpaFolder(targets, sub, out n);
+                    _toast("已导出 " + n + " 个 CLIProxyAPI 账号文件到 " + sub, Theme.Emerald);
                 }
                 catch (Exception ex) { _toast("导出失败：" + ex.Message, Theme.Red); }
             }

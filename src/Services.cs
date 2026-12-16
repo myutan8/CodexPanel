@@ -1209,16 +1209,19 @@ namespace CodexPanel
                 if (sub != null) sources.Add(sub);
             }
 
-            string access = null, id = null, refresh = null, acct = null, emailHint = null, planHint = null;
+            string access = null, id = null, refresh = null, acct = null, emailHint = null, nameFallback = null, planHint = null;
             foreach (var s in sources)
             {
                 if (access == null) access = FindAnyString(s, "access_token", "accessToken", "token");
                 if (id == null) id = FindAnyString(s, "id_token", "idToken");
                 if (refresh == null) refresh = FindAnyString(s, "refresh_token", "refreshToken", "session_token", "sessionToken");
                 if (acct == null) acct = FindAnyString(s, "account_id", "accountId", "chatgpt_account_id", "chatgptAccountId");
-                if (emailHint == null) emailHint = FindAnyString(s, "email", "name");
+                if (emailHint == null) emailHint = FindAnyString(s, "email");
+                if (nameFallback == null) nameFallback = FindAnyString(s, "name");
                 if (planHint == null) planHint = FindAnyString(s, "plan", "planType", "plan_type");
             }
+            if (emailHint == null && !string.IsNullOrEmpty(nameFallback) && nameFallback.IndexOf('@') > 0)
+                emailHint = nameFallback;
             if (string.IsNullOrEmpty(access))
             {
                 error = !string.IsNullOrEmpty(refresh) ? "仅含 refresh_token（需在线换取完整 Token）" : "缺少 access_token";
@@ -1457,10 +1460,22 @@ namespace CodexPanel
                     if (ch == '"') { inStr = true; sb.Append(ch); }
                     else if (ch == '{' || ch == '[')
                     {
-                        sb.Append(ch);
-                        indent++;
-                        sb.Append("\r\n");
-                        sb.Append(' ', indent * 2);
+                        char closeCh = ch == '{' ? '}' : ']';
+                        int peek = i + 1;
+                        while (peek < raw.Length && char.IsWhiteSpace(raw[peek])) peek++;
+                        if (peek < raw.Length && raw[peek] == closeCh)
+                        {
+                            sb.Append(ch);
+                            sb.Append(closeCh);
+                            i = peek;
+                        }
+                        else
+                        {
+                            sb.Append(ch);
+                            indent++;
+                            sb.Append("\r\n");
+                            sb.Append(' ', indent * 2);
+                        }
                     }
                     else if (ch == '}' || ch == ']')
                     {
@@ -1507,6 +1522,24 @@ namespace CodexPanel
             return Str(auth, "chatgpt_account_id") ?? Str(dict, "account_id") ?? "";
         }
 
+        const string Sub2ApiCodexClientId = "app_EMoamEEZ73f0CkXaXp7hrann";
+
+        static string ExtractUserIdFromJwtStatic(string token)
+        {
+            var dict = DecodeJwtStatic(token);
+            if (dict == null) return "";
+            var auth = GetChildDict(dict, "https://api.openai.com/auth");
+            return Str(auth, "chatgpt_user_id") ?? Str(auth, "user_id") ?? Str(dict, "chatgpt_user_id") ?? Str(dict, "sub") ?? "";
+        }
+
+        static string ExtractOrgIdFromJwtStatic(string token)
+        {
+            var dict = DecodeJwtStatic(token);
+            if (dict == null) return "";
+            var auth = GetChildDict(dict, "https://api.openai.com/auth");
+            return Str(auth, "organization_id") ?? Str(auth, "poid") ?? Str(dict, "organization_id") ?? "";
+        }
+
         static string ExtractPlanFromJwtStatic(string token)
         {
             var dict = DecodeJwtStatic(token);
@@ -1521,16 +1554,37 @@ namespace CodexPanel
             return value.Value.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ");
         }
 
-        static string JwtExpIsoStatic(string token)
+        static string IsoUtcSec(DateTime? value)
+        {
+            if (!value.HasValue) return "";
+            return value.Value.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ");
+        }
+
+        static long JwtExpUnixStatic(string token)
         {
             var dict = DecodeJwtStatic(token);
-            if (dict == null || !dict.ContainsKey("exp") || dict["exp"] == null) return "";
+            if (dict == null || !dict.ContainsKey("exp") || dict["exp"] == null) return 0;
             try
             {
                 long exp = Convert.ToInt64(dict["exp"], CultureInfo.InvariantCulture);
-                if (exp <= 0) return "";
-                return DateTimeOffset.FromUnixTimeSeconds(exp).UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ");
+                return exp > 0 ? exp : 0;
             }
+            catch { return 0; }
+        }
+
+        static string JwtExpIsoStatic(string token)
+        {
+            long exp = JwtExpUnixStatic(token);
+            if (exp <= 0) return "";
+            try { return DateTimeOffset.FromUnixTimeSeconds(exp).UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ"); }
+            catch { return ""; }
+        }
+
+        static string JwtExpIsoSecStatic(string token)
+        {
+            long exp = JwtExpUnixStatic(token);
+            if (exp <= 0) return "";
+            try { return DateTimeOffset.FromUnixTimeSeconds(exp).UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ"); }
             catch { return ""; }
         }
 
@@ -1541,7 +1595,132 @@ namespace CodexPanel
             return "personal";
         }
 
-        // 导出为多种授权格式（Cockpit Tools / Sub2API / Session JSON / Agent Identity / CPA JSONL / PAT / RefreshToken / AccessToken）
+        // 严格符合 Wei-Shaw/sub2api DataAccount 规范（backend/internal/handler/admin/account_data.go）
+        static Dictionary<string, object> BuildSub2ApiAccountItem(
+            string name, string email, string plan, string at, string idt, string rt,
+            string accountId, string userId, string orgId, DateTime? tokenExpiresAt, DateTime? subExpiresAt)
+        {
+            string effEmail = (email ?? "").Trim();
+            string effName = !string.IsNullOrEmpty(name) ? name.Trim() : (!string.IsNullOrEmpty(effEmail) ? effEmail : "codex_account");
+            string effPlan = (plan ?? "").Trim().ToLowerInvariant();
+            if (string.IsNullOrEmpty(effPlan)) effPlan = ExtractPlanFromJwtStatic(at);
+            string effAid = !string.IsNullOrEmpty(accountId) ? accountId.Trim() : ExtractAccountIdFromJwtStatic(at);
+            string effUid = !string.IsNullOrEmpty(userId) ? userId.Trim() : ExtractUserIdFromJwtStatic(at);
+            if (string.IsNullOrEmpty(effUid)) effUid = ExtractUserIdFromJwtStatic(idt);
+            string effOrg = !string.IsNullOrEmpty(orgId) ? orgId.Trim() : ExtractOrgIdFromJwtStatic(at);
+            if (string.IsNullOrEmpty(effOrg)) effOrg = ExtractOrgIdFromJwtStatic(idt);
+
+            long expUnix = 0;
+            string expIso = "";
+            if (tokenExpiresAt.HasValue)
+            {
+                DateTime utc = tokenExpiresAt.Value.ToUniversalTime();
+                expUnix = (long)(utc - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
+                if (expUnix > 0) expIso = utc.ToString("yyyy-MM-ddTHH:mm:ssZ");
+            }
+            if (string.IsNullOrEmpty(expIso))
+            {
+                expUnix = JwtExpUnixStatic(at);
+                expIso = JwtExpIsoSecStatic(at);
+            }
+
+            var creds = new Dictionary<string, object>();
+            creds["access_token"] = at ?? "";
+            if (!string.IsNullOrEmpty(expIso)) creds["expires_at"] = expIso;
+            if (!string.IsNullOrEmpty(rt))
+            {
+                creds["refresh_token"] = rt;
+                creds["client_id"] = Sub2ApiCodexClientId;
+            }
+            if (!string.IsNullOrEmpty(idt)) creds["id_token"] = idt;
+            if (!string.IsNullOrEmpty(effEmail)) creds["email"] = effEmail;
+            if (!string.IsNullOrEmpty(effAid)) creds["chatgpt_account_id"] = effAid;
+            if (!string.IsNullOrEmpty(effUid)) creds["chatgpt_user_id"] = effUid;
+            if (!string.IsNullOrEmpty(effOrg)) creds["organization_id"] = effOrg;
+            if (!string.IsNullOrEmpty(effPlan)) creds["plan_type"] = effPlan;
+            string subIso = IsoUtcSec(subExpiresAt);
+            if (!string.IsNullOrEmpty(subIso)) creds["subscription_expires_at"] = subIso;
+
+            var entry = new Dictionary<string, object>();
+            entry["name"] = effName;
+            entry["platform"] = "openai";
+            entry["type"] = "oauth";
+            entry["credentials"] = creds;
+            entry["concurrency"] = 3;
+            entry["priority"] = 50;
+            if (string.IsNullOrEmpty(rt))
+            {
+                if (expUnix > 0) entry["expires_at"] = expUnix;
+                entry["auto_pause_on_expired"] = true;
+            }
+            return entry;
+        }
+
+        // 严格符合 Wei-Shaw/sub2api DataPayload 顶层结构（type=sub2api-data, version=1, proxies=[], accounts=[...]）
+        static Dictionary<string, object> WrapSub2ApiPayload(List<Dictionary<string, object>> accounts)
+        {
+            var wrapper = new Dictionary<string, object>();
+            wrapper["type"] = "sub2api-data";
+            wrapper["version"] = 1;
+            wrapper["exported_at"] = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ");
+            wrapper["proxies"] = new List<object>();
+            wrapper["accounts"] = accounts ?? new List<Dictionary<string, object>>();
+            return wrapper;
+        }
+
+        // 严格符合 router-for-me/CLIProxyAPI（CPA）auth-dir JSON 规范（internal/auth/codex/token.go）
+        static Dictionary<string, object> BuildCpaEntry(
+            string email, string plan, string at, string idt, string rt,
+            string accountId, string lastRefresh, DateTime? tokenExpiresAt)
+        {
+            string effAid = !string.IsNullOrEmpty(accountId) ? accountId.Trim() : ExtractAccountIdFromJwtStatic(at);
+            string effPlan = (plan ?? "").Trim().ToLowerInvariant();
+            if (string.IsNullOrEmpty(effPlan)) effPlan = ExtractPlanFromJwtStatic(at);
+            string expiredIso = tokenExpiresAt.HasValue ? IsoUtcSec(tokenExpiresAt) : JwtExpIsoSecStatic(at);
+            string lr = !string.IsNullOrEmpty(lastRefresh) ? lastRefresh : DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ");
+
+            var entry = new Dictionary<string, object>();
+            entry["type"] = "codex";
+            entry["id_token"] = idt ?? "";
+            entry["access_token"] = at ?? "";
+            entry["refresh_token"] = rt ?? "";
+            entry["account_id"] = effAid ?? "";
+            entry["last_refresh"] = lr;
+            entry["email"] = email ?? "";
+            entry["expired"] = expiredIso ?? "";
+            if (!string.IsNullOrEmpty(effPlan)) entry["plan_type"] = effPlan;
+            return entry;
+        }
+
+        // 导出 CPA / CLIProxyAPI 逐账号 .json 文件到指定目录（可直接放入 CLIProxyAPI 的 auth-dir）
+        public void ExportCpaFolder(IEnumerable<AccountSnapshot> accounts, string targetDir, out int count)
+        {
+            count = 0;
+            Directory.CreateDirectory(targetDir);
+            var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var acc in accounts)
+            {
+                if (acc == null || !File.Exists(acc.FilePath)) continue;
+                string json = ExportBundleJson(new[] { acc }, "cpa_json");
+                if (string.IsNullOrWhiteSpace(json) || json.Trim() == "[]") continue;
+                string rawName = !string.IsNullOrEmpty(acc.Label) ? acc.Label : (acc.Info != null && !string.IsNullOrEmpty(acc.Info.Email) ? acc.Info.Email : "codex_account");
+                var sb = new StringBuilder();
+                foreach (char ch in rawName)
+                {
+                    if (Array.IndexOf(Path.GetInvalidFileNameChars(), ch) >= 0) sb.Append('_');
+                    else sb.Append(ch);
+                }
+                string baseName = sb.ToString().Trim();
+                if (baseName.Length == 0) baseName = "codex_account";
+                string fname = baseName;
+                int seq = 2;
+                while (!used.Add(fname)) { fname = baseName + "_" + seq; seq++; }
+                File.WriteAllText(Path.Combine(targetDir, fname + ".json"), json, new UTF8Encoding(false));
+                count++;
+            }
+        }
+
+        // 导出为多种授权格式（Cockpit Tools / Sub2API v1 / CPA CLIProxyAPI / Session JSON / Agent Identity / PAT / RefreshToken / AccessToken）
         public string ExportBundleJson(IEnumerable<AccountSnapshot> accounts, string format)
         {
             if (format == "cpa_jsonl")
@@ -1555,16 +1734,15 @@ namespace CodexPanel
                         var root = ReadJson(acc.FilePath);
                         var tok = GetChildDict(root, "tokens");
                         if (tok == null) continue;
-                        var entry = new Dictionary<string, object>();
-                        entry["type"] = "codex";
-                        entry["label"] = acc.Label;
-                        entry["email"] = acc.Info != null ? (acc.Info.Email ?? "") : "";
-                        entry["plan"] = acc.Info != null ? (acc.Info.Plan ?? "") : "";
-                        entry["account_id"] = Str(tok, "account_id") ?? "";
-                        entry["access_token"] = Str(tok, "access_token") ?? "";
-                        entry["id_token"] = Str(tok, "id_token") ?? "";
-                        entry["refresh_token"] = Str(tok, "refresh_token") ?? "";
-                        entry["last_refresh"] = Str(root, "last_refresh") ?? DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ");
+                        string email = acc.Info != null ? (acc.Info.Email ?? "") : "";
+                        string plan = acc.Info != null ? (acc.Info.Plan ?? "") : "";
+                        string at = Str(tok, "access_token") ?? "";
+                        string idt = Str(tok, "id_token") ?? "";
+                        string rt = Str(tok, "refresh_token") ?? "";
+                        string aid = Str(tok, "account_id") ?? (acc.Info != null ? (acc.Info.AccountId ?? "") : "");
+                        string lr = Str(root, "last_refresh") ?? DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ");
+                        DateTime? expAt = acc.Info != null ? acc.Info.ExpiresAt : null;
+                        var entry = BuildCpaEntry(email, plan, at, idt, rt, aid, lr, expAt);
                         sb.AppendLine(NewJson().Serialize(entry));
                     }
                     catch { }
@@ -1597,9 +1775,7 @@ namespace CodexPanel
                 return sb.ToString();
             }
 
-            long nowUnix = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
             var items = new List<Dictionary<string, object>>();
-            int idx = 0;
             foreach (var acc in accounts)
             {
                 if (acc == null || !File.Exists(acc.FilePath)) continue;
@@ -1608,30 +1784,24 @@ namespace CodexPanel
                     var root = ReadJson(acc.FilePath);
                     var tok = GetChildDict(root, "tokens");
                     if (tok == null) continue;
-                    idx++;
                     string email = acc.Info != null ? (acc.Info.Email ?? "") : "";
                     string plan = acc.Info != null ? (acc.Info.Plan ?? "") : "";
                     string at = Str(tok, "access_token") ?? "";
                     string idt = Str(tok, "id_token") ?? "";
                     string rt = Str(tok, "refresh_token") ?? "";
                     string aid = Str(tok, "account_id") ?? (acc.Info != null ? (acc.Info.AccountId ?? "") : "");
+                    string uid = acc.Info != null ? (acc.Info.UserId ?? "") : "";
+                    string lr = Str(root, "last_refresh") ?? DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ");
+                    DateTime? expAt = acc.Info != null ? acc.Info.ExpiresAt : null;
 
                     if (format == "sub2api")
                     {
-                        var creds = new Dictionary<string, object>();
-                        creds["access_token"] = at;
-                        creds["id_token"] = idt;
-                        creds["refresh_token"] = rt;
-                        creds["account_id"] = aid;
-                        creds["email"] = email;
-                        var entry = new Dictionary<string, object>();
-                        entry["name"] = acc.Label;
-                        entry["email"] = email;
-                        entry["platform"] = "openai";
-                        entry["type"] = "oauth";
-                        entry["plan"] = plan;
-                        entry["credentials"] = creds;
-                        items.Add(entry);
+                        items.Add(BuildSub2ApiAccountItem(
+                            acc.Label, email, plan, at, idt, rt, aid, uid, "", expAt, acc.SubscriptionExpiryDate));
+                    }
+                    else if (format == "cpa_json")
+                    {
+                        items.Add(BuildCpaEntry(email, plan, at, idt, rt, aid, lr, expAt));
                     }
                     else if (format == "session_json")
                     {
@@ -1669,7 +1839,7 @@ namespace CodexPanel
                         entry["label"] = acc.Label;
                         entry["email"] = email;
                         entry["plan"] = plan;
-                        entry["last_refresh"] = Str(root, "last_refresh") ?? DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ");
+                        entry["last_refresh"] = lr;
                         entry["tokens"] = tok;
                         items.Add(entry);
                     }
@@ -1685,8 +1855,8 @@ namespace CodexPanel
                             ? DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ") : lastRefresh;
                         entry["email"] = email;
                         entry["type"] = "codex";
-                        entry["expired"] = acc.Info != null && acc.Info.ExpiresAt.HasValue
-                            ? IsoUtc(acc.Info.ExpiresAt) : JwtExpIsoStatic(at);
+                        entry["expired"] = expAt.HasValue
+                            ? IsoUtc(expAt) : JwtExpIsoStatic(at);
                         entry["tags"] = acc.Tags != null ? new List<string>(acc.Tags) : new List<string>();
                         entry["account_name"] = string.IsNullOrEmpty(acc.Label) ? email : acc.Label;
                         entry["account_structure"] = AccountStructureForPlan(plan);
@@ -1698,13 +1868,9 @@ namespace CodexPanel
             }
             if (format == "sub2api")
             {
-                var wrapper = new Dictionary<string, object>();
-                wrapper["exported_at"] = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ");
-                wrapper["source"] = "CodexPanel";
-                wrapper["accounts"] = items;
-                return PrettyJson(NewJson().Serialize(wrapper));
+                return PrettyJson(NewJson().Serialize(WrapSub2ApiPayload(items)));
             }
-            if ((format == "session_json" || format == "pat_json" || format == "refresh_token_json") && items.Count == 1)
+            if ((format == "cpa_json" || format == "session_json" || format == "pat_json" || format == "refresh_token_json") && items.Count == 1)
             {
                 return PrettyJson(NewJson().Serialize(items[0]));
             }
@@ -1795,9 +1961,8 @@ namespace CodexPanel
         {
             count = 0;
             var js = new JavaScriptSerializer { MaxJsonLength = 32 * 1024 * 1024 };
-            long nowUnix = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
 
-            if (format == "mat_session_json" || format == "mat_cockpit_json" || format == "mat_sub2api_json" || format == "mat_pat_json")
+            if (format == "mat_session_json" || format == "mat_cockpit_json" || format == "mat_sub2api_json" || format == "mat_cpa_json" || format == "mat_pat_json")
             {
                 var items = new List<Dictionary<string, object>>();
                 int idx = 0;
@@ -1827,18 +1992,15 @@ namespace CodexPanel
                     }
                     else if (format == "mat_sub2api_json")
                     {
-                        var creds = new Dictionary<string, object>();
-                        creds["access_token"] = a.AccessToken;
-                        creds["account_id"] = aid;
-                        creds["email"] = a.Email ?? "";
-                        var entry = new Dictionary<string, object>();
-                        entry["name"] = a.Email ?? ("acc_" + idx);
-                        entry["email"] = a.Email ?? "";
-                        entry["platform"] = "openai";
-                        entry["type"] = "access_token";
-                        entry["plan"] = effPlan;
-                        entry["credentials"] = creds;
-                        items.Add(entry);
+                        string accName = !string.IsNullOrEmpty(a.Email) ? a.Email : ("acc_" + idx);
+                        items.Add(BuildSub2ApiAccountItem(
+                            accName, a.Email ?? "", effPlan, a.AccessToken, "", "", aid, "", "", null, null));
+                    }
+                    else if (format == "mat_cpa_json")
+                    {
+                        items.Add(BuildCpaEntry(
+                            a.Email ?? "", effPlan, a.AccessToken, "", "", aid,
+                            DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ"), null));
                     }
                     else // mat_cockpit_json
                     {
@@ -1862,13 +2024,9 @@ namespace CodexPanel
                 if (count == 0) return "";
                 if (format == "mat_sub2api_json")
                 {
-                    var w = new Dictionary<string, object>();
-                    w["exported_at"] = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ");
-                    w["source"] = "CodexPanel";
-                    w["accounts"] = items;
-                    return PrettyJson(js.Serialize(w));
+                    return PrettyJson(js.Serialize(WrapSub2ApiPayload(items)));
                 }
-                if ((format == "mat_session_json" || format == "mat_pat_json") && items.Count == 1)
+                if ((format == "mat_cpa_json" || format == "mat_session_json" || format == "mat_pat_json") && items.Count == 1)
                     return PrettyJson(js.Serialize(items[0]));
                 return PrettyJson(js.Serialize(items));
             }
@@ -1876,15 +2034,13 @@ namespace CodexPanel
             if (format == "mat_cpa_jsonl")
             {
                 var sbj = new StringBuilder();
+                string nowIso = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ");
                 foreach (var a in accounts)
                 {
                     if (a == null || string.IsNullOrEmpty(a.AccessToken)) continue;
-                    var entry = new Dictionary<string, object>();
-                    entry["type"] = "codex";
-                    entry["email"] = a.Email ?? "";
-                    entry["plan"] = !string.IsNullOrEmpty(a.Plan) ? a.Plan : ExtractPlanFromJwtStatic(a.AccessToken);
-                    entry["account_id"] = ExtractAccountIdFromJwtStatic(a.AccessToken);
-                    entry["access_token"] = a.AccessToken;
+                    string aid = ExtractAccountIdFromJwtStatic(a.AccessToken);
+                    string effPlan = !string.IsNullOrEmpty(a.Plan) ? a.Plan : ExtractPlanFromJwtStatic(a.AccessToken);
+                    var entry = BuildCpaEntry(a.Email ?? "", effPlan, a.AccessToken, "", "", aid, nowIso, null);
                     sbj.AppendLine(js.Serialize(entry));
                     count++;
                 }
