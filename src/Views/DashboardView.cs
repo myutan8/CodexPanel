@@ -168,7 +168,7 @@ namespace CodexPanel
             _btnOAuth.Click += delegate { OpenImportHub(2); };
 
             _btnImportHub = new ModernButton("+ 导入", ButtonVariant.Secondary, 66) { Margin = Theme.Pad(0, 0, 6, 0) };
-            _btnImportHub.Click += delegate { OpenImportHub(0); };
+            _btnImportHub.Click += delegate { OpenImportHub(1); };
 
             _btnExport = new ModernButton("导出", ButtonVariant.Secondary, 56) { Margin = Theme.Pad(0, 0, 6, 0) };
             _btnExport.Click += delegate { OpenExportDialog(0); };
@@ -1090,7 +1090,7 @@ namespace CodexPanel
             }
         }
 
-        public void ImportFromFilesDialog() { OpenImportHub(0); }
+        public void ImportFromFilesDialog() { OpenImportHub(1); }
 
         public void OpenExportDialog(int initialTab)
         {

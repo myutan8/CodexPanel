@@ -53,6 +53,7 @@ namespace CodexPanel
         // 底部共用进度条 + 日志
         ModernProgressBar _progress;
         TextBox _txtLog;
+        bool _logPlaceholderActive = true;
 
         Process _helperProc;
         readonly object _procLock = new object();
@@ -110,7 +111,7 @@ namespace CodexPanel
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, Theme.S(54)));  // Tabs card
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));           // Active tab content
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, Theme.S(26)));  // Progress bar
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, Theme.S(118))); // Log
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, Theme.S(136))); // Log drawer
 
             // 1. 顶部圆角 3 页签切换条
             var tabInner = new FlowLayoutPanel
@@ -122,7 +123,7 @@ namespace CodexPanel
                 Margin = new Padding(0)
             };
             _tabPaste = new ModernButton("粘贴 / 文件导入", ButtonVariant.Secondary, 138) { CornerRadius = 7, Height = Theme.S(32), Margin = Theme.Pad(0, 0, 8, 0) };
-            _tabPassword = new ModernButton("账号密码 + 2FA 批量导入", ButtonVariant.Secondary, 186) { CornerRadius = 7, Height = Theme.S(32), Margin = Theme.Pad(0, 0, 8, 0) };
+            _tabPassword = new ModernButton("账号密码 + 2FA 导入", ButtonVariant.Secondary, 170) { CornerRadius = 7, Height = Theme.S(32), Margin = Theme.Pad(0, 0, 8, 0) };
             _tabOAuth = new ModernButton("浏览器单个 OAuth 授权", ButtonVariant.Secondary, 206) { CornerRadius = 7, Height = Theme.S(32), Margin = new Padding(0) };
 
             _tabPaste.Click += delegate { SwitchTab(0); };
@@ -146,19 +147,58 @@ namespace CodexPanel
             _progress.SetProgress(0, 1, "就绪 · 可随时导入多个账号", false);
             root.Controls.Add(_progress, 0, 2);
 
-            // 4. 圆角日志区
+            // 4. 圆角执行日志抽屉（明确标识「执行日志（只读）」，避免误以为是输入框）
+            var logInner = new Panel { Dock = DockStyle.Fill, BackColor = Theme.BgTerminal };
+            var logHead = new Panel { Dock = DockStyle.Top, Height = Theme.S(24), BackColor = Theme.BgHeader };
+            logHead.Paint += delegate(object s, PaintEventArgs e)
+            {
+                using (var pen = new Pen(Theme.Border, 1f))
+                    e.Graphics.DrawLine(pen, 0, logHead.Height - 1, logHead.Width, logHead.Height - 1);
+            };
+            logHead.Controls.Add(new Label
+            {
+                Text = "  执行日志（只读 · 实时显示导入进度与结果）",
+                ForeColor = Theme.TextSecondary,
+                Font = Theme.FTiny,
+                AutoSize = true,
+                Location = new Point(Theme.S(2), Theme.S(5))
+            });
+            var lnkClearLog = new LinkLabel
+            {
+                Text = "清空日志",
+                LinkColor = Theme.TextMuted,
+                ActiveLinkColor = Theme.Sky,
+                Font = Theme.FTiny,
+                AutoSize = true,
+                Dock = DockStyle.Right,
+                Padding = Theme.Pad(0, 5, 10, 0)
+            };
+            lnkClearLog.Click += delegate
+            {
+                _logPlaceholderActive = true;
+                _txtLog.ForeColor = Theme.TextMuted;
+                _txtLog.Text = "（执行日志区 · 仅展示导入过程与结果，请勿在此填写内容）";
+            };
+            logHead.Controls.Add(lnkClearLog);
+
             _txtLog = new TextBox
             {
                 Multiline = true,
                 ReadOnly = true,
+                TabStop = false,
                 ScrollBars = ScrollBars.Vertical,
                 Dock = DockStyle.Fill,
                 BackColor = Theme.BgTerminal,
-                ForeColor = Theme.FgTerminal,
+                ForeColor = Theme.TextMuted,
                 BorderStyle = BorderStyle.None,
-                Font = Theme.FMonoSmall
+                Font = Theme.FMonoSmall,
+                Text = "（执行日志区 · 仅展示导入过程与结果，请勿在此填写内容）"
             };
-            var logShell = Theme.WrapRoundedBox(_txtLog, Theme.BgTerminal, Theme.BorderStrong, 9, Theme.Pad(10, 8, 8, 8));
+            var logBodyWrap = new Panel { Dock = DockStyle.Fill, BackColor = Theme.BgTerminal, Padding = Theme.Pad(10, 6, 6, 6) };
+            logBodyWrap.Controls.Add(_txtLog);
+            logInner.Controls.Add(logBodyWrap);
+            logInner.Controls.Add(logHead);
+            var logShell = Theme.WrapRoundedBox(logInner, Theme.BgTerminal, Theme.BorderStrong, 9, new Padding(1));
             logShell.Margin = Theme.Pad(0, 2, 0, 2);
             root.Controls.Add(logShell, 0, 3);
 
@@ -1017,6 +1057,12 @@ namespace CodexPanel
         {
             Ui(delegate
             {
+                if (_logPlaceholderActive)
+                {
+                    _logPlaceholderActive = false;
+                    _txtLog.Text = "";
+                    _txtLog.ForeColor = Theme.FgTerminal;
+                }
                 if (_txtLog.TextLength > 48000)
                 {
                     string cur = _txtLog.Text;
