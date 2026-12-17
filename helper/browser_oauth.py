@@ -12,11 +12,11 @@ Human-in-the-loop boundary:
 from __future__ import annotations
 
 import base64
-import hashlib
 import http.server
 import json
 import os
 import random
+import re
 import shutil
 import socket
 import struct
@@ -977,7 +977,6 @@ def run_browser_oauth_single(
             low_url = url.lower()
             body = str(info.get("body") or "")
             low_body = body.lower()
-            buttons = info.get("buttons") or []
             errors = info.get("errors") or []
 
             # 如果页面已经跳到了 localhost:1455/auth/callback，从 URL 兜底直接提取 code
@@ -2451,5 +2450,3 @@ def run_browser_change_password_single(
     out["error_code"] = "password_state_unknown"
     out["elapsed_seconds"] = round(time.time() - started, 1)
     return out
-
-

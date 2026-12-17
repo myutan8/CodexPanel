@@ -4,8 +4,8 @@
 
 **面向 Windows 的开源 Codex 本地多账号管理、安全切号与协议工具台**
 
-[![Release](https://img.shields.io/badge/release-v1.0.0-10b981?style=flat-square)](https://github.com/myutan8/CodexPanel/releases/latest)
-[![Download win-x64](https://img.shields.io/badge/开包即用-下载%20win--x64%20安装包-2563eb?style=flat-square&logo=windows)](https://github.com/myutan8/CodexPanel/releases/download/v1.0.0/CodexPanel-1.0.0-win-x64.zip)
+[![Release](https://img.shields.io/badge/release-v1.1.0-10b981?style=flat-square)](https://github.com/myutan8/CodexPanel/releases/latest)
+[![Download win-x64](https://img.shields.io/badge/开包即用-下载%20win--x64%20安装包-2563eb?style=flat-square&logo=windows)](https://github.com/myutan8/CodexPanel/releases/download/v1.1.0/CodexPanel-1.1.0-win-x64.zip)
 [![License: MIT](https://img.shields.io/badge/license-MIT-3b82f6?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0ea5e9?style=flat-square)](#环境要求)
 [![Build](https://img.shields.io/badge/.NET%20Framework-4.8%20(Zero--SDK)-6366f1?style=flat-square)](#方式三从源码零-sdk-构建)
@@ -13,7 +13,7 @@
 
 纯原生直连官方 Codex · 不开常驻端口 · 不搭本地反代网关 · 不改写 `config.toml` 请求路由
 
-**[⬇️ 开包即用：直接下载 win-x64 成品包](https://github.com/myutan8/CodexPanel/releases/download/v1.0.0/CodexPanel-1.0.0-win-x64.zip)** · [全部版本 (Releases)](https://github.com/myutan8/CodexPanel/releases/latest) · [核心功能](#核心功能) · [技术路线](#技术路线与参考来源) · [安装与部署](#安装与部署) · [快速上手](#快速上手与使用指南)
+**[⬇️ 开包即用：直接下载 win-x64 成品包](https://github.com/myutan8/CodexPanel/releases/download/v1.1.0/CodexPanel-1.1.0-win-x64.zip)** · [全部版本 (Releases)](https://github.com/myutan8/CodexPanel/releases/latest) · [核心功能](#核心功能) · [技术路线](#技术路线与参考来源) · [安装与部署](#安装与部署) · [快速上手](#快速上手与使用指南)
 
 </div>
 
@@ -21,7 +21,7 @@
 
 > ### 🚀 小白两步上手（开包即用 / AI 一键部署）
 >
-> - **方式 A · 开包即用（推荐）**：直接点击下载 👉 **[CodexPanel-1.0.0-win-x64.zip](https://github.com/myutan8/CodexPanel/releases/download/v1.0.0/CodexPanel-1.0.0-win-x64.zip)**（或访问 [最新 Release 页](https://github.com/myutan8/CodexPanel/releases/latest)）→ 解压后**优先直接双击便携版 `CodexPanel.exe` 运行**（免安装、不写注册表、免管理员；如需自动建桌面/开始菜单快捷方式再运行 `CodexPanel-Setup.exe`）。
+> - **方式 A · 开包即用（推荐）**：直接点击下载 👉 **[CodexPanel-1.1.0-win-x64.zip](https://github.com/myutan8/CodexPanel/releases/download/v1.1.0/CodexPanel-1.1.0-win-x64.zip)**（或访问 [最新 Release 页](https://github.com/myutan8/CodexPanel/releases/latest)）→ 解压后**优先直接双击便携版 `CodexPanel.exe` 运行**（免安装、不写注册表、免管理员；如需自动建桌面/开始菜单快捷方式再运行 `CodexPanel-Setup.exe`）。
 > - **方式 B · 交给 AI 一键部署**：如果不想自己折腾下载或 Python 环境，直接复制本仓库链接发给你的 AI 助手（Antigravity / Codex / Cursor / Claude Code 等）：
 >   ```text
 >   帮我把 https://github.com/myutan8/CodexPanel 这个项目下载并一键安装部署好（顺便帮我配好 curl_cffi 和 pyotp 依赖）
@@ -123,7 +123,7 @@ flowchart LR
 | **桌面前端与核心框架** | **C# 5.0 + WinForms（`.NET Framework 4.8`）** | Windows 10/11 系统原生自带运行库与编译器 `csc.exe`，**零外部 SDK 依赖即可从源码构建**；内存占用极低（闲置自动整理工作集），启动速度快，无 Electron 动辄上百 MB 的安装包体积。 |
 | **自定义渲染与主题引擎** | **GDI+ 双缓冲自绘控件 + DWM 深浅标题栏** | 通过 [Theme.cs](src/Theme.cs) 与 [Controls.cs](src/Controls.cs) 统一管理颜色语义、抗锯齿圆角卡片、双行配额进度条与高 DPI 缩放（`Per-Monitor-V2`），实现零闪烁的 Dark / Light 实时热切换。 |
 | **安全切号机制** | **进程检测 → 旧凭据回写 → `_last.json` 备份 → 原子替换** | 避免 Codex 运行期间直接覆盖 `auth.json` 导致的 Refresh Token 吊销（`refresh_token_reused`）；全程直连官方接口，绝不注入本地中转网关。 |
-| **联网协议与 TLS 指纹** | **Python 3.10+ 短进程（`curl_cffi` + `pyotp`）** | 仅在用户主动触发「刷新配额 / 提取 AT / 换绑 2FA / OAuth 协议导入 / 账号测智 / 唤醒账号」时由 C# 拉起一次性子进程，通过 `stdin` 传参、`stdout` 逐行回传 NDJSON 进度与结果，**执行完毕立刻退出，无后台常驻进程**。 |
+| **联网协议与 TLS 指纹** | **Python 3.10+ 短进程（`curl_cffi` + `pyotp`）** | 仅在用户主动触发「刷新状态 / 提取 AT / 换绑 2FA / OAuth 协议导入 / 账号测智 / 唤醒账号」时由 C# 拉起一次性子进程，通过 `stdin` 传参、`stdout` 逐行回传 NDJSON 进度与结果，**执行完毕立刻退出，无后台常驻进程**。 |
 | **安装包分发** | **自编译 `Setup.exe`（GZip 压缩内嵌载荷）** | [build.ps1](build.ps1) 在编译期使用 `GZipStream` 压缩全部可执行文件、文档与 Python 助手，将单文件安装程序压缩至 ~251 KB，安装全程仅写入用户目录与 `HKCU` 注册表，无需 UAC 管理员权限。 |
 
 ### 设计参考与技术致谢
@@ -186,14 +186,14 @@ codex-panel/
 | **操作系统** | Windows 10 / 11 (x64) | 无需管理员权限 |
 | **.NET Framework** | 4.8 | Windows 10/11 系统自带，无需额外安装 |
 | **官方 Codex 客户端** | 桌面应用（MSIX）或 `codex.exe` | 至少安装其一即可无缝切号与登录 |
-| **Python（可选）** | Python 3.10+ + `curl_cffi` + `pyotp` | **仅联网功能需要**（刷新配额、提AT、改2FA、账号测智、唤醒）；纯本地切号、离线 TOTP 与回收站无需 Python |
+| **Python（可选）** | Python 3.10+ + `curl_cffi` + `pyotp` | **仅联网功能需要**（刷新状态、提AT、改2FA、账号测智、唤醒）；纯本地切号、离线 TOTP 与回收站无需 Python |
 
 ### 方式一：便携免安装版（推荐，解压即用）
 
-1. 从 [Releases](https://github.com/myutan8/CodexPanel/releases) 页面下载 `CodexPanel-1.0.0-win-x64.zip` 与 `SHA256SUMS.txt` 并解压到任意可写目录（如 `D:\Tools\CodexPanel\`）。
+1. 从 [Releases](https://github.com/myutan8/CodexPanel/releases) 页面下载 `CodexPanel-1.1.0-win-x64.zip` 与 `SHA256SUMS.txt` 并解压到任意可写目录（如 `D:\Tools\CodexPanel\`）。
 2. （推荐）在 PowerShell 中校验压缩包完整性：
    ```powershell
-   Get-FileHash .\CodexPanel-1.0.0-win-x64.zip -Algorithm SHA256
+   Get-FileHash .\CodexPanel-1.1.0-win-x64.zip -Algorithm SHA256
    Get-Content .\SHA256SUMS.txt
    ```
 3. 保留 **`CodexPanel.exe`** 与同级 **`helper\`** 目录，**直接双击 `CodexPanel.exe` 即可运行**，免安装、不写注册表、无需管理员权限。
@@ -223,12 +223,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
 构建完成后自动生成：
-- `dist\CodexPanel-1.0.0-win-x64\`：含 `CodexPanel-Setup.exe`、`CodexPanel.exe`、`Uninstall.exe`、`helper\`、`LICENSE`、`README.md`、`INSTALL.md`、`SHA256SUMS.txt`
-- `release\CodexPanel-1.0.0-win-x64.zip`、`release\CodexPanel-1.0.0-source.zip`、`release\SHA256SUMS.txt`
+- `dist\CodexPanel-1.1.0-win-x64\`：含 `CodexPanel-Setup.exe`、`CodexPanel.exe`、`Uninstall.exe`、`helper\`、`LICENSE`、`README.md`、`INSTALL.md`、`SHA256SUMS.txt`
+- `release\CodexPanel-1.1.0-win-x64.zip`、`release\CodexPanel-1.1.0-source.zip`、`release\SHA256SUMS.txt`
 
 ### 可选：配置 Python 协议助手环境
 
-如需启用「刷新配额」「账号测智」「唤醒账号」「提取 AT」「在线换绑 2FA」「账号密码批量导入 OAuth」等联网能力，请在终端安装两个 Python 依赖：
+如需启用「刷新状态」「账号测智」「唤醒账号」「提取 AT」「在线换绑 2FA」「账号密码批量导入 OAuth」等联网能力，请在终端安装两个 Python 依赖：
 
 ```powershell
 python -m pip install -U curl_cffi pyotp
@@ -248,7 +248,7 @@ python -m pip install -U curl_cffi pyotp
 ### 1. 账号与额度总览
 
 - **保存当前登录**：先在官方 Codex 客户端登录账号，回到面板点击 **`保存当前`** 输入标签即可生成安全存档。
-- **实时配额与到期**：点击 **`刷新配额`** 获取服务端 5h / 7d 剩余额度与刷新倒计时、会员订阅到期日及授权状态（Free / Pro 套餐无 5h 窗口，界面仅展示单条周期进度条，顶部 5h 卡自动标注「该套餐没有 5h 额度」）。
+- **实时配额与到期**：点击 **`刷新状态`** 获取服务端 5h / 7d 剩余额度与刷新倒计时、会员订阅到期日及授权状态（Free / Pro 套餐无 5h 窗口，界面仅展示单条周期进度条，顶部 5h 卡自动标注「该套餐没有 5h 额度」）。
 - **标签与批量管理**：点击状态右侧**小本本图标**或勾选多行点击 **`+ 标签`** 快捷分组；通过顶部搜索框 + 状态下拉 + 标签下拉组合筛选，一键批量导出或移入回收站。
 
 ### 2. 三合一导入与无痕 OAuth 授权
@@ -357,7 +357,7 @@ CodexPanel 将**官方 Codex 目录**与**面板自身数据目录**完全隔离
 ## 安全边界与免责声明
 
 1. **纯本地运行承诺**：快照管理、额度读取、离线 TOTP、回收站、导出与环境自检均 100% 本地执行，零遥测、零统计上报、无后台常驻监听服务。
-2. **仅显式操作触发外网请求**：仅当用户明确点击「OAuth 授权」「刷新配额」「账号测智」「唤醒账号」「提取 AT」「换绑 2FA」「检测出口」时，才直连 OpenAI 官方接口或所配置的代理出口。
+2. **仅显式操作触发外网请求**：仅当用户明确点击「OAuth 授权」「刷新状态」「账号测智」「唤醒账号」「提取 AT」「换绑 2FA」「检测出口」时，才直连 OpenAI 官方接口或所配置的代理出口。
 3. **免责声明**：本项目仅用于个人合法持有账号的本地备份、环境隔离与效率管理。软件内置的进程检测、频控冷却、随机间隔与熔断机制仅用于减少本地冲突与误操作，**不对账号状态或是否触发平台风控作任何保证**。请遵守 OpenAI 服务条款与当地法律法规，因违规滥用、高频并发或凭据保管不当导致的账号受限或数据损失由使用者自行承担。
 
 ---
@@ -381,7 +381,7 @@ CodexPanel 将**官方 Codex 目录**与**面板自身数据目录**完全隔离
 <summary><strong>3. 提示「缺少 Python / 依赖」或明明装了 Python 却检测不到？</strong></summary>
 
 - 纯本地功能（切号、保存/还原快照、离线 6 位 TOTP、回收站、多格式本地导入导出）**不需要 Python**。
-- 联网功能（刷新配额、账号测智、一键唤醒、提 AT、改 2FA、改密、无痕自动填表）需要本机 **Python 3.10+** 以及 `curl_cffi`、`pyotp`：
+- 联网功能（刷新状态、账号测智、一键唤醒、提 AT、改 2FA、改密、无痕自动填表）需要本机 **Python 3.10+** 以及 `curl_cffi`、`pyotp`：
   ```powershell
   python -m pip install curl_cffi pyotp
   ```
@@ -389,13 +389,13 @@ CodexPanel 将**官方 Codex 目录**与**面板自身数据目录**完全隔离
 </details>
 
 <details>
-<summary><strong>4. Windows 中文用户名下刷新配额 / 联网报 <code>curl: (77) error adding trust anchors</code>？</strong></summary>
+<summary><strong>4. Windows 中文用户名下刷新状态 / 联网报 <code>curl: (77) error adding trust anchors</code>？</strong></summary>
 
 这是因为 `curl_cffi` 底层 `libcurl` 在 Windows 下无法直接读取含中文用户名路径的 `certifi\cacert.pem`。新版 `helper\codexpanel_helper.py` 已在启动时自动检测中文路径，优先转为 8.3 短路径或原子复制到 `C:\Users\Public\CodexPanel\cacert.pem`（纯 ASCII 目录）并自动注入证书环境变量，更新到最新版即可彻底解决。
 </details>
 
 <details>
-<summary><strong>5. 提取 AT / 刷新配额提示 <code>SSLError: Connection closed abruptly (curl 35)</code> 或连接超时？</strong></summary>
+<summary><strong>5. 提取 AT / 刷新状态提示 <code>SSLError: Connection closed abruptly (curl 35)</code> 或连接超时？</strong></summary>
 
 说明本机直连 `chatgpt.com` / `auth.openai.com` 被重置或超时。请在代理客户端（Clash / FlClash / v2rayN 等）开启「系统代理」，并在面板「偏好设置」确认已勾选 **「默认跟随 Windows 系统代理」**；也可以直接在代理输入框手动填写 `127.0.0.1:7890` 或 `socks5://127.0.0.1:7891`，点击 **「检测出口」** 确认出口 IP 和地区后再执行批量任务。
 </details>

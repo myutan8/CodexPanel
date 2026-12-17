@@ -1,4 +1,4 @@
-﻿# build.ps1 - 构建 CodexPanel 发布包（零 SDK，使用 Windows 自带 .NET Framework 4.8 csc.exe）
+# build.ps1 - 构建 CodexPanel 发布包（零 SDK，使用 Windows 自带 .NET Framework 4.8 csc.exe）
 # 用法： powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 #
 # 产物：
@@ -12,7 +12,7 @@
 #   dist\CodexPanel-<Version>-win-x64.zip
 
 param(
-    [string]$Version = '1.0.0'
+    [string]$Version = '1.1.0'
 )
 
 $ErrorActionPreference = 'Stop'

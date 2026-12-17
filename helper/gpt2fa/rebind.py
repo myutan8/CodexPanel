@@ -587,7 +587,7 @@ class RebindBatchRunner:
                         aid,
                         status="retry_wait",
                         stage=f"换代理重试 ({attempt}/{max_attempts})",
-                        message=f"命中 CF/403，1.5s 后自动切换健康代理重试",
+                        message="命中 CF/403，1.5s 后自动切换健康代理重试",
                     )
                     self._cancel.wait(1.5)
                     continue
@@ -730,5 +730,4 @@ class RebindBatchRunner:
                     f"成功 {self._state['succeeded']}，跳过 {self._state['skipped']}，失败 {self._state['failed']}"
                 )
             self.store._bump()
-
 

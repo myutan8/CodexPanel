@@ -2811,7 +2811,7 @@ namespace CodexPanel
                     {
                         if (!string.IsNullOrEmpty(activeAccountId))
                         {
-                            // 本地会话记录只作兜底：如果该账号已有更新的服务端配额缓存（「刷新配额」写入），
+            // 本地会话记录只作兜底：如果该账号已有更新的服务端配额缓存（「刷新状态」写入），
                             // 不能被更旧的本地 session 记录覆盖。
                             var existing = GetOrCreateMeta(activeAccountId);
                             bool hasCached = existing.Cached5hUsed.HasValue || existing.CachedWeekUsed.HasValue;

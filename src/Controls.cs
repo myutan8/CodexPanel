@@ -885,6 +885,17 @@ namespace CodexPanel
         RectangleF _recRect;
         bool _hoverRec;
 
+        public bool RecommendationIsCurrent
+        {
+            get
+            {
+                if (_recommended == null) return false;
+                if (_recommended.IsActive) return true;
+                return !string.IsNullOrEmpty(_label)
+                    && string.Equals(_recommended.Label, _label, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
         public AccountSummaryBanner()
         {
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
@@ -986,23 +997,69 @@ namespace CodexPanel
                 Theme.DrawPill(g, badgeX, topY, pillH, "存档: " + _label, Theme.FTiny, Theme.BgInput, Theme.TextSecondary, Theme.BorderStrong);
             }
 
-            // 右侧垂直居中：推荐安全切号胶囊按钮（已按用户要求移除右上角防封评分徽章与底部冗余提示）
+            // 右侧垂直居中：推荐安全切号 / 启动当前账号胶囊按钮
             float rightLimit = Width - pad;
             if (_recommended != null)
             {
-                string recTxt = "推荐安全切号：" + _recommended.Label + " →";
-                SizeF sz = g.MeasureString(recTxt, Theme.FSmallBold);
-                float rw = sz.Width + Theme.Sf(22f), rh = Theme.Sf(28f);
+                bool currentRec = RecommendationIsCurrent;
+                string prefix = currentRec ? "启动" : "推荐安全切号";
+                string target = currentRec ? "" : (_recommended.Label ?? "");
+                Font prefixFont = currentRec ? Theme.FSmallBold : Theme.FTiny;
+                Font targetFont = Theme.FSmallBold;
+                float iconSize = Theme.Sf(14f);
+                float chipGap = Theme.Sf(6f);
+                float arrowSize = Theme.Sf(8f);
+                float innerPad = Theme.Sf(11f);
+                SizeF prefixSz = g.MeasureString(prefix, prefixFont);
+                SizeF targetSz = target.Length > 0 ? g.MeasureString(target, targetFont) : SizeF.Empty;
+                float rw = innerPad * 2f + iconSize + chipGap + prefixSz.Width;
+                if (target.Length > 0) rw += chipGap + targetSz.Width + chipGap + arrowSize;
+                float rh = Theme.Sf(30f);
                 _recRect = new RectangleF(Width - rw - pad, (Height - rh) / 2f, rw, rh);
                 rightLimit = Math.Min(rightLimit, _recRect.Left - Theme.Sf(14f));
+
+                Color accent = currentRec ? Theme.Emerald : Theme.Sky;
+                Color bg = currentRec ? Theme.EmeraldBg : (_hoverRec ? Theme.SkyBg : Theme.BgInput);
+                Color border = currentRec ? Theme.EmeraldBorder : (_hoverRec ? Theme.Sky : Theme.SkyBorder);
+                Color targetColor = currentRec ? Theme.Emerald : (_hoverRec ? Theme.Sky : Theme.TextPrimary);
                 using (var rp = Theme.RoundRect(_recRect, rh / 2f))
-                using (var rb = new SolidBrush(_hoverRec ? Theme.SkyBg : Theme.BgInput))
-                using (var rpen = new Pen(_hoverRec ? Theme.Sky : Theme.BorderStrong, 1f))
-                using (var rt = new SolidBrush(_hoverRec ? Theme.Sky : Theme.TextSecondary))
+                using (var rb = new SolidBrush(bg))
+                using (var rpen = new Pen(border, 1f))
                 {
                     g.FillPath(rb, rp);
                     g.DrawPath(rpen, rp);
-                    g.DrawString(recTxt, Theme.FSmallBold, rt, _recRect, Theme.SfCenter);
+
+                    float ix = _recRect.X + innerPad;
+                    float iy = _recRect.Y + (_recRect.Height - iconSize) / 2f;
+                    if (currentRec)
+                        Theme.DrawActionGlyph(g, "play", new RectangleF(ix, iy, iconSize, iconSize), accent);
+                    else
+                        DrawRecommendShield(g, new RectangleF(ix, iy, iconSize, iconSize), accent);
+
+                    float tx = ix + iconSize + chipGap;
+                    using (var sf = new StringFormat { LineAlignment = StringAlignment.Center, Alignment = StringAlignment.Near, FormatFlags = StringFormatFlags.NoWrap })
+                    {
+                        using (var prefixBrush = new SolidBrush(currentRec ? Theme.Emerald : Theme.TextSecondary))
+                            g.DrawString(prefix, prefixFont, prefixBrush, new RectangleF(tx, _recRect.Y, prefixSz.Width + 2f, _recRect.Height), sf);
+                        tx += prefixSz.Width + chipGap;
+                        if (target.Length > 0)
+                        {
+                            using (var targetBrush = new SolidBrush(targetColor))
+                                g.DrawString(target, targetFont, targetBrush, new RectangleF(tx, _recRect.Y, targetSz.Width + 2f, _recRect.Height), sf);
+                            tx += targetSz.Width + chipGap;
+                            using (var arrowPen = new Pen(accent, Theme.Sf(1.5f)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+                            {
+                                float cx = tx + arrowSize * 0.2f;
+                                float cy = _recRect.Y + _recRect.Height / 2f;
+                                g.DrawLines(arrowPen, new[]
+                                {
+                                    new PointF(cx, cy - arrowSize * 0.48f),
+                                    new PointF(cx + arrowSize * 0.64f, cy),
+                                    new PointF(cx, cy + arrowSize * 0.48f)
+                                });
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1013,6 +1070,32 @@ namespace CodexPanel
                 string mainTxt = _loggedIn ? _email : "未登录 · 请在官方 Codex 客户端登录后点下方「保存当前」";
                 Font mainFont = _loggedIn ? Theme.FTitle : Theme.FHeading;
                 g.DrawString(mainTxt, mainFont, bEmail, new RectangleF(pad, emailY, Math.Max(120f, rightLimit - pad), emailH), Theme.SfLeftEllipsis);
+            }
+        }
+
+        static void DrawRecommendShield(Graphics g, RectangleF r, Color color)
+        {
+            using (var pen = new Pen(color, Theme.Sf(1.35f)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+            using (var path = new GraphicsPath())
+            {
+                float x = r.X, y = r.Y, w = r.Width, h = r.Height;
+                path.AddLines(new[]
+                {
+                    new PointF(x + w * 0.50f, y + h * 0.06f),
+                    new PointF(x + w * 0.86f, y + h * 0.22f),
+                    new PointF(x + w * 0.80f, y + h * 0.66f),
+                    new PointF(x + w * 0.50f, y + h * 0.96f),
+                    new PointF(x + w * 0.20f, y + h * 0.66f),
+                    new PointF(x + w * 0.14f, y + h * 0.22f)
+                });
+                path.CloseFigure();
+                g.DrawPath(pen, path);
+                g.DrawLines(pen, new[]
+                {
+                    new PointF(x + w * 0.32f, y + h * 0.48f),
+                    new PointF(x + w * 0.45f, y + h * 0.62f),
+                    new PointF(x + w * 0.70f, y + h * 0.34f)
+                });
             }
         }
     }

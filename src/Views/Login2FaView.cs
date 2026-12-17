@@ -351,7 +351,7 @@ namespace CodexPanel
             var barRight = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = false, BackColor = Theme.BgCanvas, Padding = new Padding(0), Margin = new Padding(0) };
             _btnExtract = new ModernButton("提取 AT", ButtonVariant.Primary, 66) { Height = Theme.S(32), Margin = Theme.Pad(0, 1, 4, 0) };
             _btnExtract.Click += delegate { RunOp(ResolveOp("extract_at"), SelectedAccounts()); };
-            _btnToCodex = new ModernButton("导入存档", ButtonVariant.Blue, 76) { Height = Theme.S(32), Margin = Theme.Pad(0, 1, 4, 0) };
+            _btnToCodex = new ModernButton("导入号池", ButtonVariant.Blue, 76) { Height = Theme.S(32), Margin = Theme.Pad(0, 1, 4, 0) };
             _btnToCodex.Click += delegate { RunOp(ResolveOp("codex_oauth_login"), SelectedAccounts()); };
             _btnRebind = new ModernButton("换绑 2FA", ButtonVariant.Amber, 74) { Height = Theme.S(32), Margin = Theme.Pad(0, 1, 4, 0) };
             _btnRebind.Click += delegate { RunOp(ResolveOp("rebind_2fa"), SelectedAccounts()); };
@@ -1559,29 +1559,34 @@ namespace CodexPanel
             if (isRebind)
             {
                 bool keepMode = _cmbLogoutMode.SelectedIndex == 1;
-                string warn = "即将对 " + usable.Count + " 个账号执行【" + (isBrowserOp ? (browserLabel + "模拟人工换绑 2FA（固定串行）") : "协议在线换绑 2FA") + "】。\n\n" +
-                              "• 每步破坏性操作前自动校验 180 秒密码验证窗口，超时直接中止、不删旧 2FA\n" +
-                              "• 新密钥生成后会第一时间写入本地列表与 twofa_history.log\n" +
-                              "• 会话策略：" + (keepMode ? "保留当前会话并写入 AT" : "全设备登出（推荐，清空旧会话、不返回 AT）") + "\n\n确定继续吗？";
-                if (MessageBox.Show(FindForm(), warn, "确认在线换绑 2FA", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                string method = isBrowserOp
+                    ? browserLabel + "浏览器自动登录 → 校验当前 2FA → 绑定新 2FA → 激活校验"
+                    : "协议登录 → 校验当前 2FA → 绑定新 2FA → 激活校验";
+                string sessionText = keepMode ? "保留当前会话，踢出其他在线设备" : "全设备登出";
+                string warn = "方式：" + method + "\r\n\r\n会话：" + sessionText + "\r\n\r\n注意：新账号一次性修改密码 + 2FA 容易触发风控。";
+                if (!DarkDialogs.ConfirmAction(FindForm(), "确认换绑 2FA", "准备换绑 " + usable.Count + " 个账号的 2FA",
+                        isBrowserOp ? browserLabel + "模拟人工 · 固定串行" : "协议通道 · 无界面",
+                        warn, "开始换绑", ButtonVariant.Amber, true))
                     return;
             }
             else if (isChangePwd)
             {
-                string warn = "即将对 " + usable.Count + " 个账号执行【" + browserLabel + "浏览器改密（固定串行 1 并发）】。\n\n" +
-                              "• 本地自动生成 20~24 位密码学强随机密码（确认前仅存内存，绝不打印到日志）\n" +
-                              "• 逐号启动独立无痕浏览器完成账号重验与改密，仅在 POST 2xx 且新密码重登验证通过后才更新本地密码\n" +
-                              "• 2FA 保持不变，不合并换绑 2FA；若刚换绑过 2FA，官方有 24 小时冷却期\n" +
-                              "• 遇人机/邮箱/手机验证将直接跳过失败（不暂停）；改密成功后关联切号存档自动标记「需要重新授权」\n\n确定继续吗？";
-                if (MessageBox.Show(FindForm(), warn, "确认批量修改密码", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                string warn = "方式：" + browserLabel + "浏览器自动登录 → 当前密码 + TOTP 重验 → 设置新密码 → 新密码重登验证\r\n\r\n" +
+                              "2FA 保持不变；成功后更新本地密码，关联切号存档标记「需要重新授权」。\r\n" +
+                              "遇人机 / 邮箱 / 手机验证将跳过该账号。\r\n\r\n" +
+                              "注意：新账号一次性修改密码 + 2FA 容易触发风控。";
+                if (!DarkDialogs.ConfirmAction(FindForm(), "确认修改密码", "准备修改 " + usable.Count + " 个账号的登录密码",
+                        browserLabel + " · 固定串行", warn, "开始改密", ButtonVariant.Amber, true))
                     return;
             }
             else if (isRecover)
             {
-                string warn = "即将对 " + usable.Count + " 个账号执行【" + (isBrowserOp ? (browserLabel + "核验 / 补激活 2FA") : "协议核验 / 补激活 2FA") + "】。\n\n" +
-                              "• 优先查询服务端 mfa_info：若已有活跃 2FA 则直接确认正常，不改动现有密钥\n" +
-                              "• 若服务端处于待激活/无活跃因子状态，将自动补注册并激活新 2FA\n\n确定继续吗？";
-                if (MessageBox.Show(FindForm(), warn, "核验 / 补激活 2FA", MessageBoxButtons.YesNo, MessageBoxIcon.Information) != DialogResult.Yes)
+                string method = isBrowserOp
+                    ? browserLabel + "浏览器自动登录 → 优先核验现有 2FA → 待激活时补绑定并激活"
+                    : "协议登录 → 优先核验现有 2FA → 待激活时补绑定并激活";
+                if (!DarkDialogs.ConfirmAction(FindForm(), "核验 / 补激活 2FA", "准备核验 " + usable.Count + " 个账号的 2FA",
+                        isBrowserOp ? browserLabel + " · 固定串行" : "协议通道 · 无界面",
+                        "方式：" + method, "开始核验", ButtonVariant.Primary, false))
                     return;
             }
 

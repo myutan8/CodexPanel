@@ -1,4 +1,4 @@
-// Setup.cs —— Codex 账号面板 v1.0.0 安装程序（Antigravity 深色圆角界面、GZip 压缩载荷、高 DPI 感知、内嵌主程序与卸载程序及协议助手）
+// Setup.cs —— Codex 账号面板 v1.1.0 安装程序（Antigravity 深色圆角界面、GZip 压缩载荷、高 DPI 感知、内嵌主程序与卸载程序及协议助手）
 using System;
 using System.Diagnostics;
 using System.Drawing;
@@ -12,8 +12,8 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Codex 账号面板 安装程序")]
 [assembly: AssemblyProduct("CodexPanel")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 
 namespace CodexPanelSetup
 {
@@ -75,7 +75,7 @@ namespace CodexPanelSetup
 
     internal static class Installer
     {
-        public const string Version = "1.0.0";
+        public const string Version = "1.1.0";
 
         public static string DefaultDir
         {

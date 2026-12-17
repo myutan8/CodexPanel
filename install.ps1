@@ -1,4 +1,4 @@
-﻿# Codex 账号面板 - 安装脚本（Windows，用户级安装，无需管理员）
+# Codex 账号面板 - 安装脚本（Windows，用户级安装，无需管理员）
 #
 # 用法：右键“使用 PowerShell 运行”，或在 PowerShell 中执行：
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
@@ -93,7 +93,7 @@ if (-not $NoRegistry) {
         $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\CodexPanel'
         if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
         Set-ItemProperty -Path $key -Name 'DisplayName' -Value 'Codex 账号面板'
-        Set-ItemProperty -Path $key -Name 'DisplayVersion' -Value '1.0.0'
+        Set-ItemProperty -Path $key -Name 'DisplayVersion' -Value '1.1.0'
         Set-ItemProperty -Path $key -Name 'Publisher' -Value 'CodexPanel'
         Set-ItemProperty -Path $key -Name 'InstallLocation' -Value $InstallDir
         Set-ItemProperty -Path $key -Name 'DisplayIcon' -Value ($targetExe + ',0')

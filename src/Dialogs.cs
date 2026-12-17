@@ -603,6 +603,101 @@ namespace CodexPanel
             return choice;
         }
 
+        public static bool ConfirmAction(IWin32Window owner, string title, string heading, string subtitle,
+            string details, string confirmText = "继续", ButtonVariant confirmVariant = ButtonVariant.Amber,
+            bool defaultCancel = true)
+        {
+            bool confirmed = false;
+            using (var f = CreateBaseDialog(title, 560, 292, false))
+            {
+                var head = CreateHeaderBlock(heading, subtitle, null);
+                var body = new Panel { Dock = DockStyle.Fill, BackColor = Theme.BgCanvas, Padding = Theme.Pad(18, 10, 18, 10) };
+                var tb = new TextBox
+                {
+                    Multiline = true,
+                    ReadOnly = true,
+                    BorderStyle = BorderStyle.None,
+                    BackColor = Theme.BgCard,
+                    ForeColor = Theme.TextPrimary,
+                    Font = Theme.FSmall,
+                    Text = details ?? "",
+                    Dock = DockStyle.Fill,
+                    TabStop = false,
+                    ShortcutsEnabled = false
+                };
+                var box = Theme.WrapRoundedBox(tb, Theme.BgCard, Theme.Border, 9, Theme.Pad(14, 12, 14, 12));
+                box.Dock = DockStyle.Fill;
+                body.Controls.Add(box);
+
+                var footer = Theme.CreateDialogFooter(62);
+                var flow = new FlowLayoutPanel { Dock = DockStyle.Right, AutoSize = true, WrapContents = false, BackColor = Theme.BgSidebar, Margin = new Padding(0), Padding = new Padding(0) };
+                var btnOk = new ModernButton(confirmText, confirmVariant, 112) { CornerRadius = 8, Height = Theme.S(34), Margin = Theme.Pad(0, 0, 10, 0) };
+                var btnCancel = new ModernButton("取消", ButtonVariant.Secondary, 80) { CornerRadius = 8, Height = Theme.S(34), Margin = new Padding(0) };
+                btnOk.Click += delegate { confirmed = true; f.Close(); };
+                btnCancel.Click += delegate { f.Close(); };
+                flow.Controls.Add(btnOk);
+                flow.Controls.Add(btnCancel);
+                footer.Controls.Add(flow);
+
+                f.AcceptButton = defaultCancel ? btnCancel : btnOk;
+                f.CancelButton = btnCancel;
+                f.Controls.Add(body);
+                f.Controls.Add(head);
+                f.Controls.Add(footer);
+                f.Shown += delegate { (defaultCancel ? (Control)btnCancel : btnOk).Focus(); };
+                f.ShowDialog(owner);
+            }
+            return confirmed;
+        }
+
+        public static string ChooseReauthorizeMode(IWin32Window owner, int total)
+        {
+            string choice = "cancel";
+            using (var f = CreateBaseDialog("重新授权", 600, 252, false))
+            {
+                var head = CreateHeaderBlock("选择重新授权方式", "将为 " + total + " 个账号重新获取授权", null);
+                var body = new Panel { Dock = DockStyle.Fill, BackColor = Theme.BgCanvas, Padding = Theme.Pad(18, 10, 18, 10) };
+                var tb = new TextBox
+                {
+                    Multiline = true,
+                    ReadOnly = true,
+                    BorderStyle = BorderStyle.None,
+                    BackColor = Theme.BgCard,
+                    ForeColor = Theme.TextPrimary,
+                    Font = Theme.FSmall,
+                    Text = "Edge 无痕：真实浏览器自动填表，遇到验证暂停等待手动完成。\r\n协议通道：无界面高并发，适合批量快速刷新。",
+                    Dock = DockStyle.Fill,
+                    TabStop = false,
+                    ShortcutsEnabled = false
+                };
+                var box = Theme.WrapRoundedBox(tb, Theme.BgCard, Theme.Border, 9, Theme.Pad(14, 12, 14, 12));
+                box.Dock = DockStyle.Fill;
+                body.Controls.Add(box);
+
+                var footer = Theme.CreateDialogFooter(62);
+                var flow = new FlowLayoutPanel { Dock = DockStyle.Right, AutoSize = true, WrapContents = false, BackColor = Theme.BgSidebar, Margin = new Padding(0), Padding = new Padding(0) };
+                var btnBrowser = new ModernButton("Edge 无痕（推荐）", ButtonVariant.Primary, 176) { CornerRadius = 8, Height = Theme.S(34), Margin = Theme.Pad(0, 0, 10, 0) };
+                var btnProtocol = new ModernButton("协议通道", ButtonVariant.Secondary, 108) { CornerRadius = 8, Height = Theme.S(34), Margin = Theme.Pad(0, 0, 10, 0) };
+                var btnCancel = new ModernButton("取消", ButtonVariant.Secondary, 80) { CornerRadius = 8, Height = Theme.S(34), Margin = new Padding(0) };
+                btnBrowser.Click += delegate { choice = "browser"; f.Close(); };
+                btnProtocol.Click += delegate { choice = "protocol"; f.Close(); };
+                btnCancel.Click += delegate { f.Close(); };
+                flow.Controls.Add(btnBrowser);
+                flow.Controls.Add(btnProtocol);
+                flow.Controls.Add(btnCancel);
+                footer.Controls.Add(flow);
+
+                f.AcceptButton = btnBrowser;
+                f.CancelButton = btnCancel;
+                f.Controls.Add(body);
+                f.Controls.Add(head);
+                f.Controls.Add(footer);
+                f.Shown += delegate { btnBrowser.Focus(); };
+                f.ShowDialog(owner);
+            }
+            return choice;
+        }
+
         // 批量添加 / 替换 / 移除 / 清空账号标签弹窗
         public static bool PromptBatchTags(IWin32Window owner, string targetTitle, List<string> existingTags, string initialTags,
             out List<string> outTags, out string outMode)

@@ -105,7 +105,9 @@ namespace CodexPanel
             _banner = new AccountSummaryBanner { Dock = DockStyle.Fill, Margin = Theme.Pad(0, 0, 0, 10) };
             _banner.RecommendClicked += delegate
             {
-                if (_recommended != null) SwitchAccountWithGuards(_recommended.Label, _svc.Settings.AutoLaunchAfterSwitch);
+                if (_recommended == null) return;
+                if (_banner.RecommendationIsCurrent) { LaunchCurrentCodex(); return; }
+                SwitchAccountWithGuards(_recommended.Label, _svc.Settings.AutoLaunchAfterSwitch);
             };
             root.Controls.Add(_banner, 0, 0);
 
@@ -154,7 +156,7 @@ namespace CodexPanel
             mid.Controls.Add(kpiStack, 2, 0);
             root.Controls.Add(mid, 0, 1);
 
-            // 3. 主操作条（左侧：OAuth / 导入 / 导出 / 刷新配额 / 保存当前；右侧：切换 / 切换并登录 / 更多）
+            // 3. 主操作条（左侧：OAuth / 导入 / 导出 / 刷新状态 / 保存当前；右侧：切换 / 切换并登录 / 更多）
             var actionBar = new Panel { Dock = DockStyle.Fill, BackColor = Theme.BgCanvas, Margin = Theme.Pad(0, 0, 0, 2) };
             var actLeft = new FlowLayoutPanel
             {
@@ -173,7 +175,7 @@ namespace CodexPanel
             _btnExport = new ModernButton("导出", ButtonVariant.Secondary, 56) { Margin = Theme.Pad(0, 0, 6, 0) };
             _btnExport.Click += delegate { OpenExportDialog(0); };
 
-            _btnQuotaSync = new ModernButton("刷新配额", ButtonVariant.Secondary, 80) { Margin = Theme.Pad(0, 0, 6, 0) };
+            _btnQuotaSync = new ModernButton("刷新状态", ButtonVariant.Secondary, 80) { Margin = Theme.Pad(0, 0, 6, 0) };
             _btnQuotaSync.Click += delegate { SyncAccountsQuotaAsync(BatchTargets()); };
 
             _btnReauth = new ModernButton("重新授权", ButtonVariant.Amber, 82) { Margin = Theme.Pad(0, 0, 6, 0) };
@@ -460,7 +462,7 @@ namespace CodexPanel
                 validLabels.Add(a.Label ?? "");
                 a.Meta = _svc.GetOrCreateMeta(a.MetaKey);
             }
-            // 顶部额度卡优先展示当前账号最近一次「刷新配额」写入的服务端配额（比本地 session 兜底更新）
+            // 顶部额度卡优先展示当前账号最近一次「刷新状态」写入的服务端配额（比本地 session 兜底更新）
             var activeSnapQ = _allAccounts.FirstOrDefault(x => x.IsActive);
             if (activeSnapQ != null && activeSnapQ.Meta != null)
             {
@@ -476,7 +478,7 @@ namespace CodexPanel
                         q.FiveHour = MetaQuotaWindow(am.Cached5hUsed, am.Cached5hResetsAt) ?? _lastQuota.FiveHour;
                         q.Weekly = MetaQuotaWindow(am.CachedWeekUsed, am.CachedWeekResetsAt) ?? _lastQuota.Weekly;
                         q.UpdatedAt = metaAtOk ? (DateTime?)metaAt : null;
-                        q.Message = "来自配额刷新缓存";
+                        q.Message = "来自状态刷新缓存";
                         _lastQuota = q;
                     }
                 }
@@ -1169,7 +1171,7 @@ namespace CodexPanel
 
         void SyncAccountsQuotaAsync(List<AccountSnapshot> targets)
         {
-            if (_syncingQuota) { _toast("正在刷新配额，请稍候…", Theme.Sky); return; }
+            if (_syncingQuota) { _toast("正在刷新状态，请稍候…", Theme.Sky); return; }
             if (targets == null || targets.Count == 0) targets = new List<AccountSnapshot>(_filteredAccounts);
             if (targets.Count == 0) { _toast("当前没有可查询的账号", Theme.Amber); return; }
 
@@ -1195,7 +1197,7 @@ namespace CodexPanel
             _syncingQuota = true;
             _btnQuotaSync.Enabled = false;
             _btnQuotaSync.Text = "刷新中…";
-            _toast("正在查询 " + payloadList.Count + " 个账号的 5h/7d 配额与 Plus 到期时间…", Theme.Sky);
+            _toast("正在检查 " + payloadList.Count + " 个账号的可用状态与配额…", Theme.Sky);
 
             var req = new Dictionary<string, object>();
             req["op"] = "fetch_quota";
@@ -1300,15 +1302,15 @@ namespace CodexPanel
                         {
                             _syncingQuota = false;
                             _btnQuotaSync.Enabled = true;
-                            _btnQuotaSync.Text = "刷新配额";
+                            _btnQuotaSync.Text = "刷新状态";
                             _notifyGlobalRefresh();
-                            if (!string.IsNullOrEmpty(errMsg)) _toast("配额刷新失败：" + errMsg, Theme.Red);
+                            if (!string.IsNullOrEmpty(errMsg)) _toast("状态刷新失败：" + errMsg, Theme.Red);
                             else if (ok == 0 && !string.IsNullOrEmpty(firstFailDetail))
                             {
                                 string shortDet = firstFailDetail.Length > 80 ? firstFailDetail.Substring(0, 80) + "…" : firstFailDetail;
-                                _toast("配额刷新失败 (0/" + total + ")：" + shortDet, Theme.Amber);
+                                _toast("状态刷新失败 (0/" + total + ")：" + shortDet, Theme.Amber);
                             }
-                            else _toast("配额刷新完成：成功 " + ok + " / " + total, ok > 0 ? Theme.Emerald : Theme.Amber);
+                            else _toast("状态刷新完成：成功 " + ok + " / " + total, ok > 0 ? Theme.Emerald : Theme.Amber);
                         }));
                     }
                     catch { }
@@ -1412,23 +1414,18 @@ namespace CodexPanel
             int total = oauthItems.Count + atItems.Count;
             if (total == 0)
             {
-                var ans = MessageBox.Show(FindForm(),
-                    "在「提AT/改2fa」列表中未找到所选账号的密码与 2FA 记录，无法自动协议重新授权。\n\n" +
-                    "• 如需用账号密码+2FA 自动重新授权，请先前往「提AT/改2fa」导入 邮箱----密码----2FA\n" +
-                    "• 也可以直接点击上方「OAuth 授权」在无痕浏览器中重新登录\n\n是否立即跳转到「提AT/改2fa」页面？",
-                    "无法匹配账号密码 / 2FA", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
-                if (ans == DialogResult.Yes) _navigate("login2fa");
+                bool goImport = DarkDialogs.ConfirmAction(FindForm(), "无法自动重新授权",
+                    "未找到账号密码 / 2FA",
+                    "当前所选账号缺少可用于自动重新授权的凭据",
+                    "方式：\r\n• 先在「提AT/改2fa」导入 邮箱----密码----2FA\r\n• 或直接使用上方「OAuth 授权」在无痕浏览器中重新登录",
+                    "前往导入", ButtonVariant.Primary, false);
+                if (goImport) _navigate("login2fa");
                 return;
             }
 
-            DialogResult modeChoice = MessageBox.Show(FindForm(),
-                "即将为 " + total + " 个账号按「提AT/改2fa」中的最新账号密码 + 2FA 重新授权，请选择执行方式：\n\n" +
-                "• 点【是】：Edge 无痕自动填表（推荐 · 串行隔离更稳，遇人机/手机验证暂停等待手动完成）\n" +
-                "• 点【否】：协议通道（无界面高并发，适合大批量快速刷入）\n" +
-                "• 点【取消】：暂不执行",
-                "选择重新授权方式", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
-            if (modeChoice == DialogResult.Cancel) return;
-            bool useBrowser = (modeChoice == DialogResult.Yes);
+            string modeChoice = DarkDialogs.ChooseReauthorizeMode(FindForm(), total);
+            if (modeChoice == "cancel") return;
+            bool useBrowser = modeChoice == "browser";
             string oauthOp = useBrowser ? "codex_oauth_browser" : "codex_oauth_login";
             string atOp = useBrowser ? "extract_at_browser" : "extract_at";
 
@@ -1778,6 +1775,16 @@ namespace CodexPanel
                 return;
             }
             SwitchAccountWithGuards(a.Label, launchAfter);
+        }
+
+        void LaunchCurrentCodex()
+        {
+            string mode = _svc.Settings.LaunchTargetMode;
+            if (string.IsNullOrEmpty(mode) || string.Equals(mode, "none", StringComparison.OrdinalIgnoreCase)) mode = "desktop";
+            string message;
+            bool ok = _svc.LaunchCodexClient(mode, out message);
+            if (ok) _toast(string.IsNullOrEmpty(message) ? "已启动 Codex" : ("已启动 Codex · " + message), Theme.Emerald);
+            else _toast("启动 Codex 失败：" + message, Theme.Red);
         }
 
         public void RevertLast()

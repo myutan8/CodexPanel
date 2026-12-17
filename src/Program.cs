@@ -10,8 +10,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Codex 账号面板")]
 [assembly: AssemblyDescription("Codex 本地账号管理控制台：快照切换、额度监控、独立实例、账号登录提取 AT 与 2FA 换绑")]
 [assembly: AssemblyProduct("CodexPanel")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 
 namespace CodexPanel
 {
