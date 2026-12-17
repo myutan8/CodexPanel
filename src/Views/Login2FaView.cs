@@ -24,6 +24,9 @@ namespace CodexPanel
         readonly List<LoginAccount> _filtered = new List<LoginAccount>();
         readonly HashSet<string> _checkedEmails = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         readonly List<string> _lastRebindLines = new List<string>();
+        readonly List<string> _lastPwdLines = new List<string>();
+        readonly Dictionary<string, string> _pendingNewPasswords = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        string _unknownPwdEmail = "";
         readonly HashSet<string> _confirmedThisRun = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string, string> _runOldSecrets = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         readonly StringBuilder _stderr = new StringBuilder();
@@ -50,6 +53,7 @@ namespace CodexPanel
         ModernButton _btnExtract;
         ModernButton _btnToCodex;
         ModernButton _btnRebind;
+        ModernButton _btnChangePwd;
         ModernButton _btnStop;
         ModernButton _btnCheckProxy;
         ModernButton _btnCopy;
@@ -141,8 +145,8 @@ namespace CodexPanel
 
             var btnAddOne = new ModernButton("+ 新增账号", ButtonVariant.Secondary, 90) { Height = Theme.S(32), Margin = Theme.Pad(0, 0, 6, 0) };
             btnAddOne.Click += delegate { AddSingleAccount(); };
-            var btnHistory = new ModernButton("2FA 变更历史", ButtonVariant.Secondary, 102) { Height = Theme.S(32), Margin = new Padding(0) };
-            btnHistory.Click += delegate { ShowHistoryDialog(); };
+            var btnHistory = new ModernButton("变更历史 ▾", ButtonVariant.Secondary, 102) { Height = Theme.S(32), Margin = new Padding(0) };
+            btnHistory.Click += delegate { ShowHistoryMenu(btnHistory); };
 
             headRight.Controls.Add(_lblEnvBadge);
             headRight.Controls.Add(btnAddOne);
@@ -196,6 +200,7 @@ namespace CodexPanel
             _txtInput = new TextBox
             {
                 Multiline = true,
+                MaxLength = 0,
                 ScrollBars = ScrollBars.Vertical,
                 Dock = DockStyle.Fill,
                 BackColor = Theme.BgInput,
@@ -286,7 +291,7 @@ namespace CodexPanel
             rowW.Controls.Add(_numDelayMax);
             rightInner.Controls.Add(rowW, 0, 2);
 
-            // Row D: 换绑选项
+            // Row D: 换绑选项（清理对话 + 换绑会话策略）
             var rowC = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, BackColor = Theme.BgCard, Margin = new Padding(0) };
             rowC.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             rowC.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -296,14 +301,14 @@ namespace CodexPanel
             rowC.Controls.Add(_chkClearChats, 0, 0);
             rowC.Controls.Add(new Label { Text = "换绑会话", ForeColor = Theme.TextSecondary, Font = Theme.FTiny, AutoSize = true, Margin = Theme.Pad(0, 8, 6, 0) }, 1, 0);
             _cmbLogoutMode = new DarkDropdown { Dock = DockStyle.Fill, Font = Theme.FTiny, Margin = Theme.Pad(0, 2, 0, 2) };
-            _cmbLogoutMode.SetItems(new[] { "全设备登出（推荐，清空旧会话更安全）", "保留最新会话（不登出，保留 AT）" }, 0);
+            _cmbLogoutMode.SetItems(new[] { "全设备登出（默认，不返回 AT）", "保留当前会话（不登出，导入 AT）" }, 0);
             rowC.Controls.Add(_cmbLogoutMode, 2, 0);
             rightInner.Controls.Add(rowC, 0, 3);
 
             // Row E: 提示（随执行方式动态更新）
             _lblProxyStatus = new Label
             {
-                Text = "模拟人工模式：提取 AT / 导入切号 / 换绑 2FA 将逐号拉起独立 Edge 无痕窗口执行，遇人机验证暂停等待手动完成",
+                Text = "模拟人工（串行）：逐号拉起独立 Edge 无痕窗执行，遇验证暂停（改密遇验证跳过）",
                 ForeColor = Theme.TextMuted,
                 Font = Theme.FTiny,
                 Dock = DockStyle.Fill,
@@ -335,33 +340,36 @@ namespace CodexPanel
             bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             bar.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
-            _btnImport = new ModernButton("导入", ButtonVariant.Indigo, 62) { Height = Theme.S(32), Margin = Theme.Pad(0, 1, 6, 0) };
+            _btnImport = new ModernButton("导入", ButtonVariant.Indigo, 56) { Height = Theme.S(32), Margin = Theme.Pad(0, 1, 6, 0) };
             _btnImport.Click += delegate { ImportLines(); };
-            _txtSearch = new ModernInputBox { Placeholder = "搜索邮箱 / 备注…", Dock = DockStyle.Fill, MinimumSize = Theme.Sz(90, 32), Height = Theme.S(32), Margin = Theme.Pad(0, 1, 6, 1) };
+            _txtSearch = new ModernInputBox { Placeholder = "搜索邮箱 / 备注…", Dock = DockStyle.Fill, MinimumSize = Theme.Sz(84, 32), Height = Theme.S(32), Margin = Theme.Pad(0, 1, 6, 1) };
             _txtSearch.TextChanged += delegate { RefreshGridInternal(false); };
-            _cmbFilter = new DarkDropdown { Size = Theme.Sz(108, 32), Margin = Theme.Pad(0, 1, 8, 0) };
-            _cmbFilter.SetItems(new[] { "全部", "已有 AT", "未提取", "已换绑新 2FA", "未换绑 2FA", "失败", "Plus/Pro", "Free" }, 0);
+            _cmbFilter = new DarkDropdown { Size = Theme.Sz(106, 32), Margin = Theme.Pad(0, 1, 6, 0) };
+            _cmbFilter.SetItems(new[] { "全部", "已有 AT", "未提取", "已换绑新 2FA", "未换绑 2FA", "已改密", "未改密", "失败", "Plus/Pro", "Free" }, 0);
             _cmbFilter.SelectedIndexChanged += delegate { RefreshGridInternal(false); };
 
             var barRight = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = false, BackColor = Theme.BgCanvas, Padding = new Padding(0), Margin = new Padding(0) };
-            _btnExtract = new ModernButton("提取 AT", ButtonVariant.Primary, 72) { Height = Theme.S(32), Margin = Theme.Pad(0, 1, 5, 0) };
+            _btnExtract = new ModernButton("提取 AT", ButtonVariant.Primary, 66) { Height = Theme.S(32), Margin = Theme.Pad(0, 1, 4, 0) };
             _btnExtract.Click += delegate { RunOp(ResolveOp("extract_at"), SelectedAccounts()); };
-            _btnToCodex = new ModernButton("导入切号存档", ButtonVariant.Blue, 96) { Height = Theme.S(32), Margin = Theme.Pad(0, 1, 5, 0) };
+            _btnToCodex = new ModernButton("导入存档", ButtonVariant.Blue, 76) { Height = Theme.S(32), Margin = Theme.Pad(0, 1, 4, 0) };
             _btnToCodex.Click += delegate { RunOp(ResolveOp("codex_oauth_login"), SelectedAccounts()); };
-            _btnRebind = new ModernButton("换绑 2FA", ButtonVariant.Amber, 76) { Height = Theme.S(32), Margin = Theme.Pad(0, 1, 5, 0) };
+            _btnRebind = new ModernButton("换绑 2FA", ButtonVariant.Amber, 74) { Height = Theme.S(32), Margin = Theme.Pad(0, 1, 4, 0) };
             _btnRebind.Click += delegate { RunOp(ResolveOp("rebind_2fa"), SelectedAccounts()); };
-            _btnStop = new ModernButton("停止", ButtonVariant.Danger, 54) { Height = Theme.S(32), Margin = Theme.Pad(0, 1, 5, 0), Enabled = false, Visible = false };
+            _btnChangePwd = new ModernButton("修改密码", ButtonVariant.Indigo, 74) { Height = Theme.S(32), Margin = Theme.Pad(0, 1, 4, 0) };
+            _btnChangePwd.Click += delegate { RunOp("change_password_browser", SelectedAccounts()); };
+            _btnStop = new ModernButton("停止", ButtonVariant.Danger, 50) { Height = Theme.S(32), Margin = Theme.Pad(0, 1, 4, 0), Enabled = false, Visible = false };
             _btnStop.Click += delegate { StopHelper(); };
-            _btnCopy = new ModernButton("复制 ▾", ButtonVariant.Secondary, 64) { Height = Theme.S(32), Margin = Theme.Pad(0, 1, 5, 0) };
+            _btnCopy = new ModernButton("复制 ▾", ButtonVariant.Secondary, 60) { Height = Theme.S(32), Margin = Theme.Pad(0, 1, 4, 0) };
             _btnCopy.Click += delegate { ShowCopyMenu(); };
-            _btnExport = new ModernButton("导出 ▾", ButtonVariant.Secondary, 66) { Height = Theme.S(32), Margin = Theme.Pad(0, 1, 5, 0) };
+            _btnExport = new ModernButton("导出 ▾", ButtonVariant.Secondary, 62) { Height = Theme.S(32), Margin = Theme.Pad(0, 1, 4, 0) };
             _btnExport.Click += delegate { ShowExportMenu(); };
-            _btnDelete = new ModernButton("删除", ButtonVariant.Secondary, 54) { Height = Theme.S(32), Margin = Theme.Pad(0, 1, 0, 0) };
+            _btnDelete = new ModernButton("删除", ButtonVariant.Secondary, 50) { Height = Theme.S(32), Margin = Theme.Pad(0, 1, 0, 0) };
             _btnDelete.Click += delegate { DeleteSelected(); };
 
             barRight.Controls.Add(_btnExtract);
             barRight.Controls.Add(_btnToCodex);
             barRight.Controls.Add(_btnRebind);
+            barRight.Controls.Add(_btnChangePwd);
             barRight.Controls.Add(_btnStop);
             barRight.Controls.Add(_btnCopy);
             barRight.Controls.Add(_btnExport);
@@ -510,6 +518,8 @@ namespace CodexPanel
             ctx.Items.Add("提取选中账号 AT（跟随执行方式）", null, delegate { RunOp(ResolveOp("extract_at"), SelectedAccounts()); });
             ctx.Items.Add("导入切号存档（跟随执行方式）", null, delegate { RunOp(ResolveOp("codex_oauth_login"), SelectedAccounts()); });
             ctx.Items.Add("换绑选中账号 2FA（跟随执行方式）", null, delegate { RunOp(ResolveOp("rebind_2fa"), SelectedAccounts()); });
+            ctx.Items.Add("修改选中账号密码（无痕浏览器 · 自动生成强密码）", null, delegate { RunOp("change_password_browser", SelectedAccounts()); });
+            ctx.Items.Add("核验 / 补激活待确认 2FA（失败恢复）", null, delegate { RunOp(ResolveOp("recover_2fa"), SelectedAccounts()); });
             ctx.Items.Add("打开导出中心（全格式 AT + 账号密码/新 2FA）…", null, delegate { OpenExportDialog(); });
             ctx.Items.Add(new ToolStripSeparator());
             ctx.Items.Add("移入回收站", null, delegate { DeleteSelected(); });
@@ -775,6 +785,19 @@ namespace CodexPanel
             catch { }
         }
 
+        void AppendPasswordHistory(LoginAccount a)
+        {
+            if (a == null || string.IsNullOrEmpty(a.Email) || string.IsNullOrEmpty(a.Password)) return;
+            try
+            {
+                _svc.EnsureDirs();
+                string line = "[" + NowText() + "] [CONFIRMED] " + a.Email +
+                              " | line=" + a.Email + "----" + a.Password + "----" + (a.TotpSecret ?? "") + "\r\n";
+                File.AppendAllText(_svc.PasswordHistoryPath, line, new UTF8Encoding(false));
+            }
+            catch { }
+        }
+
         // ────────────────────────────── 列表渲染与离线 TOTP 刷新 ──────────────────────────────
 
         public void RefreshGrid() { RefreshGridInternal(true); }
@@ -809,13 +832,15 @@ namespace CodexPanel
                 if (mode == 2 && !string.IsNullOrEmpty(a.AccessToken)) continue;
                 if (mode == 3 && !IsAccountRebound(a)) continue;
                 if (mode == 4 && IsAccountRebound(a)) continue;
-                if (mode == 5 && (a.Message ?? "").IndexOf("失败", StringComparison.Ordinal) < 0) continue;
-                if (mode == 6)
+                if (mode == 5 && string.IsNullOrEmpty(a.PasswordChangedAt)) continue;
+                if (mode == 6 && !string.IsNullOrEmpty(a.PasswordChangedAt)) continue;
+                if (mode == 7 && (a.Message ?? "").IndexOf("失败", StringComparison.Ordinal) < 0) continue;
+                if (mode == 8)
                 {
                     string p = (a.Plan ?? "").ToLowerInvariant();
                     if (p != "plus" && p != "pro" && p != "team") continue;
                 }
-                if (mode == 7)
+                if (mode == 9)
                 {
                     string p = (a.Plan ?? "").ToLowerInvariant();
                     if (p != "free") continue;
@@ -896,6 +921,8 @@ namespace CodexPanel
                 statusText = (a.RunState == 1 ? "⏳ " : "⟳ ") + a.LiveStage;
             else
                 statusText = a.Message ?? "";
+            if (!string.IsNullOrEmpty(a.PasswordChangedAt) && statusText.IndexOf("密码", StringComparison.Ordinal) < 0)
+                statusText = "✓新密码 · " + statusText;
             if (!string.IsNullOrEmpty(a.LastRebindAt) && statusText.IndexOf("换绑", StringComparison.Ordinal) < 0)
                 statusText = "✓新2FA · " + statusText;
             if (!string.IsNullOrEmpty(a.Note)) statusText = "[" + Trunc(a.Note, 16) + "] " + statusText;
@@ -1413,6 +1440,17 @@ namespace CodexPanel
                 "rebind_2fa_new_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".txt");
         }
 
+        void ShowHistoryMenu(Control anchor)
+        {
+            var m = Theme.CreateDarkMenu();
+            m.Items.Add("2FA 变更历史（twofa_history.log）", null, delegate { ShowHistoryDialog(); });
+            m.Items.Add("查看最新 2FA 换绑结果", null, delegate { ShowRebindResultsDialog(FindForm(), null); });
+            m.Items.Add(new ToolStripSeparator());
+            m.Items.Add("查看改密结果历史（password_history.log）", null, delegate { ShowPasswordHistoryDialog(); });
+            m.Closed += delegate { BeginInvoke(new Action(delegate { try { m.Dispose(); } catch { } })); };
+            m.Show(anchor, new Point(0, anchor.Height + 2));
+        }
+
         void ShowHistoryDialog()
         {
             string text = File.Exists(_svc.HistoryPath)
@@ -1422,6 +1460,43 @@ namespace CodexPanel
                 "文件位置：" + _svc.HistoryPath + "（包含 CANDIDATE / CONFIRMED / PENDING_ACTIVATION，防止异常断电丢密钥）",
                 text, "twofa_history_" + DateTime.Now.ToString("yyyyMMdd") + ".txt",
                 "查看换绑结果", delegate(Form ownerForm) { ShowRebindResultsDialog(ownerForm, null); });
+        }
+
+        void ShowPasswordHistoryDialog()
+        {
+            var latestByEmail = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var order = new List<string>();
+            if (File.Exists(_svc.PasswordHistoryPath))
+            {
+                try
+                {
+                    foreach (var raw in File.ReadAllLines(_svc.PasswordHistoryPath, Encoding.UTF8))
+                    {
+                        if (raw.IndexOf("[CONFIRMED]", StringComparison.Ordinal) < 0) continue;
+                        int idx = raw.IndexOf("line=", StringComparison.Ordinal);
+                        if (idx < 0) continue;
+                        string ln = raw.Substring(idx + 5).Trim();
+                        if (ln.Length == 0) continue;
+                        int sep = ln.IndexOf("----", StringComparison.Ordinal);
+                        string em = sep > 0 ? ln.Substring(0, sep).Trim() : ln;
+                        if (!latestByEmail.ContainsKey(em)) order.Add(em);
+                        latestByEmail[em] = ln;
+                    }
+                }
+                catch { }
+            }
+            var merged = new List<string>();
+            for (int i = order.Count - 1; i >= 0; i--)
+            {
+                string val;
+                if (latestByEmail.TryGetValue(order[i], out val)) merged.Add(val);
+            }
+            string text = merged.Count > 0
+                ? string.Join("\r\n", merged.ToArray())
+                : "暂无已确认成功的改密历史记录。\n执行「修改密码」并通过新密码重登验证后，最新 邮箱----新密码----2FA 会自动留档至：\n" + _svc.PasswordHistoryPath;
+            DarkDialogs.ShowTextViewer(FindForm(), "改密结果历史 · 请妥善保存最新密码",
+                "共 " + merged.Count + " 个已确认改密账号（按最新倒序去重，文件位置：" + _svc.PasswordHistoryPath + "）：",
+                text, "password_history_" + DateTime.Now.ToString("yyyyMMdd") + ".txt");
         }
 
         // ────────────────────────────── 执行助手（提取 AT / 导入切号 / 换绑 2FA） ──────────────────────────────
@@ -1441,6 +1516,7 @@ namespace CodexPanel
             if (baseOp == "extract_at") return "extract_at_browser";
             if (baseOp == "codex_oauth_login") return "codex_oauth_browser";
             if (baseOp == "rebind_2fa") return "rebind_2fa_browser";
+            if (baseOp == "recover_2fa") return "recover_2fa_browser";
             return baseOp;
         }
 
@@ -1452,9 +1528,9 @@ namespace CodexPanel
             if (_lblProxyStatus == null) return;
             _lblProxyStatus.ForeColor = Theme.TextMuted;
             if (mode == "protocol")
-                _lblProxyStatus.Text = "协议通道模式：无界面高速并发（可点并发/熔断数字自定义）· 建议配置代理池与 3~8s 间隔";
+                _lblProxyStatus.Text = "协议通道：无界面高速并发（可调并发/熔断）· 共用会话策略与三段 180s 窗口校验";
             else
-                _lblProxyStatus.Text = "模拟人工模式：提取 AT / 导入切号 / 换绑 2FA 将逐号拉起独立 " + (mode == "chrome" ? "Chrome" : "Edge") + " 无痕窗口执行，遇人机验证暂停等待手动完成";
+                _lblProxyStatus.Text = "模拟人工（串行）：逐号拉起独立 " + (mode == "chrome" ? "Chrome" : "Edge") + " 无痕窗执行，遇验证暂停（改密遇验证跳过）";
         }
 
         void RunOp(string op, List<LoginAccount> targets)
@@ -1474,21 +1550,45 @@ namespace CodexPanel
             if (usable.Count == 0) { _toast("没有可执行的账号（需完整邮箱 + 密码 + 2FA）", Theme.Amber); return; }
 
             bool isRebind = op == "rebind_2fa" || op == "rebind_2fa_browser";
-            bool isBrowserOp = op == "extract_at_browser" || op == "codex_oauth_browser" || op == "rebind_2fa_browser";
+            bool isRecover = op == "recover_2fa" || op == "recover_2fa_browser";
+            bool isChangePwd = op == "change_password_browser";
+            bool isBrowserOp = op == "extract_at_browser" || op == "codex_oauth_browser" || op == "rebind_2fa_browser" || op == "recover_2fa_browser" || isChangePwd;
             string browserKind = SelectedExecBrowserKind() == "chrome" ? "chrome" : "edge";
             string browserLabel = browserKind == "chrome" ? "Chrome 无痕" : "Edge 无痕";
 
             if (isRebind)
             {
-                string warn = "即将对 " + usable.Count + " 个账号执行【" + (isBrowserOp ? (browserLabel + "模拟人工换绑 2FA") : "协议在线换绑 2FA") + "】。\n\n" +
-                              "• 该操作会真实修改 OpenAI 账号的 TOTP 认证器密钥\n" +
+                bool keepMode = _cmbLogoutMode.SelectedIndex == 1;
+                string warn = "即将对 " + usable.Count + " 个账号执行【" + (isBrowserOp ? (browserLabel + "模拟人工换绑 2FA（固定串行）") : "协议在线换绑 2FA") + "】。\n\n" +
+                              "• 每步破坏性操作前自动校验 180 秒密码验证窗口，超时直接中止、不删旧 2FA\n" +
                               "• 新密钥生成后会第一时间写入本地列表与 twofa_history.log\n" +
-                              "• 会话策略：" + (_cmbLogoutMode.SelectedIndex == 0 ? "换绑后全设备登出（推荐）" : "保留最新会话") + "\n\n确定继续吗？";
+                              "• 会话策略：" + (keepMode ? "保留当前会话并写入 AT" : "全设备登出（推荐，清空旧会话、不返回 AT）") + "\n\n确定继续吗？";
                 if (MessageBox.Show(FindForm(), warn, "确认在线换绑 2FA", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                    return;
+            }
+            else if (isChangePwd)
+            {
+                string warn = "即将对 " + usable.Count + " 个账号执行【" + browserLabel + "浏览器改密（固定串行 1 并发）】。\n\n" +
+                              "• 本地自动生成 20~24 位密码学强随机密码（确认前仅存内存，绝不打印到日志）\n" +
+                              "• 逐号启动独立无痕浏览器完成账号重验与改密，仅在 POST 2xx 且新密码重登验证通过后才更新本地密码\n" +
+                              "• 2FA 保持不变，不合并换绑 2FA；若刚换绑过 2FA，官方有 24 小时冷却期\n" +
+                              "• 遇人机/邮箱/手机验证将直接跳过失败（不暂停）；改密成功后关联切号存档自动标记「需要重新授权」\n\n确定继续吗？";
+                if (MessageBox.Show(FindForm(), warn, "确认批量修改密码", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                    return;
+            }
+            else if (isRecover)
+            {
+                string warn = "即将对 " + usable.Count + " 个账号执行【" + (isBrowserOp ? (browserLabel + "核验 / 补激活 2FA") : "协议核验 / 补激活 2FA") + "】。\n\n" +
+                              "• 优先查询服务端 mfa_info：若已有活跃 2FA 则直接确认正常，不改动现有密钥\n" +
+                              "• 若服务端处于待激活/无活跃因子状态，将自动补注册并激活新 2FA\n\n确定继续吗？";
+                if (MessageBox.Show(FindForm(), warn, "核验 / 补激活 2FA", MessageBoxButtons.YesNo, MessageBoxIcon.Information) != DialogResult.Yes)
                     return;
             }
 
             _lastRebindLines.Clear();
+            _lastPwdLines.Clear();
+            _pendingNewPasswords.Clear();
+            _unknownPwdEmail = "";
             _confirmedThisRun.Clear();
             _runOldSecrets.Clear();
             _runSeqCounter = 0;
@@ -1516,6 +1616,13 @@ namespace CodexPanel
                 item["totp_secret"] = a.TotpSecret;
                 if (!string.IsNullOrEmpty(a.Proxy)) item["proxy"] = a.Proxy;
                 if (!string.IsNullOrEmpty(a.Locale)) item["locale"] = a.Locale;
+                if (isChangePwd)
+                {
+                    string np = CodexService.GenerateStrongPassword(20, 24);
+                    while (np == a.Password) np = CodexService.GenerateStrongPassword(20, 24);
+                    _pendingNewPasswords[a.Email] = np;
+                    item["new_password"] = np;
+                }
                 if (string.Equals(op, "codex_oauth_login", StringComparison.OrdinalIgnoreCase) ||
                     string.Equals(op, "codex_oauth_browser", StringComparison.OrdinalIgnoreCase))
                 {
@@ -1531,13 +1638,14 @@ namespace CodexPanel
             options["logout_all"] = !keep;
             options["keep_session"] = keep;
             options["require_plus"] = false;
+            options["human_timeout"] = 180;
             string localeSel = _cmbLocale.SelectedIndex <= 0 ? "auto" : (_cmbLocale.SelectedText ?? "auto");
             options["locale"] = localeSel;
             options["delay_min"] = _svc.Settings.DelayMinSeconds;
             options["delay_max"] = _svc.Settings.DelayMaxSeconds;
             options["timeout"] = _svc.Settings.RequestTimeoutSeconds;
             options["circuit_breaker_limit"] = _svc.Settings.CircuitBreakerLimit;
-            options["workers"] = _numWorkers.Value;
+            options["workers"] = isBrowserOp ? 1 : _numWorkers.Value;
             if (isBrowserOp) options["browser"] = browserKind;
             var pool = GetProxyPool();
             if (pool.Count > 0) options["proxy_pool"] = pool;
@@ -1556,7 +1664,10 @@ namespace CodexPanel
                 : (op == "extract_at_browser" ? (browserLabel + "提取 AT")
                 : (op == "codex_oauth_browser" ? (browserLabel + "自动填表 OAuth 导入")
                 : (op == "codex_oauth_login" ? "协议 OAuth 导入切号存档"
-                : (op == "rebind_2fa_browser" ? (browserLabel + "换绑 2FA") : "协议换绑 2FA"))));
+                : (op == "rebind_2fa_browser" ? (browserLabel + "换绑 2FA")
+                : (op == "change_password_browser" ? (browserLabel + "修改密码")
+                : (op == "recover_2fa_browser" ? (browserLabel + "核验/补激活 2FA")
+                : (op == "recover_2fa" ? "协议核验/补激活 2FA" : "协议换绑 2FA")))))));
             AppendLog("开始" + opName + "：" + usable.Count + " 个账号 · 指纹=" +
                       (_cmbLocale.SelectedIndex <= 0 ? "自动（跟代理）" : _cmbLocale.SelectedText) + " · 间隔=" +
                       _svc.Settings.DelayMinSeconds + "~" + _svc.Settings.DelayMaxSeconds + "s · 熔断=" + _svc.Settings.CircuitBreakerLimit);
@@ -1639,9 +1750,27 @@ namespace CodexPanel
                     }
                     SetBusy(false);
                     RefreshGrid();
-                    if ((op == "rebind_2fa" || op == "rebind_2fa_browser") && _lastRebindLines.Count > 0)
+                    if ((op == "rebind_2fa" || op == "rebind_2fa_browser" || op == "recover_2fa" || op == "recover_2fa_browser") && _lastRebindLines.Count > 0)
                     {
                         ShowRebindResultsDialog(FindForm(), _lastRebindLines);
+                    }
+                    else if (op == "change_password_browser")
+                    {
+                        _pendingNewPasswords.Clear();
+                        if (_lastPwdLines.Count > 0)
+                        {
+                            DarkDialogs.ShowTextViewer(FindForm(),
+                                "改密结果 · 请妥善保存最新账号密码",
+                                "以下 " + _lastPwdLines.Count + " 个账号的新密码已通过重登验证并写入本地列表（2FA 保持不变，关联切号存档已标记需重新授权）：",
+                                string.Join("\r\n", _lastPwdLines.ToArray()),
+                                "changed_passwords_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".txt");
+                        }
+                        if (!string.IsNullOrEmpty(_unknownPwdEmail))
+                        {
+                            MessageBox.Show(FindForm(),
+                                "账号 " + _unknownPwdEmail + " 改密后新旧密码状态无法确认（password_state_unknown），已立即停止后续批量并保留本地原密码，请手动登录核实。",
+                                "改密状态需人工核实", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        }
                     }
                 });
             }
@@ -1891,7 +2020,13 @@ namespace CodexPanel
                 string sec = CodexService.Str(d, "new_totp_secret") ?? "";
                 bool rebindOk = CodexService.BoolVal(d, "rebind_ok", false);
                 bool cleared = CodexService.BoolVal(d, "session_cleared", false);
-                if (sec.Length > 0)
+                bool factorClearedNoSecret = CodexService.BoolVal(d, "factor_cleared_no_secret", false);
+                int otherRevoked = CodexService.IntVal(d, "other_devices_revoked", 0);
+                int otherTotal = CodexService.IntVal(d, "other_devices_total", 0);
+                bool hasRevokeSup = d.ContainsKey("other_revoke_supported") && d["other_revoke_supported"] != null;
+                bool revokeSup = hasRevokeSup && CodexService.BoolVal(d, "other_revoke_supported", false);
+
+                if (!factorClearedNoSecret && sec.Length > 0)
                 {
                     a.TotpSecret = sec;
                     string newLine = CodexService.Str(d, "line") ?? "";
@@ -1916,16 +2051,28 @@ namespace CodexPanel
                 if (rebindOk)
                 {
                     a.LastRebindAt = NowText();
-                    a.Message = "2FA 换绑成功";
+                    if (cleared)
+                        a.Message = "2FA 换绑成功（全设备已登出）";
+                    else if (otherRevoked > 0)
+                        a.Message = "2FA 换绑成功（保留当前会话，已踢其他设备 " + otherRevoked + " 台）";
+                    else if (otherTotal > 0 && hasRevokeSup && !revokeSup)
+                        a.Message = "2FA 换绑成功（保留当前会话；官网单台踢出接口受限）";
+                    else
+                        a.Message = "2FA 换绑成功（已保留当前会话并写入 AT）";
                     if (sec.Length > 0 && !_confirmedThisRun.Contains(email))
                     {
                         AppendHistory("CONFIRMED", a, OldSecretOf(email), sec);
                         _confirmedThisRun.Add(email);
                     }
                 }
+                else if (factorClearedNoSecret)
+                {
+                    // P0: 旧因子已删但注册新密钥失败 -> 保留本地旧密钥备份，绝不覆盖，明确告警
+                    a.Message = "⚠ 旧 2FA 已移除但新密钥注册失败（账号可能暂时无可用 2FA，旧密钥已保留；可右键「核验/补激活 2FA」恢复）";
+                }
                 else if (sec.Length > 0)
                 {
-                    a.Message = "新 2FA 已保存但未确认激活：" + Trunc(CodexService.Str(d, "error") ?? "", 120);
+                    a.Message = "新 2FA 待确认激活（可右键补激活）：" + Trunc(CodexService.Str(d, "error") ?? "", 120);
                     if (!_confirmedThisRun.Contains(email))
                     {
                         AppendHistory("PENDING_ACTIVATION", a, OldSecretOf(email), sec);
@@ -1933,6 +2080,91 @@ namespace CodexPanel
                     }
                 }
                 else a.Message = "换绑失败：" + Trunc(CodexService.Str(d, "error") ?? "", 180);
+            }
+            else if (op == "change_password_browser")
+            {
+                string errCode = CodexService.Str(d, "error_code") ?? "";
+                string errMsg = CodexService.Str(d, "error") ?? "";
+                string pendingPwd = "";
+                _pendingNewPasswords.TryGetValue(email, out pendingPwd);
+                _pendingNewPasswords.Remove(email);
+
+                if (ok && !string.IsNullOrEmpty(pendingPwd))
+                {
+                    a.Password = pendingPwd;
+                    a.PasswordChangedAt = NowText();
+                    string at = CodexService.Str(d, "access_token") ?? "";
+                    if (at.Length > 0)
+                    {
+                        a.AccessToken = at;
+                        a.SessionToken = CodexService.Str(d, "session_token") ?? "";
+                        a.AtExpires = JwtExpiry(at);
+                    }
+                    else
+                    {
+                        a.AccessToken = "";
+                        a.SessionToken = "";
+                        a.AtExpires = "";
+                    }
+                    string plan = CodexService.Str(d, "plan") ?? "";
+                    if (plan.Length > 0) a.Plan = plan;
+                    int markedSnaps = _svc.MarkSnapshotsNeedReauthByEmail(a.Email, "密码已修改，需要重新授权");
+                    if (markedSnaps > 0 && _notifyCountChanged != null) _notifyCountChanged();
+                    AppendPasswordHistory(a);
+                    a.Message = markedSnaps > 0
+                        ? ("密码已修改（已重登验证；" + markedSnaps + " 个切号存档已标需重授权）")
+                        : "密码已修改（已重登验证）";
+                    string lineOut = a.Email + "----" + a.Password + "----" + (a.TotpSecret ?? "");
+                    if (!_lastPwdLines.Contains(lineOut)) _lastPwdLines.Add(lineOut);
+                }
+                else
+                {
+                    if (errCode == "password_state_unknown")
+                    {
+                        _unknownPwdEmail = email;
+                        a.Message = "⚠ 密码状态不明（password_state_unknown，已停批并保留旧密码）";
+                    }
+                    else if (errCode == "verification_required")
+                        a.Message = "改密跳过：触发人机/邮箱/手机验证（不暂停）";
+                    else if (errCode == "sensitive_action_cooldown")
+                        a.Message = "改密受限：24 小时安全冷却期";
+                    else if (errCode == "password_unchanged")
+                        a.Message = "改密未生效（旧密码仍有效，已保留原密码）";
+                    else
+                        a.Message = "改密失败：" + Trunc(errMsg, 160);
+                }
+            }
+            else if (op == "recover_2fa" || op == "recover_2fa_browser")
+            {
+                string sec = CodexService.Str(d, "new_totp_secret") ?? "";
+                string st = CodexService.Str(d, "recover_status") ?? CodexService.Str(d, "status") ?? "";
+                if (ok)
+                {
+                    if (st == "already_active")
+                    {
+                        a.Message = "2FA 核验正常（服务端已有活跃因子）";
+                    }
+                    else
+                    {
+                        if (sec.Length > 0)
+                        {
+                            a.TotpSecret = sec;
+                            string newLine = CodexService.Str(d, "line") ?? "";
+                            if (newLine.Length > 0 && !_lastRebindLines.Contains(newLine)) _lastRebindLines.Add(newLine);
+                            if (!_confirmedThisRun.Contains(email))
+                            {
+                                AppendHistory("CONFIRMED", a, OldSecretOf(email), sec);
+                                _confirmedThisRun.Add(email);
+                            }
+                        }
+                        a.LastRebindAt = NowText();
+                        a.Message = "2FA 补激活成功";
+                    }
+                }
+                else
+                {
+                    a.Message = "2FA 核验/补激活失败：" + Trunc(CodexService.Str(d, "error") ?? "", 160);
+                }
             }
 
             a.UpdatedAt = NowText();
@@ -1958,6 +2190,7 @@ namespace CodexPanel
             _btnExtract.Enabled = !busy;
             if (_btnToCodex != null) _btnToCodex.Enabled = !busy;
             _btnRebind.Enabled = !busy;
+            if (_btnChangePwd != null) _btnChangePwd.Enabled = !busy;
             _btnDelete.Enabled = !busy;
             _btnStop.Enabled = busy;
             _btnStop.Visible = busy;

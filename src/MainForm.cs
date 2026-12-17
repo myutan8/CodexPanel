@@ -343,6 +343,8 @@ namespace CodexPanel
             UpdateNavBadges();
             _dashView.RefreshData();
             _loginView.RefreshPrivacyMask();
+            if (_doctorView != null) _doctorView.RefreshPrivacyMask();
+            if (_settingsView != null) _settingsView.RefreshPrivacyMask();
             if (_trashView != null) _trashView.RefreshData();
             if (_trayMenu != null)
             {
@@ -392,6 +394,8 @@ namespace CodexPanel
             _dashView.RefreshData();
             _loginView.RefreshPrivacyMask();
             _instView.RefreshData(_dashView.Accounts);
+            if (_doctorView != null) _doctorView.RefreshPrivacyMask();
+            if (_settingsView != null) _settingsView.RefreshPrivacyMask();
             if (_trashView != null) _trashView.RefreshData();
             RebuildTrayMenu();
         }

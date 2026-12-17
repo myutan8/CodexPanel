@@ -203,6 +203,7 @@ namespace CodexPanel
                 var tb = new TextBox
                 {
                     Multiline = true,
+                    MaxLength = 0,
                     ReadOnly = true,
                     TabStop = false,
                     ScrollBars = ScrollBars.Vertical,
@@ -254,6 +255,7 @@ namespace CodexPanel
                 var tb = new TextBox
                 {
                     Multiline = true,
+                    MaxLength = 0,
                     ScrollBars = ScrollBars.Both,
                     AcceptsReturn = true,
                     BackColor = Theme.BgTerminal,
@@ -484,6 +486,7 @@ namespace CodexPanel
                 var tb = new TextBox
                 {
                     Multiline = true,
+                    MaxLength = 0,
                     ReadOnly = true,
                     TabStop = false,
                     ScrollBars = ScrollBars.Vertical,
@@ -563,6 +566,7 @@ namespace CodexPanel
                 var tb = new TextBox
                 {
                     Multiline = true,
+                    MaxLength = 0,
                     ReadOnly = true,
                     BorderStyle = BorderStyle.None,
                     BackColor = Theme.BgCard,

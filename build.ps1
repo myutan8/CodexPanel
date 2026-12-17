@@ -133,6 +133,10 @@ Compress-Archive -Path (Join-Path $buildStage '*') -DestinationPath $zip -Force
 
 # 安全同步到 dist\CodexPanel-<Version>-win-x64（即使其中的 CodexPanel.exe 正在运行也不会误删 helper 等文件）
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
+Get-ChildItem -LiteralPath (Join-Path $stage 'helper') -Recurse -Directory -Filter '__pycache__' -ErrorAction SilentlyContinue |
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+Get-ChildItem -LiteralPath (Join-Path $stage 'helper') -Recurse -File -Filter '*.pyc' -ErrorAction SilentlyContinue |
+    Remove-Item -Force -ErrorAction SilentlyContinue
 foreach ($bf in (Get-ChildItem -LiteralPath $buildStage -File -Recurse)) {
     $rel = $bf.FullName.Substring($buildStage.Length + 1)
     $dst = Join-Path $stage $rel

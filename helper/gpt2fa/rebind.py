@@ -13,11 +13,14 @@ from typing import Any, Callable
 from .chatgpt_ops import (
     BackendClient,
     OpsError,
+    RebindFactorClearedError,
     RebindPendingActivation,
     check_pwd_auth_window,
     clear_conversations,
     logout_all_devices,
     rebind_totp,
+    rescue_activate_totp,
+    revoke_other_devices,
 )
 from .protocol_login import ProtocolLoginResult, ProtocolSession, login_with_password
 from .sentinel import DEFAULT_SENTINEL_SV
@@ -34,6 +37,10 @@ class RebindOutcome:
     verified_via_mfa_info: bool = False
     conversations_cleared: int = 0
     logged_out_devices: int = 0
+    other_devices_revoked: int = 0
+    other_devices_total: int = 0
+    other_revoke_supported: bool | None = None
+    factor_cleared_no_secret: bool = False
     elapsed_seconds: float = 0.0
     skipped: str = ""
     error: str = ""
@@ -148,32 +155,33 @@ def rebind_account(
         outcome.elapsed_seconds = time.time() - started
         return outcome
 
-    # 3. Plan check.
-    stage("校验套餐")
-    try:
-        plan = client.plan()
-        outcome.plan.update(plan)
-        emit(
-            f"套餐={plan.get('primary_plan')} plus={plan.get('has_active_plus')} "
-            f"(accounts={plan.get('accounts_checked')})"
-        )
-    except OpsError as exc:
-        emit(f"套餐检查失败，继续换绑: {exc.code}")
+    # 3. Plan check: P0 优化——非 require_plus 时直接复用登录会话/JWT 套餐，跳过重复 accounts/check
+    if require_plus:
+        stage("校验套餐")
+        try:
+            plan = client.plan()
+            outcome.plan.update(plan)
+            emit(
+                f"套餐={plan.get('primary_plan')} plus={plan.get('has_active_plus')} "
+                f"(accounts={plan.get('accounts_checked')})"
+            )
+        except OpsError as exc:
+            emit(f"套餐检查失败，继续换绑: {exc.code}")
 
-    if require_plus and not outcome.plan.get("has_active_plus"):
-        outcome.skipped = "not_plus"
-        emit("非 Plus 账号，跳过换绑")
-        if logout_all and not keep_session:
-            stage("全设备登出")
-            try:
-                outcome.logged_out_devices = logout_all_devices(client, log=emit)
-            except OpsError as exc:
-                emit(f"登出失败: {exc.code}")
-        outcome.ok = True
-        outcome.elapsed_seconds = time.time() - started
-        return outcome
+        if not outcome.plan.get("has_active_plus"):
+            outcome.skipped = "not_plus"
+            emit("非 Plus 账号，跳过换绑")
+            if logout_all and not keep_session:
+                stage("全设备登出")
+                try:
+                    outcome.logged_out_devices = logout_all_devices(client, log=emit)
+                except OpsError as exc:
+                    emit(f"登出失败: {exc.code}")
+            outcome.ok = True
+            outcome.elapsed_seconds = time.time() - started
+            return outcome
 
-    # 4. Atomic 2FA rebind.
+    # 4. Atomic 2FA rebind (with same-session rescue on RebindPendingActivation).
     stage("换绑 2FA")
     try:
         result = rebind_totp(
@@ -187,13 +195,26 @@ def rebind_account(
         outcome.rebind_ok = True
         outcome.verified_via_mfa_info = result.verified_via_mfa_info
     except RebindPendingActivation as exc:
-        # A new secret exists but activation is unconfirmed: never discard it,
-        # never log the account out — the caller must surface it for retry.
         outcome.new_secret = exc.secret
+        # P0: 同会话再尝试补激活一次，确认失败后再结束
+        rescued_ok, rescued_mfa = rescue_activate_totp(
+            client, exc.session_id, exc.secret, log=emit, on_activated=on_activated,
+        )
+        if rescued_ok:
+            outcome.rebind_ok = True
+            outcome.verified_via_mfa_info = rescued_mfa
+        else:
+            outcome.error = str(exc)
+            outcome.error_code = exc.code
+            outcome.elapsed_seconds = time.time() - started
+            emit("新秘钥已生成但未确认激活（同会话补救未确认），保留会话与新密钥等待人工/补救核验")
+            return outcome
+    except RebindFactorClearedError as exc:
+        outcome.old_factor_ids = list(exc.old_factor_ids or [])
+        outcome.factor_cleared_no_secret = True
         outcome.error = str(exc)
         outcome.error_code = exc.code
         outcome.elapsed_seconds = time.time() - started
-        emit("新秘钥已生成但未确认激活，保留会话等待重试")
         return outcome
     except OpsError as exc:
         outcome.error = str(exc)
@@ -201,7 +222,7 @@ def rebind_account(
         outcome.elapsed_seconds = time.time() - started
         return outcome
 
-    # 5. Conversation wipe.
+    # 5. Conversation wipe (optional).
     if clear_chats:
         stage("清理对话")
         try:
@@ -209,13 +230,19 @@ def rebind_account(
         except OpsError as exc:
             emit(f"清理对话失败: {exc.code}")
 
-    # 6. Log out every device last — this invalidates the session we hold.
+    # 6. Session strategy: A) 全设备登出 或 B) 保留当前会话 + 仅踢其他设备
     if logout_all and not keep_session:
         stage("全设备登出")
         try:
             outcome.logged_out_devices = logout_all_devices(client, log=emit)
         except OpsError as exc:
             emit(f"全设备登出失败: {exc.code}")
+    elif keep_session:
+        stage("踢出其他设备并保留当前会话")
+        rk = revoke_other_devices(client, log=emit)
+        outcome.other_devices_revoked = int(rk.get("revoked") or 0)
+        outcome.other_devices_total = int(rk.get("other_devices") or 0)
+        outcome.other_revoke_supported = rk.get("supported")
 
     outcome.ok = True
     outcome.steps = steps

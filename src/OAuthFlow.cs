@@ -244,7 +244,18 @@ namespace CodexPanel
 
         public bool ExchangeCodeForTokens(string code, string proxy, bool useSystemProxy, out string idToken, out string accessToken, out string refreshToken, out string error)
         {
+            return ExchangeCodeForTokens(null, code, proxy, useSystemProxy, out idToken, out accessToken, out refreshToken, out error);
+        }
+
+        public bool ExchangeCodeForTokens(CodexService svc, string code, string proxy, bool useSystemProxy, out string idToken, out string accessToken, out string refreshToken, out string error)
+        {
             idToken = ""; accessToken = ""; refreshToken = ""; error = "";
+            string trimmedProxy = (proxy ?? "").Trim();
+            bool explicitSocks = trimmedProxy.IndexOf("socks", StringComparison.OrdinalIgnoreCase) >= 0;
+            if (svc != null && explicitSocks)
+            {
+                return ExchangeCodeViaHelper(svc, code, trimmedProxy, useSystemProxy, out idToken, out accessToken, out refreshToken, out error);
+            }
             try
             {
                 ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072; // TLS 1.2
@@ -254,9 +265,9 @@ namespace CodexPanel
                 req.Accept = "application/json";
                 req.Timeout = 25000;
                 req.UserAgent = "codex_cli_rs/0.21.0 (Windows; x86_64)";
-                if (!string.IsNullOrWhiteSpace(proxy))
+                if (!string.IsNullOrWhiteSpace(trimmedProxy))
                 {
-                    try { req.Proxy = BuildWebProxy(proxy); } catch { }
+                    try { req.Proxy = BuildWebProxy(trimmedProxy); } catch { }
                 }
                 else if (!useSystemProxy)
                 {
@@ -300,12 +311,90 @@ namespace CodexPanel
                             detail = sr.ReadToEnd();
                 }
                 catch { }
+                if (svc != null && wex.Response == null)
+                {
+                    string hIdt, hAt, hRt, hErr;
+                    if (ExchangeCodeViaHelper(svc, code, trimmedProxy, useSystemProxy, out hIdt, out hAt, out hRt, out hErr))
+                    {
+                        idToken = hIdt; accessToken = hAt; refreshToken = hRt;
+                        return true;
+                    }
+                    error = !string.IsNullOrEmpty(hErr) ? hErr : ("换取 Token 失败：" + detail);
+                    return false;
+                }
                 error = "换取 Token 失败：" + detail;
                 return false;
             }
             catch (Exception ex)
             {
                 error = "换取 Token 异常：" + ex.Message;
+                return false;
+            }
+        }
+
+        bool ExchangeCodeViaHelper(CodexService svc, string code, string proxy, bool useSystemProxy, out string idToken, out string accessToken, out string refreshToken, out string error)
+        {
+            idToken = ""; accessToken = ""; refreshToken = ""; error = "";
+            try
+            {
+                string script = svc.FindHelperScript();
+                if (script == null) { error = "缺少 helper\\codexpanel_helper.py，无法通过 SOCKS5 代理换取 Token"; return false; }
+                string startErr;
+                var proc = svc.StartPythonHelper(script, out startErr);
+                if (proc == null) { error = "启动 Python 助手失败（SOCKS5 代理需要 Python + curl_cffi）：" + startErr; return false; }
+
+                using (proc)
+                {
+                    var req = new Dictionary<string, object>();
+                    req["op"] = "exchange_oauth_code";
+                    req["code"] = code ?? "";
+                    req["code_verifier"] = CodeVerifier ?? "";
+                    req["proxy"] = proxy ?? "";
+                    req["use_system_proxy"] = useSystemProxy;
+                    req["timeout"] = 30;
+                    string jsonPayload = svc.SerializeJson(req);
+
+                    proc.ErrorDataReceived += delegate { };
+                    proc.BeginErrorReadLine();
+                    byte[] bytes = Encoding.UTF8.GetBytes(jsonPayload);
+                    proc.StandardInput.BaseStream.Write(bytes, 0, bytes.Length);
+                    proc.StandardInput.BaseStream.Flush();
+                    proc.StandardInput.Close();
+
+                    string stdout = proc.StandardOutput.ReadToEnd();
+                    proc.WaitForExit(35000);
+                    foreach (var line in stdout.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        Dictionary<string, object> ev;
+                        try { ev = svc.DeserializeDict(line); } catch { continue; }
+                        if (ev == null) continue;
+                        string type = CodexService.Str(ev, "type") ?? "";
+                        if (type == "fatal") { error = CodexService.Str(ev, "error") ?? "Python 助手错误"; return false; }
+                        if (type == "oauth_token")
+                        {
+                            if (CodexService.BoolVal(ev, "ok", false))
+                            {
+                                idToken = CodexService.Str(ev, "id_token") ?? "";
+                                accessToken = CodexService.Str(ev, "access_token") ?? "";
+                                refreshToken = CodexService.Str(ev, "refresh_token") ?? "";
+                                if (string.IsNullOrEmpty(accessToken) || string.IsNullOrEmpty(idToken) || string.IsNullOrEmpty(refreshToken))
+                                {
+                                    error = "Token 接口返回不完整（缺少 id_token 或 refresh_token）";
+                                    return false;
+                                }
+                                return true;
+                            }
+                            error = CodexService.Str(ev, "error") ?? "SOCKS5 代理换取 Token 失败";
+                            return false;
+                        }
+                    }
+                    error = "Python 助手未返回有效的 oauth_token 结果";
+                    return false;
+                }
+            }
+            catch (Exception ex)
+            {
+                error = "SOCKS5 代理换取 Token 异常：" + ex.Message;
                 return false;
             }
         }

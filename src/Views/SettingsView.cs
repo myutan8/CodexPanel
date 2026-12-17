@@ -33,6 +33,8 @@ namespace CodexPanel
         ModernInputBox _txtCodexExe;
         ModernInputBox _txtPythonExe;
         Label _lblAboutBody;
+        Label _lblHomeVal;
+        Label _lblDataVal;
 
         public SettingsView(CodexService svc, Action<string, Color> toast, Action onSettingsChanged)
         {
@@ -67,10 +69,10 @@ namespace CodexPanel
             head.Controls.Add(btnSave);
             stack.Controls.Add(head);
 
-            // Card 1: 无缝切号与防封保护
+            // Card 1: 无缝切号与频控保护
             var c1 = MakeSectionCard("切号登录 Codex · 进程与频控保护");
-            _chkAutoClose = new CheckBox { Text = "切号前自动优雅关闭运行中的 Codex（刷盘防 Refresh Token 碰撞）", AutoSize = true, ForeColor = Theme.TextPrimary, Margin = Theme.Pad(0, 2, 0, 6) };
-            _chkAutoLaunch = new CheckBox { Text = "切号 / 回滚完成后立即启动 Codex 登录新账号（类似 Cockpit 无缝生效）", AutoSize = true, ForeColor = Theme.TextPrimary, Margin = Theme.Pad(0, 0, 0, 8) };
+            _chkAutoClose = new CheckBox { Text = "切号前自动优雅关闭运行中的 Codex（退出回写最新 Refresh Token，防止碰撞失效）", AutoSize = true, ForeColor = Theme.TextPrimary, Margin = Theme.Pad(0, 2, 0, 6) };
+            _chkAutoLaunch = new CheckBox { Text = "切号 / 回滚完成后立即启动 Codex 登录新账号（无缝切换生效）", AutoSize = true, ForeColor = Theme.TextPrimary, Margin = Theme.Pad(0, 0, 0, 8) };
             c1.Controls.Add(_chkAutoClose);
             c1.Controls.Add(_chkAutoLaunch);
 
@@ -139,7 +141,7 @@ namespace CodexPanel
             themeRow.Controls.Add(_cmbTheme);
             c2.Controls.Add(themeRow);
 
-            _chkPrivacy = new CheckBox { Text = "开启隐私脱敏模式（主面板与 2FA 列表隐藏邮箱、密钥与 Token，适合截图/录屏）", AutoSize = true, ForeColor = Theme.TextPrimary, Margin = Theme.Pad(0, 2, 0, 6) };
+            _chkPrivacy = new CheckBox { Text = "开启隐私脱敏模式（隐藏邮箱、密钥、Token 与本机用户名路径，适合截图/录屏）", AutoSize = true, ForeColor = Theme.TextPrimary, Margin = Theme.Pad(0, 2, 0, 6) };
             _chkMinTray = new CheckBox { Text = "最小化窗口时隐藏到系统托盘（托盘右键支持快速切号）", AutoSize = true, ForeColor = Theme.TextPrimary, Margin = Theme.Pad(0, 0, 0, 6) };
             _chkCloseTray = new CheckBox { Text = "点击关闭按钮时最小化到托盘（需从托盘右键「退出程序」关闭）", AutoSize = true, ForeColor = Theme.TextPrimary, Margin = Theme.Pad(0, 0, 0, 6) };
             _chkBalloon = new CheckBox { Text = "最小化到托盘时显示系统气泡提示", AutoSize = true, ForeColor = Theme.TextSecondary, Margin = new Padding(0) };
@@ -162,14 +164,14 @@ namespace CodexPanel
             pathGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
 
             pathGrid.Controls.Add(new Label { Text = "CODEX_HOME：", AutoSize = true, ForeColor = Theme.TextSecondary, Margin = Theme.Pad(0, 6, 8, 8) }, 0, 0);
-            var lblHomeVal = new Label { Text = _svc.CodexHome, AutoSize = false, AutoEllipsis = true, Dock = DockStyle.Fill, ForeColor = Theme.Sky, Font = Theme.FMono, TextAlign = ContentAlignment.MiddleLeft, Margin = Theme.Pad(0, 2, 0, 6) };
-            pathGrid.Controls.Add(lblHomeVal, 1, 0);
-            pathGrid.SetColumnSpan(lblHomeVal, 3);
+            _lblHomeVal = new Label { Text = PrivacyHelper.MaskPath(_svc.CodexHome, _svc.Settings.PrivacyMode), AutoSize = false, AutoEllipsis = true, Dock = DockStyle.Fill, ForeColor = Theme.Sky, Font = Theme.FMono, TextAlign = ContentAlignment.MiddleLeft, Margin = Theme.Pad(0, 2, 0, 6) };
+            pathGrid.Controls.Add(_lblHomeVal, 1, 0);
+            pathGrid.SetColumnSpan(_lblHomeVal, 3);
 
             pathGrid.Controls.Add(new Label { Text = "面板数据目录：", AutoSize = true, ForeColor = Theme.TextSecondary, Margin = Theme.Pad(0, 6, 8, 8) }, 0, 1);
-            var lblDataVal = new Label { Text = _svc.DataDir, AutoSize = false, AutoEllipsis = true, Dock = DockStyle.Fill, ForeColor = Theme.Emerald, Font = Theme.FMono, TextAlign = ContentAlignment.MiddleLeft, Margin = Theme.Pad(0, 2, 0, 6) };
-            pathGrid.Controls.Add(lblDataVal, 1, 1);
-            pathGrid.SetColumnSpan(lblDataVal, 3);
+            _lblDataVal = new Label { Text = PrivacyHelper.MaskPath(_svc.DataDir, _svc.Settings.PrivacyMode), AutoSize = false, AutoEllipsis = true, Dock = DockStyle.Fill, ForeColor = Theme.Emerald, Font = Theme.FMono, TextAlign = ContentAlignment.MiddleLeft, Margin = Theme.Pad(0, 2, 0, 6) };
+            pathGrid.Controls.Add(_lblDataVal, 1, 1);
+            pathGrid.SetColumnSpan(_lblDataVal, 3);
 
             pathGrid.Controls.Add(new Label { Text = "Codex 桌面端：", AutoSize = true, ForeColor = Theme.TextSecondary, Margin = Theme.Pad(0, 8, 8, 8) }, 0, 2);
             _txtCodexDesktop = new ModernInputBox { Placeholder = "留空则自动识别 Store/MSIX 版 Codex（shell:AppsFolder\\OpenAI.Codex_...）", Dock = DockStyle.Fill, Margin = Theme.Pad(0, 2, 6, 6) };
@@ -329,8 +331,16 @@ namespace CodexPanel
             return "desktop";
         }
 
+        public void RefreshPrivacyMask()
+        {
+            bool mask = _svc != null && _svc.Settings != null && _svc.Settings.PrivacyMode;
+            if (_lblHomeVal != null) _lblHomeVal.Text = PrivacyHelper.MaskPath(_svc.CodexHome, mask);
+            if (_lblDataVal != null) _lblDataVal.Text = PrivacyHelper.MaskPath(_svc.DataDir, mask);
+        }
+
         public void LoadFromSettings()
         {
+            RefreshPrivacyMask();
             var s = _svc.Settings;
             _chkAutoClose.Checked = s.AutoCloseBeforeSwitch;
             _chkAutoLaunch.Checked = s.AutoLaunchAfterSwitch;

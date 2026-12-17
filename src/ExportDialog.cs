@@ -220,6 +220,7 @@ namespace CodexPanel
             _txtPreview = new TextBox
             {
                 Multiline = true,
+                MaxLength = 0,
                 ReadOnly = true,
                 ScrollBars = ScrollBars.Both,
                 WordWrap = false,

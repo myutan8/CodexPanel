@@ -21,7 +21,7 @@
 
 > ### 🚀 小白两步上手（开包即用 / AI 一键部署）
 >
-> - **方式 A · 开包即用（推荐）**：直接点击下载 👉 **[CodexPanel-1.0.0-win-x64.zip](https://github.com/myutan8/CodexPanel/releases/download/v1.0.0/CodexPanel-1.0.0-win-x64.zip)**（或访问 [最新 Release 页](https://github.com/myutan8/CodexPanel/releases/latest)）→ 解压后双击 **`CodexPanel-Setup.exe`** 安装（或直接双击 `CodexPanel.exe` 便携运行）即可使用，无需管理员权限。
+> - **方式 A · 开包即用（推荐）**：直接点击下载 👉 **[CodexPanel-1.0.0-win-x64.zip](https://github.com/myutan8/CodexPanel/releases/download/v1.0.0/CodexPanel-1.0.0-win-x64.zip)**（或访问 [最新 Release 页](https://github.com/myutan8/CodexPanel/releases/latest)）→ 解压后**优先直接双击便携版 `CodexPanel.exe` 运行**（免安装、不写注册表、免管理员；如需自动建桌面/开始菜单快捷方式再运行 `CodexPanel-Setup.exe`）。
 > - **方式 B · 交给 AI 一键部署**：如果不想自己折腾下载或 Python 环境，直接复制本仓库链接发给你的 AI 助手（Antigravity / Codex / Cursor / Claude Code 等）：
 >   ```text
 >   帮我把 https://github.com/myutan8/CodexPanel 这个项目下载并一键安装部署好（顺便帮我配好 curl_cffi 和 pyotp 依赖）
@@ -34,7 +34,7 @@
 针对多账号使用过程中常见的 **Refresh Token 并发刷新碰撞**、**本地中转代理改动配置**、**账号配额与订阅到期不透明** 以及 **2FA / Access Token 维护繁琐** 等痛点，CodexPanel 坚持 **「纯本地原子快照切换 + 按需一次性短进程协议助手」** 的极简架构：
 
 - **原生直连与凭据保护设计**：不搭建本地代理网关，不监听常驻端口，不修改 Codex 官方直连链路；切号前自动检测运行中的 Codex 进程、优雅退出并回写最新 Refresh Token，保留 `_last.json` 一键回滚点。
-- **零重型依赖与极小体积**：主程序使用 Windows 自带 `.NET Framework 4.8` 编译为单个原生 WinForms 可执行文件（`CodexPanel.exe` 约 429 KB，`CodexPanel-Setup.exe` GZip 压缩安装包约 291 KB），无需 Electron、无需 WebView2 运行时、无需管理员权限；实测运行内存仅约 38~45 MB。
+- **零重型依赖与极小体积**：主程序使用 Windows 自带 `.NET Framework 4.8` 编译为单个原生 WinForms 可执行文件（`CodexPanel.exe` 约 440 KB，`CodexPanel-Setup.exe` GZip 压缩安装包约 309 KB），无需 Electron、无需 WebView2 运行时、无需管理员权限；实测运行内存仅约 38~45 MB。
 - **开箱即用的现代化体验**：提供深色（Dark）/ 浅色（Light）双主题热切换、高 DPI（100%~250%）与小屏自适应、Windows Store Python 假别名自动跳过、隐私脱敏模式、回收站防误删、一键关闭本地 Codex/GPT 进程与多格式导入导出中心。
 
 ---
@@ -49,8 +49,8 @@
   - [源码目录结构](#源码目录结构)
 - [安装与部署](#安装与部署)
   - [环境要求](#环境要求)
-  - [方式一：标准安装包（推荐）](#方式一标准安装包推荐)
-  - [方式二：便携免安装版](#方式二便携免安装版)
+  - [方式一：便携免安装版（推荐，解压即用）](#方式一便携免安装版推荐解压即用)
+  - [方式二：标准安装包（可选）](#方式二标准安装包可选)
   - [方式三：从源码零 SDK 构建](#方式三从源码零-sdk-构建)
   - [可选：配置 Python 协议助手环境](#可选配置-python-协议助手环境)
   - [升级与卸载](#升级与卸载)
@@ -80,7 +80,7 @@
 | **三合一万能导入 & 无痕 OAuth** | ① **浏览器单个 OAuth 授权**：自动拉起 Chrome 无痕 / Edge InPrivate 完成官方 Codex PKCE 登录并一次性监听回调，防 Cookie 串号；② **账号密码 + 2FA 批量导入（Edge/Chrome 无痕自动填表 · 协议双模式）**：默认逐号启动独立 Edge/Chrome 无痕窗口模拟人工填表完成官方 OAuth 授权（也支持无界面极速协议通道），直出完整可切号 `auth.json` 并附带配额与订阅到期，同时自动同步留底至「提AT/改2fa」列表；③ **万能粘贴 / 文件导入**：自动识别官方 `auth.json`、Cockpit Tools、Sub2API、CPA、Session JSON、Agent Identity、`at-...` 与纯 `refresh_token`。 |
 | **双模式安全切号 & 进程管理** | 工具栏、表格右键及系统托盘均区分 **「切换」**（仅原子替换 `auth.json`，不重启客户端）与 **「切换并登录」**（优雅关闭 Codex → 回写旧号最新 RT → 原子切换 → 自动识别 MSIX 桌面端或 CLI 立即启动登录）；左侧底栏新增 **「关闭 Codex/GPT 进程」** 一键清理本地桌面端与 CLI 进程（严格排除浏览器与面板自身）；支持一键回滚到 `_last.json` 与智能推荐安全切号。 |
 | **账号测智 & 一键唤醒工作台** | ① **账号测智**：自动同步本机 `%CODEX_HOME%\models_cache.json` 模型目录与对应推理强度挡位（`low` / `medium` / `high` / `xhigh` / `max` / `ultra` / `persistent`），支持 **1~8 并发实测**，内置 **鹈鹕骑车 SVG 测图**（实时矢量预览 + 浏览器多号画廊对比）、**逻辑推理盲测（不变量自动判卷）**、**自定义 Prompt** 与 **零额度 Sentinel PoW 快筛**；② **唤醒账号**：默认自动选用**最低消耗模型（`gpt-5.6-luna` → `gpt-6-luna`）+ `low` 强度发 `"hi"`** 提前开启 5h 倒计时，支持 **1~8 并发唤醒**、自动续期与仅 Token 保活。 |
-| **提AT / 改2fa 工作台** | 批量粘贴或 `.txt` 导入（兼容 `----` / `:` / `\|` / Tab、自动区分代理与接码链接）；纯本地离线 **RFC 6238 6 位 TOTP 实时验证码**（点击即复制）；支持 **「执行方式」双模式切换（Edge/Chrome 无痕模拟人工 vs 协议高并发）**，统一驱动提取 AT、导入切号存档与换绑 2FA（换绑前自动访问安全设置页、尝试踢出非当前设备并带拟人节奏停顿）；支持按「已有 AT / 未提取 / 已换绑新 2FA / 未换绑 2FA / 失败 / 套餐」精准筛选、**勾选精准批处理**、**执行期实时队列置顶排序（正在执行中 → 最新完成批次 → 排队中 / 未执行）**、**1~64 并发与 0~100 熔断自定义（默认 2 / 6）**、单号专属代理与**代理池轮换**；换绑新 2FA 密钥实时落盘至 `twofa_history.log` 并支持在「2FA 变更历史」随时打开「查看换绑结果」；底部日志区支持**上下拖拽分隔栏自由调节高度**。 |
+| **提AT / 改2fa 工作台** | 批量粘贴或 `.txt` 导入（兼容 `----` / `:` / `\|` / Tab、自动区分代理与接码链接）；纯本地离线 **RFC 6238 6 位 TOTP 实时验证码**（点击即复制）；支持 **「执行方式」双模式切换（Edge/Chrome 无痕固定串行 vs 协议高并发）**，统一驱动提取 AT、导入切号存档与换绑 2FA；换绑内置 **三段 180 秒 `pwd_auth_time` 窗口检查**（超时不删旧因子）、**同会话抢救补激活**、**旧因子误清保护（绝不覆盖本地旧密钥）**、**双会话策略（默认全设备登出 / 保留当前会话并导入 AT）** 与右键 **「核验 / 补激活待确认 2FA」** 恢复入口；支持多维筛选、勾选精准批处理、执行期实时队列置顶排序、单号专属代理与代理池轮换；换绑新 2FA 密钥实时落盘至 `twofa_history.log` 并支持随时打开「查看换绑结果」；底部日志区支持上下拖拽调节高度。 |
 | **全格式统一导出中心** | 双页签导出中心，覆盖官方 `auth.json` 分文件目录、Cockpit Tools 扁平 JSON 数组、**Sub2API 标准导入包（`sub2api-data` v1）**、**CPA / CLIProxyAPI（分账号 `.json` 目录 / JSON / JSONL）**、Session JSON、Agent Identity、PAT JSON、纯 `refresh_token`、纯 `access_token`、仅已换绑新 2FA 素材行与 Excel UTF-8 BOM `.csv`，支持主面板选中存档交叉匹配密码/2FA 导出。 |
 | **独立 CLI 实例多开** | 为每个账号分配独立 `CODEX_HOME`（`instances\<标签>\`），直连官方 `codex.exe`，零共享 Token 避免多开冲突，支持凭据同步状态检测、一键同步与独立启动。 |
 | **回收站与环境自检 (Doctor)** | 软删除保护（切号存档与登录/2FA 账号删除均先入 `%LOCALAPPDATA%\CodexPanel\trash\`，可按类型筛选并随时还原）；环境自检提供综合状态评估、进程锁检查、`config.toml` 本地反代 `base_url` 检查与一键恢复、Cockpit 残留清理、存档健康分类（区分可切号 / 仅 AT / 损坏）及 Python 依赖自检。 |
@@ -134,8 +134,9 @@ flowchart LR
 2. **Sub2API**：参考了其高信息密度的账号总览视觉排版（双行剩余额度进度条、刷新倒计时、会员到期预警与授权状态徽章），并严格对齐 `Wei-Shaw/sub2api` 的 `sub2api-data` v1 导入导出协议（`proxies` / `platform=openai` / `type=oauth` / `chatgpt_account_id` / `client_id` / `expires_at`）。
 3. **CPA（CLIProxyAPI）**：严格对齐 `router-for-me/CLIProxyAPI` 的 Codex `auth-dir` JSON 规范（`type=codex` / `id_token` / `access_token` / `refresh_token` / `account_id` / `last_refresh` / `email` / `expired` / `plan_type`），支持按账号分文件目录、JSON 单文件/数组与 JSONL 导出。
 4. **[gpt-2fa-porter](helper/gpt2fa/LICENSE)（MIT License）**：`helper/gpt2fa/` 下的浏览器指纹画像、Sentinel 校验、协议登录与在线 TOTP 2FA 换绑核心引擎来源于 `gpt-2fa-porter`（`Copyright (c) 2026 maile456`），完整保留原始 MIT 许可证文件。
-5. **Simon Willison — *Pelican Riding a Bicycle* SVG Benchmark**：账号测智模块内置的「鹈鹕骑车 SVG 测图」灵感来源于业界广泛用于直观检验前沿模型绘图与空间推理能力的经典基准提示词，结合本地矢量渲染与浏览器画廊实现多账号横向目视对比。
-6. **开放标准与官方客户端规范**：
+5. **[Change-2fa-Password-GPT-Auto](https://github.com/zixfelw/Change-2fa-Password-GPT-Auto)（MIT License）**：`helper/browser_oauth.py` 中的无痕浏览器 UI 改密流程（`auth.openai.com/log-in/password` 直达 + `chatgpt.com/settings/security` 回退 + POST 2xx 响应判定 + 改后重登验证）移植自该项目（`Copyright (c) 2024-2026 Infinity AI Store`）。
+6. **Simon Willison — *Pelican Riding a Bicycle* SVG Benchmark**：账号测智模块内置的「鹈鹕骑车 SVG 测图」灵感来源于业界广泛用于直观检验前沿模型绘图与空间推理能力的经典基准提示词，结合本地矢量渲染与浏览器画廊实现多账号横向目视对比。
+7. **开放标准与官方客户端规范**：
    - **RFC 6238 / RFC 4226**：离线 6 位 TOTP 验证码纯本地 C# 引擎（[TotpEngine](src/Models.cs)）。
    - **RFC 7636（OAuth 2.0 PKCE）**：官方 Codex 登录授权码 + `code_verifier` 交换流程（[OAuthFlow.cs](src/OAuthFlow.cs)）。
    - **OpenAI Codex CLI / MSIX 原生数据规范**：读取 `%CODEX_HOME%\auth.json`、`config.toml`、`sessions/` 与 `models_cache.json`，保持 100% 原生兼容。
@@ -165,7 +166,7 @@ codex-panel/
 │     └─ SettingsView.cs         # 偏好设置与安全边界
 ├─ helper/
 │  ├─ codexpanel_helper.py       # 一次性短进程协议助手（并发执行、代理池、熔断与 NDJSON 输出）
-│  ├─ test_helper.py             # 40 项离线单元测试套件（零真实网络请求）
+│  ├─ test_helper.py             # 62 项离线单元测试套件（零真实网络请求）
 │  └─ gpt2fa/                    # 协议登录与 2FA 换绑模块（MIT License）
 ├─ Setup.cs / Uninstall.cs       # 自编译 GZip 安装程序与卸载程序源码
 ├─ build.ps1                     # 零 SDK 一键编译并打包 dist\ 与 release\ 脚本
@@ -187,15 +188,19 @@ codex-panel/
 | **官方 Codex 客户端** | 桌面应用（MSIX）或 `codex.exe` | 至少安装其一即可无缝切号与登录 |
 | **Python（可选）** | Python 3.10+ + `curl_cffi` + `pyotp` | **仅联网功能需要**（刷新配额、提AT、改2FA、账号测智、唤醒）；纯本地切号、离线 TOTP 与回收站无需 Python |
 
-### 方式一：标准安装包（推荐）
+### 方式一：便携免安装版（推荐，解压即用）
 
-1. 从 [Releases](https://github.com/myutan8/CodexPanel/releases) 页面下载 `CodexPanel-1.0.0-win-x64.zip` 与 `SHA256SUMS.txt` 并解压到普通目录。
+1. 从 [Releases](https://github.com/myutan8/CodexPanel/releases) 页面下载 `CodexPanel-1.0.0-win-x64.zip` 与 `SHA256SUMS.txt` 并解压到任意可写目录（如 `D:\Tools\CodexPanel\`）。
 2. （推荐）在 PowerShell 中校验压缩包完整性：
    ```powershell
    Get-FileHash .\CodexPanel-1.0.0-win-x64.zip -Algorithm SHA256
    Get-Content .\SHA256SUMS.txt
    ```
-3. 双击 **`CodexPanel-Setup.exe`**，按向导安装即可（默认安装至 `%LOCALAPPDATA%\Programs\CodexPanel`，自动创建桌面与开始菜单快捷方式并注册卸载项）。
+3. 保留 **`CodexPanel.exe`** 与同级 **`helper\`** 目录，**直接双击 `CodexPanel.exe` 即可运行**，免安装、不写注册表、无需管理员权限。
+
+### 方式二：标准安装包（可选）
+
+如果希望自动安装到 `%LOCALAPPDATA%\Programs\CodexPanel` 并创建桌面/开始菜单快捷方式及控制面板卸载项，可在解压目录中双击 **`CodexPanel-Setup.exe`** 按向导安装。
 
 **静默 / 批量脚本部署：**
 
@@ -204,10 +209,6 @@ codex-panel/
 ```
 
 可用参数：`--silent`（无界面静默安装）、`--dir <路径>`（自定义目录）、`--no-desktop`（不建快捷方式）、`--launch`（安装后启动）。日志写入 `%LOCALAPPDATA%\CodexPanel-Setup.log`。
-
-### 方式二：便携免安装版
-
-直接将解压目录中的 **`CodexPanel.exe`** 与同级 **`helper\`** 目录放到任意可写文件夹（如 `D:\Tools\CodexPanel\`），双击 `CodexPanel.exe` 即可运行，不写注册表。
 
 > 详细部署与排错步骤也可查阅 [INSTALL.md](INSTALL.md)。
 
@@ -364,27 +365,99 @@ CodexPanel 将**官方 Codex 目录**与**面板自身数据目录**完全隔离
 ## 常见问题 (FAQ)
 
 <details>
-<summary><strong>1. 双击安装包或主程序时 Windows SmartScreen 提示「已保护你的电脑」？</strong></summary>
+<summary><strong>1. 便携版 <code>CodexPanel.exe</code> 和 <code>CodexPanel-Setup.exe</code> 选哪个？</strong></summary>
 
-由于开源发布版未购买商业代码签名证书，Windows SmartScreen 会对首次下载的新鲜二进制给出提示。可点击「更多信息 → 仍要运行」，或直接拉取源码执行 `.\build.ps1` 本地零 SDK 自行编译，并用 `SHA256SUMS.txt` 核验完整性。
+**优先推荐解压后直接双击便携版 `CodexPanel.exe`**：免安装、不写注册表、无需管理员权限，升级时直接替换同目录下的 `CodexPanel.exe` 和 `helper\` 文件夹即可，账号数据保存在 `%LOCALAPPDATA%\CodexPanel\` 不会丢失。  
+只有当你希望自动创建桌面/开始菜单快捷方式以及在「设置 → 应用」里注册卸载项时，再运行 `CodexPanel-Setup.exe`。注意：**切勿在压缩包预览界面内直接双击运行**，请先完整解压到普通文件夹，且保持 `CodexPanel.exe` 与同级 `helper\` 目录在一起。
 </details>
 
 <details>
-<summary><strong>2. 提取 AT / 刷新配额提示 <code>SSLError: Connection closed abruptly (curl 35)</code>？</strong></summary>
+<summary><strong>2. 双击主程序或安装包时 Windows SmartScreen 提示「已保护你的电脑」？</strong></summary>
 
-说明本机直连 `chatgpt.com` 被重置。请在代理客户端（Clash / FlClash / v2rayN 等）开启「系统代理」并确认「偏好设置 → 默认跟随 Windows 系统代理」已勾选；或手动填入代理（如 `127.0.0.1:7890`）后点击「检测出口」验证连通性。
+由于开源发布版未购买商业代码签名证书，Windows SmartScreen 会对首次下载的二进制给出提示。可点击「更多信息 → 仍要运行」，或直接拉取源码执行 `.\build.ps1` 本地零 SDK 自行编译，并用 `SHA256SUMS.txt` 核验文件完整性。
 </details>
 
 <details>
-<summary><strong>3. Codex OAuth 协议导入提示要求「邮箱验证」或「添加手机号」？</strong></summary>
+<summary><strong>3. 提示「缺少 Python / 依赖」或明明装了 Python 却检测不到？</strong></summary>
 
-该账号触发了 OpenAI 额外的身份核验步骤，协议通道无法代收邮箱/短信验证码。建议先使用「OAuth 无痕浏览器授权」在浏览器中手动完成验证，或先用「提取 AT」加入号池。
+- 纯本地功能（切号、保存/还原快照、离线 6 位 TOTP、回收站、多格式本地导入导出）**不需要 Python**。
+- 联网功能（刷新配额、账号测智、一键唤醒、提 AT、改 2FA、改密、无痕自动填表）需要本机 **Python 3.10+** 以及 `curl_cffi`、`pyotp`：
+  ```powershell
+  python -m pip install curl_cffi pyotp
+  ```
+- 若 Windows 把 `python` 指向了微软商店空壳（`WindowsApps\python.exe`），CodexPanel 已内置自动跳过逻辑，会在本机注册表与常见目录（`Programs\Python`、`C:\Python*`、Anaconda / Miniconda）中自动探测真实解释器；若安装在自定义路径，也可在「偏好设置 → 自定义 Python 路径」手动指定 `python.exe`。
 </details>
 
 <details>
-<summary><strong>4. 为什么部分账号只显示一条额度进度条，且顶部 5h 卡片显示「该套餐没有 5h 额度」？</strong></summary>
+<summary><strong>4. Windows 中文用户名下刷新配额 / 联网报 <code>curl: (77) error adding trust anchors</code>？</strong></summary>
+
+这是因为 `curl_cffi` 底层 `libcurl` 在 Windows 下无法直接读取含中文用户名路径的 `certifi\cacert.pem`。新版 `helper\codexpanel_helper.py` 已在启动时自动检测中文路径，优先转为 8.3 短路径或原子复制到 `C:\Users\Public\CodexPanel\cacert.pem`（纯 ASCII 目录）并自动注入证书环境变量，更新到最新版即可彻底解决。
+</details>
+
+<details>
+<summary><strong>5. 提取 AT / 刷新配额提示 <code>SSLError: Connection closed abruptly (curl 35)</code> 或连接超时？</strong></summary>
+
+说明本机直连 `chatgpt.com` / `auth.openai.com` 被重置或超时。请在代理客户端（Clash / FlClash / v2rayN 等）开启「系统代理」，并在面板「偏好设置」确认已勾选 **「默认跟随 Windows 系统代理」**；也可以直接在代理输入框手动填写 `127.0.0.1:7890` 或 `socks5://127.0.0.1:7891`，点击 **「检测出口」** 确认出口 IP 和地区后再执行批量任务。
+</details>
+
+<details>
+<summary><strong>6. 批量导入多个 JSON 文件或粘贴大段 JSON 时，如何一次全部导入？</strong></summary>
+
+在「导入账号中心 → 粘贴 / 文件导入」支持以下全部批量方式：
+- 点击 **「选择 JSON / TXT 文件…」** 按 `Ctrl` / `Shift` 多选多个 `.json` 文件（每个文件独立解析，不会因多行美化 JSON 拼接出错）；
+- 点击 **「选择文件夹导入…」** 一键扫描并导入整个目录内的 `.json` / `.jsonl` / `.txt`；
+- 直接在文本框粘贴 Sub2API `{"accounts":[...]}`、嵌套 `{"data":{"accounts":[...]}}`、Cockpit 数组 `[...]`、JSONL 或连续拼接的多个 `{...}` 对象（文本框已解除 32KB 长度上限）。
+</details>
+
+<details>
+<summary><strong>7. 什么是「仅 AT」账号？为什么不能切号、导出「账号----密码----2FA」时也导不出来？</strong></summary>
+
+- 官方 Codex 客户端切换登录态需要完整的 **三件套（`id_token` + `access_token` + `refresh_token`）**；仅通过网页提取或粘贴纯 `accessToken` / `at-...` 导入的账号只包含短期 `AT`，面板会标记为 **「仅 AT」**，可用于号池查看、配额查询和导出给第三方工具（如 Sub2API / CPA），但无法直接作为 Codex 客户端登录态切换。
+- 主面板的「账号与额度」只保存 Token 存档，不存储登录密码；只有在「提AT/改2fa」或「导入账号中心 → 账号密码 + 2FA 导入」录入过邮箱密码和 2FA 后，导出中心才会按邮箱交叉匹配并导出 `邮箱----密码----2FA`（没有密码记录的纯令牌存档会在导出时自动标注并默认不勾选）。
+</details>
+
+<details>
+<summary><strong>8. 「Edge/Chrome 无痕模拟人工」和「协议通道」怎么选？遇邮箱/人机验证怎么办？</strong></summary>
+
+- **Edge / Chrome 无痕（模拟人工 · 更稳）**：固定串行（并发 1），逐号拉起独立隔离的无痕浏览器自动填表并走真实浏览轨迹，适合提取 AT、OAuth 批量导入与换绑 2FA；遇到 Cloudflare 人机验证或手机验证时会**自动暂停**，你在弹出的浏览器窗口手动点过后程序会自动继续。
+- **协议通道（无界面 · 高并发）**：支持 1~64 自定义并发与代理池轮换，适合大批量提 AT / 换绑；若遇到官方强制邮箱验证码或手机号绑定，协议通道无法代收验证码，建议改用「浏览器单个 OAuth 授权」或在无痕模式手动过验。
+</details>
+
+<details>
+<summary><strong>9. 2FA 换绑中途断网、超时或报错，原来的 2FA 会丢吗？去哪里找新密钥？</strong></summary>
+
+- **超时不删旧因子**：每次破坏性操作（禁用旧因子前、注册前、激活前）都会本地校验 180 秒 `pwd_auth_time` 窗口，剩余时间不足直接安全中止，绝不误删旧 2FA。
+- **双保险实时留档**：一旦服务端生成候选密钥，程序会第一时间写入列表与 `%LOCALAPPDATA%\CodexPanel\panel\twofa_history.log`（带 `CANDIDATE` / `PENDING_ACTIVATION` / `CONFIRMED` 标记），点击「2FA 变更历史 → 查看换绑结果」可随时找回并导出。
+- **失败补救**：若出现「新 2FA 待确认激活」或旧因子已被移除但注册中断，可在该账号行上 **右键 →「核验 / 补激活待确认 2FA（失败恢复）」**，程序会先查服务端 `mfa_info`，已有活跃因子则直接确认，无活跃因子则自动补绑激活。
+</details>
+
+<details>
+<summary><strong>10. 为什么「修改密码」会提示 <code>verification_required</code> 或 24 小时冷却期？改密后需要做什么？</strong></summary>
+
+- **24 小时冷却期（`sensitive_action_cooldown`）**：OpenAI 在刚换绑过 2FA 或做过敏感安全变更的 24 小时内会暂时禁止改密，属于官方风控策略。**如果既要改密又要换绑 2FA，务必先改密码、再换绑 2FA**。
+- **触发邮箱二次验证（`verification_required`）**：部分新环境/异地 IP 账号在通过「当前密码 + 2FA」重验后，OpenAI 仍会强制要求输入邮箱收件箱验证码；改密模式为防卡死会直接安全跳过并保留原密码。
+- **改密后重授权**：密码确认修改并重登验证通过后，本地列表密码会自动更新（2FA 不变），且与该邮箱关联的切号存档会自动标为「需要重新授权」，回到「账号与额度」点一次 **「重新授权」** 即可刷新新 Token。
+</details>
+
+<details>
+<summary><strong>11. 切号前为什么要关闭 Codex 客户端？切号会不会丢对话记录？</strong></summary>
+
+- 如果在 Codex 客户端运行中直接替换 `%USERPROFILE%\.codex\auth.json`，旧进程内存中缓存的旧 Refresh Token 可能会在退出或后台续期时覆盖掉新账号的凭证，甚至触发 RT 碰撞失效。面板在「切换并登录」时会自动优雅退出客户端并回写旧号最新 RT，左侧底栏也提供 **「■ 关闭 Codex/GPT 进程」**（只关本地软件，绝不关浏览器）。
+- 切号只替换登录凭据文件 `auth.json`，**不会删除**你的本地项目代码或会话历史目录；如需同时运行多个账号的 CLI，推荐使用左侧 **「独立实例」** 为每个账号分配独立 `CODEX_HOME`。
+</details>
+
+<details>
+<summary><strong>12. 为什么部分账号只显示一条额度进度条，且顶部 5h 卡片显示「该套餐没有 5h 额度」？</strong></summary>
 
 Free 与 Pro 套餐的官方配额结构不包含 5 小时短窗，面板会自动隐藏 5h 进度条，仅展示实际周期（每周/每月）剩余额度，避免误导显示。
+</details>
+
+<details>
+<summary><strong>13. 账号数据保存在哪里？怎么备份、迁移或遇到启动异常怎么排查？</strong></summary>
+
+- **面板全部数据目录**：`%LOCALAPPDATA%\CodexPanel\`（包含 `accs\` 切号存档、`instances\` 独立实例、`trash\` 回收站、`panel\` 设置与 2FA 历史），直接复制整个目录即可完整迁移到新电脑。
+- **官方当前登录态**：`%USERPROFILE%\.codex\auth.json`（切号前会自动备份上一份到 `_last.json` 供一键回滚）。
+- **启动崩溃排查**：若程序异常退出，可查看 `%LOCALAPPDATA%\CodexPanel\crash.log`，携带该日志与系统版本提交 Issue 即可快速定位。
 </details>
 
 ---
@@ -394,7 +467,7 @@ Free 与 Pro 套餐的官方配额结构不包含 5 小时短窗，面板会自�
 欢迎提交 Issue 与 Pull Request 一起完善 CodexPanel！
 
 ```powershell
-# 1. 运行 Python 协议助手全套离线单元测试（40 项，不联网）
+# 1. 运行 Python 协议助手全套离线单元测试（62 项，不联网）
 python .\helper\test_helper.py
 
 # 2. 零 SDK 编译主程序、卸载程序、压缩安装包与发布包
@@ -411,5 +484,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 ## 开源协议与第三方组件
 
 - 本项目以 **[MIT License](LICENSE)** 开源（`Copyright (c) 2026 CodexPanel contributors`）。
-- `helper/gpt2fa/` 下的协议登录与 2FA 换绑模块来源于 **gpt-2fa-porter**，同样以 **MIT License** 授权，完整版权声明见 [helper/gpt2fa/LICENSE](helper/gpt2fa/LICENSE)。
+- `helper/gpt2fa/` 下的协议登录与 2FA 换绑模块来源于 **gpt-2fa-porter**（MIT License，完整版权声明见 [helper/gpt2fa/LICENSE](helper/gpt2fa/LICENSE)）。
+- `helper/browser_oauth.py` 中的无痕浏览器 UI 改密流程移植自 **Change-2fa-Password-GPT-Auto**（MIT License，`Copyright (c) 2024-2026 Infinity AI Store`）。
+  - 改密固定串行 1 并发、由 C# 端密码学随机数生成 20~24 位强密码（成功前仅存内存、绝不写入执行日志），经浏览器 POST 2xx 响应 + 新密码重登验证通过后才更新本地密码并把关联切号存档标记为「需要重新授权」。
+  - 常见失败状态码：`verification_required`（触发人机/邮箱/手机验证，直接跳过不暂停）、`sensitive_action_cooldown`（24 小时安全冷却期）、`password_unchanged`（旧密码仍有效，保留原密码）、`password_state_unknown`（新旧密码均无法确认，立即停止整个批量并保留原密码待人工核实）。
 - 可选的联网协议能力依赖本机安装的 `Python 3.10+`、`curl_cffi` 与 `pyotp`，这些第三方库不随本仓库分发，请遵循各自开源许可协议使用。

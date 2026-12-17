@@ -171,9 +171,9 @@ namespace CodexPanel
             {
                 if (Theme.IsLight)
                 {
-                    bg = _pressed ? Color.FromArgb(180, 83, 9) : (_hovered ? Color.FromArgb(217, 119, 6) : Color.FromArgb(255, 251, 235));
-                    border = Color.FromArgb(245, 158, 11);
-                    fg = (_hovered || _pressed) ? Color.White : Color.FromArgb(180, 83, 9);
+                    bg = _pressed ? Color.FromArgb(146, 64, 14) : (_hovered ? Color.FromArgb(180, 83, 9) : Color.FromArgb(254, 243, 199));
+                    border = Color.FromArgb(217, 119, 6);
+                    fg = (_hovered || _pressed) ? Color.White : Color.FromArgb(146, 64, 14);
                 }
                 else
                 {

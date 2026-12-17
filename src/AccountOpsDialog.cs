@@ -252,7 +252,7 @@ namespace CodexPanel
             _cmbMode = new DarkDropdown { Dock = DockStyle.Fill, Font = Theme.FTiny, Margin = Theme.Pad(0, 2, 10, 2) };
             _cmbMode.SetItems(new[]
             {
-                "鹈鹕骑车 SVG 测图（画图验模型表现）",
+                "鹈鹕骑车 SVG（画图测智）",
                 "逻辑推理盲测（糖果不变量·1600）",
                 "自定义测智 Prompt",
                 "无损 PoW 快速测智（零额度）"
@@ -584,7 +584,7 @@ namespace CodexPanel
             topBar.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
             _lblPreviewTitle = new Label { Text = "实时结果预览", Font = Theme.FBodyBold, ForeColor = Theme.TextPrimary, Dock = DockStyle.Fill, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft };
-            _lblPreviewMeta = new Label { Text = "选中左侧账号即可查看「鹈鹕骑车」矢量渲染图、推理 Token 与原始回复", Font = Theme.FTiny, ForeColor = Theme.TextMuted, Dock = DockStyle.Fill, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft };
+            _lblPreviewMeta = new Label { Text = "选中左侧账号查看矢量图、Token 与原始回复", Font = Theme.FTiny, ForeColor = Theme.TextMuted, Dock = DockStyle.Fill, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft };
             _btnCopyResult = new ModernButton("复制源码/回复", ButtonVariant.Secondary, 104)
             {
                 CornerRadius = 8,
@@ -620,6 +620,7 @@ namespace CodexPanel
             _txtPreview = new TextBox
             {
                 Multiline = true,
+                MaxLength = 0,
                 ReadOnly = true,
                 ScrollBars = ScrollBars.Vertical,
                 WordWrap = true,

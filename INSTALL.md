@@ -3,13 +3,13 @@
 ## 安装包内容
 
 ```
-CodexPanel-Setup.exe   安装程序（单文件，内置主程序与卸载程序）← 双击它安装
-CodexPanel.exe         主程序（便携版，也可不安装直接运行）
+CodexPanel.exe         主程序（便携版，推荐解压后直接双击运行，免安装免管理员）
+CodexPanel-Setup.exe   安装程序（可选，自动建快捷方式与控制面板卸载项）
 Uninstall.exe          卸载程序（安装时会写入安装目录）
 README.md              功能与安全说明
 INSTALL.md             本文件
 LICENSE                MIT 开源许可证
-helper\                提AT/改2fa 协议助手（codexpanel_helper.py + gpt2fa\，需要本机 Python）
+helper\                提AT/改2fa 协议助手（codexpanel_helper.py + browser_oauth.py + gpt2fa\，需本机 Python）
 SHA256SUMS.txt         文件 SHA256 清单
 ```
 
@@ -42,9 +42,11 @@ Get-Content .\SHA256SUMS.txt
 
 输出的哈希应与 `SHA256SUMS.txt` 中 `CodexPanel-Setup.exe` 那一行一致。
 
-### 2. 运行安装程序
+### 2. 启动方式（优先推荐便携版）
 
-双击 **`CodexPanel-Setup.exe`**，在窗口里：
+**方式 A · 便携免安装（推荐）**：解压后保持 `CodexPanel.exe` 与同级 `helper\` 目录在一起，**直接双击 `CodexPanel.exe` 即可运行**，不写注册表、无需管理员权限。
+
+**方式 B · 标准安装包（可选）**：如果需要自动安装至 `%LOCALAPPDATA%\Programs\CodexPanel` 并创建桌面/开始菜单快捷方式及控制面板卸载项，双击 **`CodexPanel-Setup.exe`** 按向导安装即可：
 
 1. 确认安装目录（默认 `%LOCALAPPDATA%\Programs\CodexPanel`，可修改）。
 2. 选择是否创建桌面/开始菜单快捷方式、安装后是否启动。
@@ -96,7 +98,7 @@ Get-Content .\SHA256SUMS.txt
 1. 选中目标账号行，点「切换」或「切换并登录」（或双击该行）。
 2. 如果 Codex 客户端仍在运行，面板会提示；推荐选择「自动关闭并切号重启」。
 3. 切换后重启 Codex 客户端（选「切换并登录」时会自动启动），登录态变成目标账号。
-4. 点左侧「防封自检」检查当前登录、客户端进程、config 劫持、cockpit 残留、重复身份、过期 token。
+4. 点左侧「自检」检查当前登录、客户端进程、config 劫持、cockpit 残留、重复身份、过期 token。
 
 ### 6. 升级
 

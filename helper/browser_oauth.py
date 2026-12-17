@@ -124,6 +124,8 @@ class _MinimalCDP:
         if parsed.query:
             path += "?" + parsed.query
 
+        self.ws_url = ws_url
+        self.cdp_port = port
         self._sock = socket.create_connection((host, port), timeout=timeout)
         self._sock.settimeout(timeout)
         self._buf = bytearray()
@@ -148,6 +150,11 @@ class _MinimalCDP:
 
     def on_event(self, method: str, handler: Callable[[dict], None]) -> None:
         self._event_handlers.setdefault(method, []).append(handler)
+
+    def off_event(self, method: str, handler: Callable[[dict], None]) -> None:
+        handlers = self._event_handlers.get(method)
+        if handlers and handler in handlers:
+            handlers.remove(handler)
 
     def _read_until(self, marker: bytes) -> bytes:
         while True:
@@ -596,6 +603,48 @@ def _cdp_type_input(cdp: _MinimalCDP, selector_kind: str, value: str) -> bool:
     _cdp_click(cdp, int(pos["x"]), int(pos["y"]))
     time.sleep(0.08)
     # 选中已有内容并用真实退格清除
+    cdp.eval_js("""
+(() => {
+  const el = document.activeElement;
+  if (el && el.tagName === 'INPUT') { try { el.select(); } catch (_) {} }
+})()
+""")
+    cdp.call("Input.dispatchKeyEvent", {"type": "rawKeyDown", "key": "Backspace", "code": "Backspace", "windowsVirtualKeyCode": 8})
+    cdp.call("Input.dispatchKeyEvent", {"type": "keyUp", "key": "Backspace", "code": "Backspace", "windowsVirtualKeyCode": 8})
+    time.sleep(0.05)
+    cdp.call("Input.insertText", {"text": str(value)})
+    time.sleep(0.12)
+    return True
+
+
+def _cdp_type_password_index(cdp: _MinimalCDP, index: int, value: str) -> bool:
+    """Focus the index-th visible input[type='password'] and type via genuine CDP Input.insertText."""
+    js_locate = f"""
+(() => {{
+  const isVis = (el) => {{
+    if (!el) return false;
+    const st = window.getComputedStyle(el);
+    if (!st || st.display === 'none' || st.visibility === 'hidden') return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 4 && r.height > 4;
+  }};
+  const fields = Array.from(document.querySelectorAll('input[type="password"]'))
+    .filter(el => isVis(el) && !el.disabled && !el.readOnly);
+  const target = fields[{int(index)}];
+  if (!target) return null;
+  target.scrollIntoView({{ block: 'center', inline: 'center' }});
+  target.focus();
+  try {{ target.select(); }} catch (_) {{}}
+  const r = target.getBoundingClientRect();
+  return {{ x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }};
+}})()
+"""
+    pos = cdp.eval_js(js_locate, timeout=6.0)
+    if not isinstance(pos, dict) or not pos.get("x"):
+        return False
+    time.sleep(0.15)
+    _cdp_click(cdp, int(pos["x"]), int(pos["y"]))
+    time.sleep(0.08)
     cdp.eval_js("""
 (() => {
   const el = document.activeElement;
@@ -1149,54 +1198,6 @@ def _get_session_cookie_from_cdp(cdp: _MinimalCDP) -> str:
     return ""
 
 
-def _revoke_other_devices_before_rebind(client, *, log=None) -> int:
-    """Best-effort revoke of all non-current devices before changing 2FA (never revokes current session)."""
-    emit = log or (lambda _m: None)
-    try:
-        data = client.sessions()
-    except Exception as exc:
-        emit(f"查询其他在线设备跳过：{exc}")
-        return 0
-    devices = [d for d in (data.get("devices") or []) if isinstance(d, dict)]
-    others = [d for d in devices if not d.get("is_current_device")]
-    if not others:
-        emit(f"在线设备共 {len(devices)} 台，无其他设备需要踢出")
-        return 0
-
-    emit(f"检测到 {len(others)} 台其他设备（共 {len(devices)} 台），换绑 2FA 前先尝试踢出其他设备…")
-    kicked = 0
-    for dev in others:
-        sid = str(dev.get("session_id") or dev.get("hashed_device_id") or dev.get("render_id") or "").strip()
-        if not sid:
-            continue
-        desc = str(dev.get("human_readable_description") or dev.get("display_name") or sid[:10])
-        revoked = False
-        for method, url, body in (
-            ("DELETE", "https://chatgpt.com/backend-api/accounts/logout_session", {"session_id": sid}),
-            ("DELETE", f"https://chatgpt.com/backend-api/accounts/logout_session?session_id={urllib.parse.quote(sid)}", None),
-            ("POST", "https://chatgpt.com/backend-api/accounts/sessions/revoke", {"session_id": sid}),
-        ):
-            try:
-                st, _ = client.call(
-                    method,
-                    url,
-                    body=body,
-                    referer="https://chatgpt.com/#settings/Security",
-                    allow_status=(400, 404, 405, 422),
-                )
-                if 200 <= st < 300:
-                    revoked = True
-                    kicked += 1
-                    emit(f"已踢出其他设备：{desc} ({sid[:10]}…)")
-                    break
-            except Exception:
-                continue
-        if not revoked:
-            emit(f"单台踢出接口暂未开放（{desc}），将在换绑完成后通过全设备登出统一清理")
-            break
-    return kicked
-
-
 def _make_browser_backend_client(
     cdp: _MinimalCDP,
     access_token: str,
@@ -1271,6 +1272,7 @@ def _launch_and_login_chatgpt_web(
     stage_cb: Optional[Callable[[str], None]] = None,
     log_cb: Optional[Callable[[str], None]] = None,
     stop_event: Optional[threading.Event] = None,
+    fail_on_verification: bool = False,
 ):
     """Open isolated Edge/Chrome InPrivate, log into chatgpt.com via real clicks, return (proc, cdp, profile_dir, session, session_token)."""
     stage = stage_cb or (lambda _s: None)
@@ -1408,8 +1410,12 @@ def _launch_and_login_chatgpt_web(
             low_body = body.lower()
             errors = info.get("errors") or []
 
-            # 1) 遇到 Cloudflare / 人机验证 / 手机验证：严格交由用户手动处理
+            # 1) 遇到 Cloudflare / 人机验证 / 手机验证
             if info.get("humanChallenge") or info.get("phoneChallenge"):
+                if fail_on_verification:
+                    err = RuntimeError("触发人机或手机验证（改密模式不暂停人工处理）")
+                    err.code = "verification_required"
+                    raise err
                 msg = f"请在 {browser_label} 窗口中手动完成手机验证…" if info.get("phoneChallenge") else f"请在 {browser_label} 窗口中手动完成人机验证…"
                 set_stage(msg)
                 if not human_notified:
@@ -1436,7 +1442,11 @@ def _launch_and_login_chatgpt_web(
 
             fatal_err = _is_fatal_auth_error(errors, body)
             if fatal_err and sum(step_counts.values()) > 0:
-                raise RuntimeError(fatal_err)
+                err = RuntimeError(fatal_err)
+                low_fe = fatal_err.lower()
+                if any(k in low_fe for k in ("密码", "password", "credentials", "email")):
+                    err.code = "invalid_credentials"
+                raise err
 
             if time.time() - last_action_at < 4.2:
                 continue
@@ -1450,15 +1460,22 @@ def _launch_and_login_chatgpt_web(
                     last_action_at = time.time()
                     continue
 
-            # 4) 邮箱验证码页 -> 点击「使用密码继续」
+            # 4) 邮箱验证码页 -> 点击「使用密码继续」；若改密严格模式下持续无密码入口则快速失败
             is_inbox_page = ("收件箱" in body or "check your inbox" in low_body or "email_otp" in low_url or "email-verification" in low_url)
             if is_inbox_page:
                 if step_counts.get("switch_pwd", 0) < 3 and _click_button_live(cdp, ("使用密码继续", "改用密码继续", "使用密码登录", "continue with password", "log in with password", "use password", "使用密码")):
                     set_stage("切换为密码登录")
                     log("检测到邮箱验证码页，自动点击「使用密码继续」")
                     step_counts["switch_pwd"] = step_counts.get("switch_pwd", 0) + 1
+                    step_counts["inbox_stuck"] = 0
                     last_action_at = time.time()
                     continue
+                if fail_on_verification and info.get("readyState") == "complete":
+                    step_counts["inbox_stuck"] = step_counts.get("inbox_stuck", 0) + 1
+                    if step_counts["inbox_stuck"] >= 14:
+                        err = RuntimeError("需要邮箱验证码且无密码切换入口")
+                        err.code = "verification_required"
+                        raise err
 
             # 5) 密码输入页
             if info.get("pwdInput"):
@@ -1607,9 +1624,11 @@ def run_browser_rebind_2fa_single(
     browser_pref: str = "edge",
     proxy: str = "",
     timeout_total: float = 180.0,
+    human_timeout: float = 0.0,
     clear_chats: bool = True,
     logout_all: bool = True,
     keep_session: bool = False,
+    require_plus: bool = False,
     totp_code_fn: Callable[[str], str],
     stage_cb: Optional[Callable[[str], None]] = None,
     log_cb: Optional[Callable[[str], None]] = None,
@@ -1620,16 +1639,21 @@ def run_browser_rebind_2fa_single(
     """Log into chatgpt.com in real Edge/Chrome InPrivate and execute atomic 2FA rebind inside the browser session."""
     from gpt2fa.chatgpt_ops import (
         OpsError,
+        RebindFactorClearedError,
         RebindPendingActivation,
         check_pwd_auth_window,
         clear_conversations,
         logout_all_devices,
         rebind_totp,
+        rescue_activate_totp,
+        revoke_other_devices,
+        token_auth_claims,
     )
 
     started = time.time()
     stage = stage_cb or (lambda _s: None)
     log = log_cb or (lambda _m: None)
+    login_wait = float(human_timeout or timeout_total or 180.0)
     proc = cdp = None
     profile_dir = ""
     out = {
@@ -1641,6 +1665,10 @@ def run_browser_rebind_2fa_single(
         "old_factor_ids": [],
         "conversations_cleared": 0,
         "logged_out_devices": 0,
+        "other_devices_revoked": 0,
+        "other_devices_total": 0,
+        "other_revoke_supported": None,
+        "factor_cleared_no_secret": False,
         "plan": "",
         "access_token": "",
         "session_token": "",
@@ -1655,7 +1683,7 @@ def run_browser_rebind_2fa_single(
             totp_secret=totp_secret,
             browser_pref=browser_pref,
             proxy=proxy,
-            timeout_total=timeout_total,
+            timeout_total=login_wait,
             totp_code_fn=totp_code_fn,
             stage_cb=stage,
             log_cb=log,
@@ -1663,23 +1691,36 @@ def run_browser_rebind_2fa_single(
         )
         at = str(session.get("accessToken") or "").strip()
         acct = session.get("account") if isinstance(session.get("account"), dict) else {}
-        out["plan"] = str(acct.get("planType") or session.get("planType") or "").strip().lower()
+        jwt_plan = str(token_auth_claims(at).get("chatgpt_plan_type") or "").strip().lower()
+        out["plan"] = str(acct.get("planType") or session.get("planType") or jwt_plan or "").strip().lower()
         client = _make_browser_backend_client(cdp, at, account_id=str(acct.get("id") or ""), log=log, pace_mfa=True)
 
-        # 1. 校验 180s 密码登录新鲜窗口
+        # 1. 校验 180s 密码登录新鲜窗口（纯本地计算，零网络耗时）
         age = check_pwd_auth_window(at)
         log(f"浏览器会话登录凭证时效 {age}s / 180s")
 
-        # 2. 套餐信息
-        stage("校验套餐")
-        try:
-            plan_info = client.plan()
-            if plan_info.get("primary_plan"):
-                out["plan"] = str(plan_info["primary_plan"]).lower()
-        except Exception as exc:
-            log(f"套餐校验跳过，继续换绑：{exc}")
+        # 2. P0 优化：仅 require_plus=True 时查 accounts/check，非必要跳过重复套餐查询
+        if require_plus:
+            stage("校验套餐")
+            try:
+                plan_info = client.plan()
+                if plan_info.get("primary_plan"):
+                    out["plan"] = str(plan_info["primary_plan"]).lower()
+                if not plan_info.get("has_active_plus"):
+                    log("非 Plus 账号，跳过换绑")
+                    if logout_all and not keep_session:
+                        try:
+                            out["logged_out_devices"] = logout_all_devices(client, log=log)
+                            out["session_cleared"] = True
+                        except OpsError:
+                            pass
+                    out["ok"] = True
+                    out["elapsed_seconds"] = round(time.time() - started, 1)
+                    return out
+            except Exception as exc:
+                log(f"套餐校验跳过，继续换绑：{exc}")
 
-        # 2.3 先在真实 Edge 窗口切到「安全设置」页停留 2~3s，补齐真实访问轨迹
+        # 2.3 切到「安全设置」页停留 2~3s，补齐真实访问轨迹
         stage("打开安全设置页")
         try:
             cdp.call("Page.navigate", {"url": "https://chatgpt.com/settings/security"}, timeout=10.0)
@@ -1689,12 +1730,7 @@ def run_browser_rebind_2fa_single(
         except Exception:
             pass
 
-        # 2.5 换绑 2FA 前先尝试踢出除当前浏览器以外的其他在线设备（绝不踢出自身当前会话）
-        stage("踢出其他在线设备")
-        _revoke_other_devices_before_rebind(client, log=log)
-        time.sleep(random.uniform(1.5, 3.5))
-
-        # 3. 原子换绑 2FA（所有 MFA 接口在真实 Edge 同源 fetch 中完成，且每步之间带 1.5~3.5s 拟人随机停顿）
+        # 3. 原子换绑 2FA（三段 180s 本地窗口检查 + 同源 fetch + 拟人停顿）
         stage("浏览器内换绑 2FA")
         try:
             r_res = rebind_totp(
@@ -1709,12 +1745,28 @@ def run_browser_rebind_2fa_single(
             out["verified_via_mfa_info"] = bool(r_res.verified_via_mfa_info)
         except RebindPendingActivation as exc:
             out["new_totp_secret"] = exc.secret
+            # P0: 失败时不立即关闭浏览器，同会话再抢救激活一次
+            stage("同会话补激活新 2FA")
+            rescued_ok, rescued_mfa = rescue_activate_totp(
+                client, exc.session_id, exc.secret, log=log, on_activated=on_activated,
+            )
+            if rescued_ok:
+                out["rebind_ok"] = True
+                out["verified_via_mfa_info"] = rescued_mfa
+            else:
+                out["error"] = str(exc)
+                out["error_code"] = exc.code
+                out["elapsed_seconds"] = round(time.time() - started, 1)
+                return out
+        except RebindFactorClearedError as exc:
+            out["old_factor_ids"] = list(exc.old_factor_ids or [])
+            out["factor_cleared_no_secret"] = True
             out["error"] = str(exc)
             out["error_code"] = exc.code
             out["elapsed_seconds"] = round(time.time() - started, 1)
             return out
 
-        # 4. 清理对话
+        # 4. 清理对话（可选）
         if clear_chats:
             stage("清理对话")
             try:
@@ -1722,7 +1774,7 @@ def run_browser_rebind_2fa_single(
             except OpsError as exc:
                 log(f"清理对话跳过：{exc.code}")
 
-        # 5. 全设备登出或保留会话
+        # 5. 会话策略：A) 全设备登出 或 B) 保留当前会话并导入 AT（同时尝试单台踢其他设备）
         if logout_all and not keep_session:
             stage("全设备登出")
             try:
@@ -1731,6 +1783,11 @@ def run_browser_rebind_2fa_single(
                 log(f"全设备登出跳过：{exc.code}")
             out["session_cleared"] = True
         else:
+            stage("保留当前会话并尝试清理其他设备")
+            rk = revoke_other_devices(client, log=log)
+            out["other_devices_revoked"] = int(rk.get("revoked") or 0)
+            out["other_devices_total"] = int(rk.get("other_devices") or 0)
+            out["other_revoke_supported"] = rk.get("supported")
             out["access_token"] = at
             out["session_token"] = session_token
             out["session_cleared"] = False
@@ -1745,4 +1802,654 @@ def run_browser_rebind_2fa_single(
         return out
     finally:
         _terminate_browser(proc, cdp, profile_dir)
+
+
+
+
+def run_browser_recover_2fa_single(
+    *,
+    email: str,
+    password: str,
+    totp_secret: str,
+    browser_pref: str = "edge",
+    proxy: str = "",
+    human_timeout: float = 180.0,
+    totp_code_fn: Callable[[str], str],
+    stage_cb: Optional[Callable[[str], None]] = None,
+    log_cb: Optional[Callable[[str], None]] = None,
+    on_enrolled: Optional[Callable[[str], None]] = None,
+    on_activated: Optional[Callable[[str], None]] = None,
+    stop_event: Optional[threading.Event] = None,
+) -> dict:
+    """Log in via Edge/Chrome InPrivate and verify/recover a CANDIDATE or PENDING_ACTIVATION 2FA state."""
+    from gpt2fa.chatgpt_ops import verify_or_recover_totp
+
+    started = time.time()
+    stage = stage_cb or (lambda _s: None)
+    log = log_cb or (lambda _m: None)
+    proc = cdp = None
+    profile_dir = ""
+    out = {
+        "ok": False,
+        "email": email,
+        "status": "",
+        "new_totp_secret": "",
+        "rebind_ok": False,
+        "error": "",
+        "error_code": "",
+    }
+    try:
+        proc, cdp, profile_dir, session, _ = _launch_and_login_chatgpt_web(
+            email=email,
+            password=password,
+            totp_secret=totp_secret,
+            browser_pref=browser_pref,
+            proxy=proxy,
+            timeout_total=float(human_timeout or 180.0),
+            totp_code_fn=totp_code_fn,
+            stage_cb=stage,
+            log_cb=log,
+            stop_event=stop_event,
+        )
+        at = str(session.get("accessToken") or "").strip()
+        acct = session.get("account") if isinstance(session.get("account"), dict) else {}
+        client = _make_browser_backend_client(cdp, at, account_id=str(acct.get("id") or ""), log=log, pace_mfa=True)
+        stage("核验 / 补救 2FA 状态")
+        res = verify_or_recover_totp(client, log=log, on_enrolled=on_enrolled, on_activated=on_activated)
+        out["ok"] = True
+        out["status"] = str(res.get("status") or "")
+        out["new_totp_secret"] = str(res.get("new_secret") or "")
+        out["rebind_ok"] = True
+        out["elapsed_seconds"] = round(time.time() - started, 1)
+        return out
+    except Exception as exc:
+        out["error"] = str(exc)
+        out["error_code"] = str(getattr(exc, "code", "") or type(exc).__name__)
+        out["elapsed_seconds"] = round(time.time() - started, 1)
+        return out
+    finally:
+        _terminate_browser(proc, cdp, profile_dir)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 浏览器 UI 流程改密（移植自 MIT 开源项目 zixfelw/Change-2fa-Password-GPT-Auto
+# session_phase.py::change_password_with_session，Copyright (c) 2024-2026 Infinity AI Store）
+# ─────────────────────────────────────────────────────────────────────────────
+
+_JS_LIST_VISIBLE_PASSWORD_INPUTS = """
+(() => {
+  const isVis = (el) => {
+    if (!el) return false;
+    const st = window.getComputedStyle(el);
+    if (!st || st.display === 'none' || st.visibility === 'hidden') return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 4 && r.height > 4;
+  };
+  return Array.from(document.querySelectorAll('input[type="password"]'))
+    .filter(el => isVis(el) && !el.disabled && !el.readOnly)
+    .map((el, idx) => ({
+      index: idx,
+      desc: [
+        el.name || '',
+        el.id || '',
+        el.getAttribute('autocomplete') || '',
+        el.getAttribute('placeholder') || '',
+        el.getAttribute('aria-label') || '',
+      ].join(' ').toLowerCase(),
+    }));
+})()
+"""
+
+_JS_CLICK_SECURITY_PASSWORD_CONTROL = """
+(() => {
+  const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+  const isVis = (el) => {
+    if (!el) return false;
+    const st = window.getComputedStyle(el);
+    if (!st || st.display === 'none' || st.visibility === 'hidden') return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 8 && r.height > 8;
+  };
+  const clickTarget = (el) => {
+    el.scrollIntoView({ block: 'center', inline: 'center' });
+    const r = el.getBoundingClientRect();
+    return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+  };
+
+  // 1) 中文安全设置行：「密码 ... 更改」
+  const btns = Array.from(document.querySelectorAll('button, a, [role="button"], [role="link"]')).filter(isVis);
+  const cnBtn = btns.find(b => {
+    const t = norm(b.innerText || b.textContent || '');
+    return (t.includes('密码') && (t.includes('更改') || t.includes('修改')))
+      || (t.includes('password') && (t.includes('change') || t.includes('manage')));
+  });
+  if (cnBtn) return clickTarget(cnBtn);
+
+  // 2) 语义控件 / 精确叶子标签回退（参考 session_phase.py _open_security_password_control）
+  const labels = Array.from(document.querySelectorAll('*')).filter(el => {
+    const t = norm(el.textContent);
+    return (t === 'password' || t === '密码' || t === 'mật khẩu')
+      && !Array.from(el.children).some(ch => norm(ch.textContent) === t);
+  });
+  for (const label of labels) {
+    const target = label.closest('button,a,[role="button"],[role="link"],[tabindex="0"]') || label.parentElement;
+    if (target && isVis(target)) return clickTarget(target);
+  }
+  return null;
+})()
+"""
+
+
+def _looks_like_wrong_password_error(err_msg: str, err_code: str = "") -> bool:
+    blob = f"{err_msg or ''} {err_code or ''}".lower()
+    return any(k in blob for k in (
+        "invalid_credentials", "wrong_password", "incorrect email", "invalid email or password",
+        "wrong email or password", "账号或密码错误", "密码错误", "密码不正确",
+    ))
+
+
+def _attach_auth_tab_if_opened(cdp_port: int, current_cdp: _MinimalCDP) -> Optional[_MinimalCDP]:
+    """Check if clicking Password opened a new auth.openai.com tab and attach a new CDP client."""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{cdp_port}/json/list", timeout=2.0) as r:
+            targets = json.loads(r.read().decode("utf-8"))
+        for t in targets:
+            if t.get("type") != "page":
+                continue
+            u = str(t.get("url") or "").lower()
+            ws = str(t.get("webSocketDebuggerUrl") or "")
+            if "auth.openai.com" in u and ws and ws != getattr(current_cdp, "ws_url", ""):
+                new_cdp = _MinimalCDP(ws, timeout=12.0)
+                new_cdp.call("Page.enable")
+                new_cdp.call("Runtime.enable")
+                try:
+                    new_cdp.call("Network.enable")
+                    new_cdp.call("Page.bringToFront")
+                except Exception:
+                    pass
+                return new_cdp
+    except Exception:
+        pass
+    return None
+
+
+def _verify_password_login(
+    *,
+    email: str,
+    password: str,
+    totp_secret: str,
+    browser_pref: str,
+    proxy: str,
+    locale: str,
+    timeout: float,
+    totp_code_fn: Callable[[str], str],
+    log: Callable[[str], None],
+    stop_event: Optional[threading.Event] = None,
+) -> tuple[str, str, str, str]:
+    """Verify credentials. Returns (status, access_token, session_token, detail).
+    status in {'ok', 'wrong_password', 'ambiguous'}."""
+    # 1) 优先协议快速验证（与参考仓库 service.py 一致，约 5~8s）
+    try:
+        from gpt2fa.protocol_login import login_with_password
+        res = login_with_password(
+            email=email,
+            password=password,
+            totp_secret=totp_secret,
+            proxy=proxy or "",
+            locale=locale or "us",
+            timeout=min(35.0, float(timeout or 35.0)),
+        )
+        sess_dict = res.session if isinstance(getattr(res, "session", None), dict) else {}
+        at = str(sess_dict.get("accessToken") or "").strip()
+        if at:
+            return "ok", at, str(getattr(res, "session_token", "") or ""), ""
+        log("协议复核未返回 accessToken，切换独立无痕浏览器复核…")
+    except Exception as exc:
+        err_msg = str(exc)
+        err_code = str(getattr(exc, "code", "") or "")
+        if _looks_like_wrong_password_error(err_msg, err_code):
+            return "wrong_password", "", "", err_msg
+        log(f"协议复核受阻（{err_code or type(exc).__name__}），切换独立无痕浏览器复核…")
+
+    # 2) 回退：独立干净无痕窗口复核登录
+    v_proc = v_cdp = None
+    v_prof = ""
+    try:
+        v_proc, v_cdp, v_prof, sess, st = _launch_and_login_chatgpt_web(
+            email=email,
+            password=password,
+            totp_secret=totp_secret,
+            browser_pref=browser_pref,
+            proxy=proxy,
+            timeout_total=min(85.0, max(60.0, float(timeout or 75.0))),
+            totp_code_fn=totp_code_fn,
+            log_cb=lambda _m: None,
+            stop_event=stop_event,
+            fail_on_verification=True,
+        )
+        at = str((sess or {}).get("accessToken") or "").strip()
+        if at:
+            return "ok", at, str(st or ""), ""
+        return "ambiguous", "", "", "复核登录后未返回 accessToken"
+    except Exception as exc:
+        code = str(getattr(exc, "code", "") or "")
+        if _looks_like_wrong_password_error(str(exc), code):
+            return "wrong_password", "", "", str(exc)
+        return "ambiguous", "", "", str(exc)
+    finally:
+        _terminate_browser(v_proc, v_cdp, v_prof)
+
+
+def run_browser_change_password_single(
+    *,
+    email: str,
+    current_password: str,
+    new_password: str,
+    totp_secret: str,
+    browser_pref: str = "edge",
+    proxy: str = "",
+    locale: str = "us",
+    timeout_total: float = 150.0,
+    totp_code_fn: Callable[[str], str],
+    stage_cb: Optional[Callable[[str], None]] = None,
+    log_cb: Optional[Callable[[str], None]] = None,
+    stop_event: Optional[threading.Event] = None,
+) -> dict:
+    """Browser UI flow to change OpenAI account password (ported from MIT zixfelw/Change-2fa-Password-GPT-Auto).
+    Never logs plaintext new_password. Confirms via POST 2xx response + post-change re-login verification."""
+    from gpt2fa.chatgpt_ops import check_pwd_auth_window, PwdAuthExpired
+
+    started = time.time()
+    stage = stage_cb or (lambda _s: None)
+    log = log_cb or (lambda _m: None)
+    out = {
+        "ok": False,
+        "email": email,
+        "password_changed": False,
+        "verified": False,
+        "access_token": "",
+        "session_token": "",
+        "plan": "",
+        "error": "",
+        "error_code": "",
+        "elapsed_seconds": 0.0,
+    }
+
+    if not current_password or not new_password:
+        out["error"] = "缺少当前密码或新密码"
+        out["error_code"] = "invalid_arguments"
+        return out
+    if current_password == new_password:
+        out["error"] = "新密码不能与当前密码相同"
+        out["error_code"] = "same_password"
+        return out
+
+    proc = cdp = extra_cdp = None
+    profile_dir = ""
+    post_confirmed = False
+    try:
+        # 1. 启动隔离无痕浏览器并自动填表登录（严格不暂停人工验证）
+        proc, cdp, profile_dir, session, _ = _launch_and_login_chatgpt_web(
+            email=email,
+            password=current_password,
+            totp_secret=totp_secret,
+            browser_pref=browser_pref,
+            proxy=proxy,
+            timeout_total=float(timeout_total or 150.0),
+            totp_code_fn=totp_code_fn,
+            stage_cb=stage,
+            log_cb=log,
+            stop_event=stop_event,
+            fail_on_verification=True,
+        )
+        at = str((session or {}).get("accessToken") or "").strip()
+        acct = session.get("account") if isinstance(session.get("account"), dict) else {}
+        out["plan"] = str(acct.get("planType") or session.get("planType") or "").strip().lower()
+        if not at:
+            out["error"] = "网页会话未获取到 accessToken"
+            out["error_code"] = "session_missing"
+            out["elapsed_seconds"] = round(time.time() - started, 1)
+            return out
+
+        try:
+            age_s = check_pwd_auth_window(at)
+            log(f"已获取网页会话，当前登录窗口已用 {age_s}s / 180s")
+        except PwdAuthExpired as exc:
+            out["error"] = str(exc)
+            out["error_code"] = "pwd_auth_time_expired"
+            out["elapsed_seconds"] = round(time.time() - started, 1)
+            return out
+
+        # 2. 入口 1：优先直达 https://auth.openai.com/log-in/password（参考 session_phase.py 第 439 行）
+        stage("打开密码修改页")
+        log("尝试直达 auth.openai.com/log-in/password 验证页…")
+        active_cdp = cdp
+        direct_ok = False
+        try:
+            active_cdp.call("Page.navigate", {"url": "https://auth.openai.com/log-in/password"}, timeout=12.0)
+            verify_markers = (
+                "verify it's you", "verify your identity", "current password",
+                "验证你的身份", "确认你的身份", "当前密码", "xác minh danh tính", "mật khẩu hiện tại",
+            )
+            dl_dir = time.time() + 7.5
+            while time.time() < dl_dir:
+                time.sleep(0.5)
+                info = active_cdp.eval_js(_JS_INSPECT_PAGE, timeout=8.0)
+                if not isinstance(info, dict):
+                    continue
+                u = str(info.get("url") or "").lower()
+                bd = str(info.get("body") or "").lower()
+                pfields = active_cdp.eval_js(_JS_LIST_VISIBLE_PASSWORD_INPUTS, timeout=6.0) or []
+                if "auth.openai.com/log-in/password" in u and len(pfields) == 1 and any(m in bd for m in verify_markers):
+                    direct_ok = True
+                    log("已直达密码身份验证页")
+                    break
+        except Exception:
+            direct_ok = False
+
+        # 3. 入口 2：回退到 https://chatgpt.com/settings/security（参考 session_phase.py 第 450 行）
+        if not direct_ok:
+            log("直达验证页不适用，回退至 ChatGPT 安全设置页…")
+            active_cdp.call("Page.navigate", {"url": "https://chatgpt.com/settings/security"}, timeout=12.0)
+            clicked_ctrl = False
+            dl_sec = time.time() + 24.0
+            while time.time() < dl_sec:
+                if stop_event is not None and stop_event.is_set():
+                    raise RuntimeError("用户已中止")
+                time.sleep(0.6)
+                info = active_cdp.eval_js(_JS_INSPECT_PAGE, timeout=8.0)
+                if not isinstance(info, dict):
+                    continue
+                bd = str(info.get("body") or "")
+                low_bd = bd.lower()
+                if any(k in bd or k in low_bd for k in ("暂时无法更改密码", "等待 24 小时", "wait 24 hours", "unable to change password")):
+                    err = RuntimeError("账号处于 24 小时敏感操作冷却期（近期改过 2FA 或安全设置），暂时无法修改密码")
+                    err.code = "sensitive_action_cooldown"
+                    raise err
+                if len(bd) > 60 and "正在加载设置" not in bd:
+                    pos = active_cdp.eval_js(_JS_CLICK_SECURITY_PASSWORD_CONTROL, timeout=6.0)
+                    if isinstance(pos, dict) and pos.get("x"):
+                        _cdp_click(active_cdp, int(pos["x"]), int(pos["y"]))
+                        clicked_ctrl = True
+                        log("已在安全设置页点击「密码 / 更改」")
+                        break
+            if not clicked_ctrl:
+                err = RuntimeError("未在安全设置页找到「密码 / 更改」入口（该账号可能未启用密码登录）")
+                err.code = "password_control_not_found"
+                raise err
+
+            # 等待跳转到 auth.openai.com（兼容同标签跳转或新开标签页）
+            dl_nav = time.time() + 15.0
+            on_auth = False
+            while time.time() < dl_nav:
+                time.sleep(0.4)
+                info = active_cdp.eval_js(_JS_INSPECT_PAGE, timeout=6.0)
+                if isinstance(info, dict) and "auth.openai.com" in str(info.get("url") or "").lower():
+                    on_auth = True
+                    break
+                maybe_new = _attach_auth_tab_if_opened(active_cdp.cdp_port, active_cdp)
+                if maybe_new is not None:
+                    extra_cdp = maybe_new
+                    active_cdp = maybe_new
+                    on_auth = True
+                    log("已切换到新打开的 auth.openai.com 改密标签页")
+                    break
+            if not on_auth:
+                err = RuntimeError("点击修改密码后未跳转到 auth.openai.com 验证页")
+                err.code = "password_page_not_opened"
+                raise err
+
+        # 4. 二次身份验证：处理「使用密码继续」 -> 当前密码 -> 实时 TOTP，直到出现新密码双框表单
+        stage("验证当前密码与 2FA")
+        did_cur_pwd = False
+        did_mfa = False
+        switch_tries = 0
+        inbox_stuck = 0
+        pwd_fields: list[dict] = []
+        dl_form = time.time() + 38.0
+        while time.time() < dl_form:
+            if stop_event is not None and stop_event.is_set():
+                raise RuntimeError("用户已中止")
+            time.sleep(0.5)
+            try:
+                info = active_cdp.eval_js(_JS_INSPECT_PAGE, timeout=8.0)
+                pfields = active_cdp.eval_js(_JS_LIST_VISIBLE_PASSWORD_INPUTS, timeout=6.0) or []
+            except Exception:
+                continue
+            if not isinstance(info, dict):
+                continue
+            url = str(info.get("url") or "")
+            low_url = url.lower()
+            body = str(info.get("body") or "")
+            low_body = body.lower()
+            errors = info.get("errors") or []
+
+            if info.get("humanChallenge") or info.get("phoneChallenge"):
+                err = RuntimeError("改密身份验证触发人机/手机验证（不暂停人工处理）")
+                err.code = "verification_required"
+                raise err
+
+            if any(k in body or k in low_body for k in ("暂时无法更改密码", "等待 24 小时", "wait 24 hours")):
+                err = RuntimeError("账号处于 24 小时敏感操作冷却期，暂时无法修改密码")
+                err.code = "sensitive_action_cooldown"
+                raise err
+
+            fatal = _is_fatal_auth_error(errors, body)
+            if fatal and (did_cur_pwd or did_mfa):
+                err = RuntimeError(f"改密验证失败：{fatal}")
+                err.code = "invalid_credentials"
+                raise err
+
+            if len(pfields) >= 2:
+                pwd_fields = pfields
+                break
+
+            is_inbox = ("收件箱" in body or "check your inbox" in low_body or "email-verification" in low_url or "email_otp" in low_url)
+            if is_inbox:
+                if switch_tries < 3 and _click_button_live(active_cdp, ("使用密码继续", "改用密码继续", "continue with password", "use password", "使用密码")):
+                    switch_tries += 1
+                    inbox_stuck = 0
+                    log("二次验证页检测到邮箱验证码，自动点击「使用密码继续」")
+                    time.sleep(1.5)
+                    continue
+                if info.get("readyState") == "complete":
+                    inbox_stuck += 1
+                    if inbox_stuck >= 18:
+                        snippet = re.sub(r"\s+", " ", body).strip()[:100]
+                        log(f"二次验证落点需邮箱验证：url={url.split('?')[0]} · {snippet}")
+                        err = RuntimeError("改密二次验证要求邮箱验证码且无密码切换入口（OpenAI 该账号改密触发了邮箱验证）")
+                        err.code = "verification_required"
+                        raise err
+                continue
+
+            if len(pfields) == 1 and "/log-in/password" in low_url and not did_cur_pwd:
+                log("正在填写当前密码进行身份重验…")
+                _cdp_type_password_index(active_cdp, 0, current_password)
+                time.sleep(0.25)
+                if not _click_button_live(active_cdp, ("继续", "continue", "save", "保存", "update password", "change password"), prefer_submit=True):
+                    _cdp_press_enter(active_cdp)
+                did_cur_pwd = True
+                time.sleep(1.5)
+                continue
+
+            if info.get("codeInput") and not is_inbox and not did_mfa:
+                log("正在填写实时 6 位 2FA 码完成身份重验…")
+                code6 = totp_code_fn(totp_secret)
+                _cdp_type_input(active_cdp, "code", code6)
+                time.sleep(0.25)
+                if not _click_button_live(active_cdp, ("继续", "continue", "验证", "verify"), prefer_submit=True):
+                    _cdp_press_enter(active_cdp)
+                did_mfa = True
+                time.sleep(1.5)
+                continue
+
+        if len(pwd_fields) < 2:
+            err = RuntimeError("二次身份验证后未出现新密码输入表单")
+            err.code = "password_form_not_found"
+            raise err
+
+        # 5. 识别并填写新密码与确认密码（绝不打印明文新密码）
+        stage("提交新密码并监听响应")
+        descs = [str(f.get("desc") or "") for f in pwd_fields]
+        cur_idx = next((i for i, d in enumerate(descs) if "current" in d or "当前" in d), None)
+        conf_idx = next((i for i, d in enumerate(descs) if any(k in d for k in ("confirm", "repeat", "确认", "重复"))), None)
+        if cur_idx is None and len(pwd_fields) >= 3:
+            cur_idx = 0
+        if cur_idx is not None:
+            _cdp_type_password_index(active_cdp, cur_idx, current_password)
+
+        rem_indices = [i for i in range(len(pwd_fields)) if i != cur_idx]
+        new_idx = next((i for i in rem_indices if ("new" in descs[i] or "新" in descs[i]) and i != conf_idx), rem_indices[0] if rem_indices else None)
+        if conf_idx is None:
+            conf_idx = next((i for i in rem_indices if i != new_idx), None)
+        if new_idx is None or conf_idx is None:
+            err = RuntimeError("未能定位新密码与确认密码输入框")
+            err.code = "password_inputs_incomplete"
+            raise err
+
+        log("正在填入新密码并提交（内存直写，不落日志）…")
+        _cdp_type_password_index(active_cdp, new_idx, new_password)
+        _cdp_type_password_index(active_cdp, conf_idx, new_password)
+        time.sleep(0.25)
+
+        # 6. 注册 CDP Network 监听器，按参考项目规则判断 POST *password* 响应状态（非 /verify）
+        req_map: dict[str, tuple[str, str]] = {}
+        password_responses: list[tuple[int, str]] = []
+
+        def _on_req(params: dict) -> None:
+            try:
+                rid = str(params.get("requestId") or "")
+                req = params.get("request") or {}
+                method = str(req.get("method") or "").upper()
+                u = str(req.get("url") or "")
+                if rid and method == "POST" and "password" in u.lower():
+                    req_map[rid] = (method, u.lower())
+            except Exception:
+                pass
+
+        def _on_resp(params: dict) -> None:
+            try:
+                rid = str(params.get("requestId") or "")
+                resp = params.get("response") or {}
+                u = str(resp.get("url") or "").lower()
+                st = int(resp.get("status") or 0)
+                if rid in req_map:
+                    password_responses.append((st, req_map[rid][1] or u))
+            except Exception:
+                pass
+
+        active_cdp.on_event("Network.requestWillBeSent", _on_req)
+        active_cdp.on_event("Network.responseReceived", _on_resp)
+        try:
+            if not _click_button_live(
+                active_cdp,
+                ("保存密码", "更新密码", "更改密码", "修改密码", "save password", "update password", "change password", "保存", "save", "继续", "continue"),
+                prefer_submit=True,
+            ):
+                _cdp_press_enter(active_cdp)
+
+            dl_post = time.time() + 18.0
+            while time.time() < dl_post:
+                time.sleep(0.3)
+                try:
+                    cur_state = active_cdp.eval_js("({ url: location.href, body: (document.body && document.body.innerText || '').slice(0, 400) })", timeout=4.0)
+                except Exception:
+                    cur_state = None
+
+                accepted = any(
+                    200 <= status < 300 and not u.rstrip("/").endswith("/verify")
+                    for status, u in password_responses
+                )
+                if accepted:
+                    post_confirmed = True
+                    log("浏览器监听到改密 POST 2xx 响应，准备重登验证…")
+                    break
+                rejected = next(
+                    (status for status, u in password_responses if not u.rstrip("/").endswith("/verify") and status >= 400),
+                    None,
+                )
+                if rejected is not None:
+                    err = RuntimeError(f"改密请求被服务端拒绝（HTTP {rejected}）")
+                    err.code = "rate_limit" if rejected == 429 else "password_change_rejected"
+                    raise err
+                if isinstance(cur_state, dict):
+                    cu = str(cur_state.get("url") or "").lower()
+                    cb = str(cur_state.get("body") or "").lower()
+                    if "chatgpt.com/settings/security" in cu or any(k in cb for k in ("密码已更改", "密码已更新", "password updated", "password changed")):
+                        post_confirmed = True
+                        log("页面已跳转并确认密码修改成功，准备重登验证…")
+                        break
+        finally:
+            active_cdp.off_event("Network.requestWillBeSent", _on_req)
+            active_cdp.off_event("Network.responseReceived", _on_resp)
+
+        if not post_confirmed:
+            err = RuntimeError("未监听到改密成功响应，已中止并保留旧密码")
+            err.code = "password_change_unconfirmed"
+            raise err
+    except Exception as exc:
+        out["error"] = str(exc)
+        out["error_code"] = str(getattr(exc, "code", "") or type(exc).__name__)
+        out["elapsed_seconds"] = round(time.time() - started, 1)
+        return out
+    finally:
+        if extra_cdp is not None:
+            try:
+                extra_cdp.close()
+            except Exception:
+                pass
+        _terminate_browser(proc, cdp, profile_dir)
+
+    # 7. 用新密码自动重新登录验证（三态判定：新密码成功 / 旧密码仍有效 / 状态不明立即停批）
+    stage("用新密码重登验证")
+    log("正在使用新密码 + 原 2FA 自动重登核验…")
+    v_new_st, v_at, v_st, v_det = _verify_password_login(
+        email=email,
+        password=new_password,
+        totp_secret=totp_secret,
+        browser_pref=browser_pref,
+        proxy=proxy,
+        locale=locale,
+        timeout=min(75.0, float(timeout_total or 75.0)),
+        totp_code_fn=totp_code_fn,
+        log=log,
+        stop_event=stop_event,
+    )
+    if v_new_st == "ok":
+        out["ok"] = True
+        out["password_changed"] = True
+        out["verified"] = True
+        out["access_token"] = v_at
+        out["session_token"] = v_st
+        out["elapsed_seconds"] = round(time.time() - started, 1)
+        log("新密码重登验证通过，改密已完成")
+        return out
+
+    # 新密码未能直接通过 -> 核查旧密码是否仍可登录
+    if v_new_st == "wrong_password":
+        stage("核查旧密码状态")
+        log("新密码登录未通过，正在核查旧密码是否仍有效…")
+        v_old_st, _, _, _ = _verify_password_login(
+            email=email,
+            password=current_password,
+            totp_secret=totp_secret,
+            browser_pref=browser_pref,
+            proxy=proxy,
+            locale=locale,
+            timeout=min(60.0, float(timeout_total or 60.0)),
+            totp_code_fn=totp_code_fn,
+            log=log,
+            stop_event=stop_event,
+        )
+        if v_old_st == "ok":
+            out["error"] = "改密后核验发现旧密码仍可登录（改密未生效，已保留旧密码）"
+            out["error_code"] = "password_unchanged"
+            out["elapsed_seconds"] = round(time.time() - started, 1)
+            return out
+
+    out["error"] = f"改密后新旧密码状态无法确认（{v_det[:100]}），已立即停止批量并保留原密码"
+    out["error_code"] = "password_state_unknown"
+    out["elapsed_seconds"] = round(time.time() - started, 1)
+    return out
+
 

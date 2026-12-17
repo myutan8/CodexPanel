@@ -166,7 +166,7 @@ namespace CodexPanel
 
             string exe = _svc.FindCodexExe();
             _lblCliPath.Text = !string.IsNullOrEmpty(exe)
-                ? ("已定位 Codex CLI：" + exe + "  ·  提醒：避免同一账号同时在默认环境和独立实例中运行")
+                ? ("已定位 Codex CLI：" + PrivacyHelper.MaskPath(exe, mask) + "  ·  提醒：避免同一账号同时在默认环境和独立实例中运行")
                 : "未自动检测到 codex.exe，请在「偏好设置」中手动指定或配置环境变量 CODEX_EXE";
         }
 

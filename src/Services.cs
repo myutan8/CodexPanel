@@ -44,6 +44,23 @@ namespace CodexPanel
             if (mask) return "eyJ••••••（已脱敏）";
             return token.Length > 30 ? token.Substring(0, 30) + "…" : token;
         }
+
+        public static string MaskPath(string text, bool mask)
+        {
+            if (!mask || string.IsNullOrEmpty(text)) return text ?? "";
+            string s = text;
+            try
+            {
+                string prof = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                if (!string.IsNullOrEmpty(prof))
+                {
+                    s = Regex.Replace(s, Regex.Escape(prof), "%USERPROFILE%", RegexOptions.IgnoreCase);
+                }
+            }
+            catch { }
+            s = Regex.Replace(s, @"(?i)([A-Z]:\\Users\\)[^\\/\r\n""'\s]+", "$1***");
+            return s;
+        }
     }
 
     // 纯 C# RFC 6238 TOTP 验证码生成器（零外部依赖、纯离线）
@@ -168,6 +185,7 @@ namespace CodexPanel
         public string SettingsPath { get { return Path.Combine(PanelDir, "settings.json"); } }
         public string LoginStorePath { get { return Path.Combine(PanelDir, "login_accounts.json"); } }
         public string HistoryPath { get { return Path.Combine(PanelDir, "twofa_history.log"); } }
+        public string PasswordHistoryPath { get { return Path.Combine(PanelDir, "password_history.log"); } }
         public string SwitchLogPath { get { return Path.Combine(PanelDir, "switch_log.json"); } }
         public string TrashDir { get { return Path.Combine(DataDir, "trash"); } }
         public string TrashManifestPath { get { return Path.Combine(TrashDir, "manifest.json"); } }
@@ -1265,44 +1283,135 @@ namespace CodexPanel
 
         // ────────────────────────────── 多格式导入 / 导出（官方 / Cockpit / Sub2API / CPA） ──────────────────────────────
 
+        static void UnpackParsedJson(object parsed, List<Dictionary<string, object>> result)
+        {
+            if (parsed == null) return;
+            var root = parsed as Dictionary<string, object>;
+            if (root != null)
+            {
+                foreach (var arrKey in new[] { "accounts", "items", "data", "users", "list", "entries", "records" })
+                {
+                    if (!root.ContainsKey(arrKey) || root[arrKey] == null) continue;
+                    var list = ToDictList(root[arrKey]);
+                    if (list.Count > 0)
+                    {
+                        foreach (var item in list) UnpackParsedJson(item, result);
+                        return;
+                    }
+                    var nestedObj = root[arrKey] as Dictionary<string, object>;
+                    if (nestedObj != null)
+                    {
+                        // 兼容 {"data": {"accounts": [...]}} 这类二层嵌套包装
+                        foreach (var subKey in new[] { "accounts", "items", "list", "users", "entries" })
+                        {
+                            if (nestedObj.ContainsKey(subKey))
+                            {
+                                var subList = ToDictList(nestedObj[subKey]);
+                                if (subList.Count > 0)
+                                {
+                                    foreach (var item in subList) UnpackParsedJson(item, result);
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }
+                result.Add(root);
+                return;
+            }
+            var arr = ToDictList(parsed);
+            if (arr.Count > 0)
+            {
+                foreach (var item in arr) UnpackParsedJson(item, result);
+            }
+        }
+
+        // 基于 JSON 词法状态机提取多个顶层 {...} 或 [...] 块（完美支持多文件拼接、多行美化 JSON 拼接、JSONL、逗号分隔对象）
+        static List<string> ExtractTopLevelJsonBlocks(string text)
+        {
+            var blocks = new List<string>();
+            if (string.IsNullOrEmpty(text)) return blocks;
+            int n = text.Length;
+            int i = 0;
+            while (i < n)
+            {
+                char ch = text[i];
+                if (ch != '{' && ch != '[') { i++; continue; }
+                int start = i;
+                int depth = 0;
+                bool inStr = false;
+                bool esc = false;
+                int end = -1;
+                for (int j = i; j < n; j++)
+                {
+                    char c = text[j];
+                    if (inStr)
+                    {
+                        if (esc) { esc = false; continue; }
+                        if (c == '\\') { esc = true; continue; }
+                        if (c == '"') inStr = false;
+                        continue;
+                    }
+                    if (c == '"') { inStr = true; continue; }
+                    if (c == '{' || c == '[') depth++;
+                    else if (c == '}' || c == ']')
+                    {
+                        depth--;
+                        if (depth == 0) { end = j; break; }
+                    }
+                }
+                if (end > start)
+                {
+                    blocks.Add(text.Substring(start, end - start + 1));
+                    i = end + 1;
+                }
+                else
+                {
+                    break;
+                }
+            }
+            return blocks;
+        }
+
         public List<Dictionary<string, object>> ParseImportCandidates(string text, out string error)
         {
             error = null;
             var result = new List<Dictionary<string, object>>();
             if (string.IsNullOrWhiteSpace(text)) { error = "内容为空"; return result; }
-            object parsed = null;
-            bool parsedOk = false;
+            string clean = text.Trim('\uFEFF', '\u200B', ' ', '\t', '\r', '\n');
             var js = NewJson();
-            try { parsed = js.Deserialize<object>(text); parsedOk = true; } catch { }
 
-            if (parsedOk)
+            // 1) 优先整段作为标准 JSON（单对象 / 数组 / Sub2API / Cockpit）
+            try
             {
-                var root = parsed as Dictionary<string, object>;
-                if (root != null)
-                {
-                    foreach (var arrKey in new[] { "accounts", "items", "data" })
-                    {
-                        if (root.ContainsKey(arrKey))
-                        {
-                            var list = ToDictList(root[arrKey]);
-                            if (list.Count > 0) { result.AddRange(list); return result; }
-                        }
-                    }
-                    result.Add(root);
-                    return result;
-                }
-                var arr = ToDictList(parsed);
-                if (arr.Count > 0) { result.AddRange(arr); return result; }
+                object parsed = js.Deserialize<object>(clean);
+                UnpackParsedJson(parsed, result);
+                if (result.Count > 0) return result;
             }
+            catch { }
 
-            foreach (var rawLine in text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+            // 2) 多块 JSON 扫描（支持粘贴多个多行 auth.json、多个数组、JSONL、逗号分隔 {...},{...}）
+            var blocks = ExtractTopLevelJsonBlocks(clean);
+            foreach (var blk in blocks)
             {
-                var line = rawLine.Trim();
-                if (line.Length == 0 || line[0] != '{') continue;
                 try
                 {
-                    var d = js.Deserialize<Dictionary<string, object>>(line);
-                    if (d != null) result.Add(d);
+                    object parsed = js.Deserialize<object>(blk);
+                    UnpackParsedJson(parsed, result);
+                }
+                catch { }
+            }
+            if (result.Count > 0) return result;
+
+            // 3) 兜底逐行解析单行 JSONL
+            foreach (var rawLine in clean.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                var line = rawLine.Trim().TrimEnd(',');
+                if (line.Length == 0 || (line[0] != '{' && line[0] != '[')) continue;
+                try
+                {
+                    object parsed = js.Deserialize<object>(line);
+                    UnpackParsedJson(parsed, result);
                 }
                 catch { }
             }
@@ -1323,7 +1432,7 @@ namespace CodexPanel
             if (obj == null) { error = "空对象"; return false; }
 
             var sources = new List<Dictionary<string, object>> { obj };
-            foreach (var key in new[] { "tokens", "credentials", "data", "account", "auth", "agentIdentity", "agent_identity", "session", "user" })
+            foreach (var key in new[] { "tokens", "credentials", "data", "account", "auth", "agentIdentity", "agent_identity", "session", "user", "extra" })
             {
                 var sub = GetChildDict(obj, key);
                 if (sub != null) sources.Add(sub);
@@ -2033,6 +2142,7 @@ namespace CodexPanel
                         Message = Str(d, "message") ?? "",
                         UpdatedAt = Str(d, "updated_at") ?? "",
                         LastRebindAt = Str(d, "last_rebind_at") ?? "",
+                        PasswordChangedAt = Str(d, "password_changed_at") ?? "",
                         Note = Str(d, "note") ?? ""
                     };
                     if (a.Email.Length > 0) list.Add(a);
@@ -2075,6 +2185,7 @@ namespace CodexPanel
                 if (!string.IsNullOrEmpty(inc.Plan)) target.Plan = inc.Plan;
                 if (!string.IsNullOrEmpty(inc.AtExpires)) target.AtExpires = inc.AtExpires;
                 if (!string.IsNullOrEmpty(inc.LastRebindAt)) target.LastRebindAt = inc.LastRebindAt;
+                if (!string.IsNullOrEmpty(inc.PasswordChangedAt)) target.PasswordChangedAt = inc.PasswordChangedAt;
                 if (!string.IsNullOrEmpty(inc.Note) && string.IsNullOrEmpty(target.Note)) target.Note = inc.Note;
                 if (!string.IsNullOrEmpty(inc.Message)) target.Message = inc.Message;
                 else if (string.IsNullOrEmpty(target.Message)) target.Message = "已导入";
@@ -2103,6 +2214,7 @@ namespace CodexPanel
                 d["message"] = a.Message ?? "";
                 d["updated_at"] = a.UpdatedAt ?? "";
                 d["last_rebind_at"] = a.LastRebindAt ?? "";
+                d["password_changed_at"] = a.PasswordChangedAt ?? "";
                 d["note"] = a.Note ?? "";
                 list.Add(d);
             }
@@ -2110,6 +2222,86 @@ namespace CodexPanel
             root["version"] = 2;
             root["accounts"] = list;
             AtomicWriteText(LoginStorePath, NewJson().Serialize(root));
+        }
+
+        // 生成 20~24 位密码学强随机密码（大小写 + 数字 + 安全符号，无空格/引号/----）
+        public static string GenerateStrongPassword(int minLen, int maxLen)
+        {
+            if (minLen < 12) minLen = 12;
+            if (maxLen < minLen) maxLen = minLen;
+            const string upper = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+            const string lower = "abcdefghijkmnopqrstuvwxyz";
+            const string digits = "23456789";
+            const string symbols = "!@#$%^&*_+=?~";
+            string all = upper + lower + digits + symbols;
+
+            using (var rng = new RNGCryptoServiceProvider())
+            {
+                int targetLen = minLen + (maxLen > minLen ? NextCryptoInt(rng, maxLen - minLen + 1) : 0);
+                var chars = new char[targetLen];
+                chars[0] = upper[NextCryptoInt(rng, upper.Length)];
+                chars[1] = upper[NextCryptoInt(rng, upper.Length)];
+                chars[2] = lower[NextCryptoInt(rng, lower.Length)];
+                chars[3] = lower[NextCryptoInt(rng, lower.Length)];
+                chars[4] = digits[NextCryptoInt(rng, digits.Length)];
+                chars[5] = digits[NextCryptoInt(rng, digits.Length)];
+                chars[6] = symbols[NextCryptoInt(rng, symbols.Length)];
+                chars[7] = symbols[NextCryptoInt(rng, symbols.Length)];
+                for (int i = 8; i < targetLen; i++)
+                    chars[i] = all[NextCryptoInt(rng, all.Length)];
+                for (int i = targetLen - 1; i > 0; i--)
+                {
+                    int j = NextCryptoInt(rng, i + 1);
+                    char tmp = chars[i];
+                    chars[i] = chars[j];
+                    chars[j] = tmp;
+                }
+                return new string(chars);
+            }
+        }
+
+        static int NextCryptoInt(RNGCryptoServiceProvider rng, int maxExclusive)
+        {
+            if (maxExclusive <= 1) return 0;
+            uint max = (uint)maxExclusive;
+            uint limit = uint.MaxValue - (uint.MaxValue % max);
+            var buf = new byte[4];
+            while (true)
+            {
+                rng.GetBytes(buf);
+                uint v = BitConverter.ToUInt32(buf, 0);
+                if (v < limit) return (int)(v % max);
+            }
+        }
+
+        // 将与指定邮箱关联的切号存档统一标记为「需要重新授权」
+        public int MarkSnapshotsNeedReauthByEmail(string email, string detail)
+        {
+            string target = (email ?? "").Trim();
+            if (target.Length == 0) return 0;
+            int marked = 0;
+            try
+            {
+                AuthInfo cur;
+                var snaps = LoadSnapshots(out cur);
+                bool anyChanged = false;
+                foreach (var s in snaps)
+                {
+                    if (s == null || s.Info == null) continue;
+                    string em = (s.Info.Email ?? "").Trim();
+                    if (!string.Equals(em, target, StringComparison.OrdinalIgnoreCase)) continue;
+                    string key = s.MetaKey;
+                    if (string.IsNullOrEmpty(key)) continue;
+                    var m = GetOrCreateMeta(key);
+                    m.AuthStatus = "auth_expired";
+                    m.AuthStatusDetail = string.IsNullOrEmpty(detail) ? "密码已修改，需要重新授权" : detail;
+                    anyChanged = true;
+                    marked++;
+                }
+                if (anyChanged) SaveMeta();
+            }
+            catch { }
+            return marked;
         }
 
         static string CsvEscape(string s)
@@ -3556,12 +3748,12 @@ namespace CodexPanel
                 }
                 catch (Exception ex)
                 {
-                    items.Add(new DoctorItem { Category = "配置安全", Title = "config.toml 读取失败", Severity = CheckSeverity.Error, Detail = ex.Message });
+                    items.Add(new DoctorItem { Category = "配置检查", Title = "config.toml 读取失败", Severity = CheckSeverity.Error, Detail = ex.Message });
                 }
             }
             else
             {
-                items.Add(new DoctorItem { Category = "配置安全", Title = "尚未生成 config.toml", Severity = CheckSeverity.Info, Detail = "路径：" + ConfigPath });
+                items.Add(new DoctorItem { Category = "配置检查", Title = "尚未生成 config.toml", Severity = CheckSeverity.Info, Detail = "路径：" + ConfigPath });
             }
 
             // 4. Cockpit 残留

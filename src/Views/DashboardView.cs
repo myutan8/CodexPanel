@@ -1207,6 +1207,9 @@ namespace CodexPanel
             opts["delay_max"] = Math.Min(3.0, _svc.Settings.DelayMaxSeconds);
             opts["timeout"] = 25;
             opts["circuit_breaker_limit"] = _svc.Settings.CircuitBreakerLimit;
+            opts["workers"] = Math.Max(1, Math.Min(8, _svc.Settings.Workers <= 1 ? 3 : _svc.Settings.Workers));
+            var qPool = ParseSettingsProxyPool();
+            if (qPool.Count > 0) opts["proxy_pool"] = qPool;
             req["options"] = opts;
             string jsonPayload = _svc.SerializeJson(req);
 
@@ -1214,6 +1217,8 @@ namespace CodexPanel
             {
                 int ok = 0, total = payloadList.Count;
                 string errMsg = "";
+                string firstFailDetail = "";
+                var stderrBuf = new StringBuilder();
                 try
                 {
                     string script = _svc.FindHelperScript();
@@ -1227,7 +1232,10 @@ namespace CodexPanel
                         {
                             using (proc)
                             {
-                                proc.ErrorDataReceived += delegate { };
+                                proc.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e)
+                                {
+                                    if (!string.IsNullOrEmpty(e.Data) && stderrBuf.Length < 600) stderrBuf.AppendLine(e.Data);
+                                };
                                 proc.BeginErrorReadLine();
                                 byte[] bytes = new UTF8Encoding(false).GetBytes(jsonPayload);
                                 proc.StandardInput.BaseStream.Write(bytes, 0, bytes.Length);
@@ -1262,16 +1270,22 @@ namespace CodexPanel
 
                                         double? u5 = ev.ContainsKey("five_hour_used") && ev["five_hour_used"] != null ? (double?)CodexService.Num(ev["five_hour_used"]) : null;
                                         double? uw = ev.ContainsKey("weekly_used") && ev["weekly_used"] != null ? (double?)CodexService.Num(ev["weekly_used"]) : null;
+                                        string authDet = CodexService.Str(ev, "auth_detail") ?? "";
+                                        string resErr = CodexService.Str(ev, "error") ?? "";
                                         _svc.UpdateQuotaAndStatus(metaKey, u5, CodexService.Str(ev, "five_hour_resets_at") ?? "",
                                             uw, CodexService.Str(ev, "weekly_resets_at") ?? "",
                                             CodexService.Str(ev, "subscription_until") ?? "",
                                             CodexService.Str(ev, "auth_status") ?? "",
-                                            CodexService.Str(ev, "auth_detail") ?? "");
+                                            authDet);
                                         if (CodexService.BoolVal(ev, "ok", false)) ok++;
+                                        else if (string.IsNullOrEmpty(firstFailDetail))
+                                            firstFailDetail = !string.IsNullOrEmpty(authDet) ? authDet : resErr;
                                         try { BeginInvoke(new Action(delegate { RefreshData(); })); } catch { }
                                     }
                                 }
                                 proc.WaitForExit(10000);
+                                if (string.IsNullOrEmpty(errMsg) && ok == 0 && string.IsNullOrEmpty(firstFailDetail) && stderrBuf.Length > 0)
+                                    firstFailDetail = stderrBuf.ToString().Trim();
                             }
                         }
                     }
@@ -1289,6 +1303,11 @@ namespace CodexPanel
                             _btnQuotaSync.Text = "刷新配额";
                             _notifyGlobalRefresh();
                             if (!string.IsNullOrEmpty(errMsg)) _toast("配额刷新失败：" + errMsg, Theme.Red);
+                            else if (ok == 0 && !string.IsNullOrEmpty(firstFailDetail))
+                            {
+                                string shortDet = firstFailDetail.Length > 80 ? firstFailDetail.Substring(0, 80) + "…" : firstFailDetail;
+                                _toast("配额刷新失败 (0/" + total + ")：" + shortDet, Theme.Amber);
+                            }
                             else _toast("配额刷新完成：成功 " + ok + " / " + total, ok > 0 ? Theme.Emerald : Theme.Amber);
                         }));
                     }
@@ -1402,10 +1421,21 @@ namespace CodexPanel
                 return;
             }
 
+            DialogResult modeChoice = MessageBox.Show(FindForm(),
+                "即将为 " + total + " 个账号按「提AT/改2fa」中的最新账号密码 + 2FA 重新授权，请选择执行方式：\n\n" +
+                "• 点【是】：Edge 无痕自动填表（推荐 · 串行隔离更稳，遇人机/手机验证暂停等待手动完成）\n" +
+                "• 点【否】：协议通道（无界面高并发，适合大批量快速刷入）\n" +
+                "• 点【取消】：暂不执行",
+                "选择重新授权方式", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+            if (modeChoice == DialogResult.Cancel) return;
+            bool useBrowser = (modeChoice == DialogResult.Yes);
+            string oauthOp = useBrowser ? "codex_oauth_browser" : "codex_oauth_login";
+            string atOp = useBrowser ? "extract_at_browser" : "extract_at";
+
             _reauthorizing = true;
             if (_btnReauth != null) { _btnReauth.Enabled = false; _btnReauth.Text = "授权中 0/" + total; }
             string skipHint = missingLabels.Count > 0 ? ("（已跳过 " + missingLabels.Count + " 个无密码/2FA 账号）") : "";
-            _toast("正在按最新账号密码 + 2FA 为 " + total + " 个账号重新授权…" + skipHint, Theme.Sky);
+            _toast("正在使用" + (useBrowser ? "Edge 无痕" : "协议通道") + "为 " + total + " 个账号重新授权…" + skipHint, Theme.Sky);
 
             var pool = ParseSettingsProxyPool();
             var baseOpts = new Dictionary<string, object>();
@@ -1414,14 +1444,15 @@ namespace CodexPanel
             baseOpts["delay_max"] = _svc.Settings.DelayMaxSeconds;
             baseOpts["timeout"] = _svc.Settings.RequestTimeoutSeconds;
             baseOpts["circuit_breaker_limit"] = _svc.Settings.CircuitBreakerLimit;
-            baseOpts["workers"] = Math.Max(1, Math.Min(64, _svc.Settings.Workers));
+            baseOpts["workers"] = useBrowser ? 1 : Math.Max(1, Math.Min(64, _svc.Settings.Workers));
+            if (useBrowser) baseOpts["browser"] = "edge";
             if (pool.Count > 0) baseOpts["proxy_pool"] = pool;
 
             string oauthPayload = "";
             if (oauthItems.Count > 0)
             {
                 var req = new Dictionary<string, object>();
-                req["op"] = "codex_oauth_login";
+                req["op"] = oauthOp;
                 req["accounts"] = oauthItems;
                 req["proxy"] = _svc.Settings.DefaultProxy ?? "";
                 req["use_system_proxy"] = _svc.Settings.UseSystemProxy;
@@ -1432,7 +1463,7 @@ namespace CodexPanel
             if (atItems.Count > 0)
             {
                 var req = new Dictionary<string, object>();
-                req["op"] = "extract_at";
+                req["op"] = atOp;
                 req["accounts"] = atItems;
                 req["proxy"] = _svc.Settings.DefaultProxy ?? "";
                 req["use_system_proxy"] = _svc.Settings.UseSystemProxy;
@@ -1455,8 +1486,8 @@ namespace CodexPanel
                     else
                     {
                         var batches = new List<KeyValuePair<string, string>>();
-                        if (!string.IsNullOrEmpty(oauthPayload)) batches.Add(new KeyValuePair<string, string>("codex_oauth_login", oauthPayload));
-                        if (!string.IsNullOrEmpty(atPayload)) batches.Add(new KeyValuePair<string, string>("extract_at", atPayload));
+                        if (!string.IsNullOrEmpty(oauthPayload)) batches.Add(new KeyValuePair<string, string>(oauthOp, oauthPayload));
+                        if (!string.IsNullOrEmpty(atPayload)) batches.Add(new KeyValuePair<string, string>(atOp, atPayload));
 
                         foreach (var batch in batches)
                         {
@@ -1494,7 +1525,7 @@ namespace CodexPanel
                                     LoginAccount loginRec;
                                     loginByEmail.TryGetValue(email, out loginRec);
 
-                                    if (batch.Key == "codex_oauth_login")
+                                    if (batch.Key == "codex_oauth_login" || batch.Key == "codex_oauth_browser")
                                     {
                                         if (ok && !CodexService.BoolVal(ev, "pool_only", false))
                                         {

@@ -34,6 +34,88 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
+
+def _ensure_ascii_ca_bundle() -> str:
+    """Windows 中文用户名下 certifi/cacert.pem 路径含非 ASCII 字符会导致 curl_cffi 报 curl: (77)。
+    在导入 curl_cffi 前自动转成纯 ASCII 路径（优先 8.3 短路径，其次复制到公共纯 ASCII 目录），彻底根治。
+    """
+    if os.name != "nt":
+        return ""
+    src = ""
+    for env_k in ("SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE"):
+        v = str(os.environ.get(env_k) or "").strip()
+        if v and os.path.isfile(v):
+            src = v
+            break
+    certifi_mod = None
+    if not src:
+        try:
+            import certifi as _certifi
+            certifi_mod = _certifi
+            src = str(_certifi.where() or "").strip()
+        except Exception:
+            return ""
+    if not src or not os.path.isfile(src):
+        return ""
+    if src.isascii():
+        return src
+
+    target = ""
+    # 1) 优先尝试 Windows 8.3 短路径（零复制）
+    try:
+        import ctypes
+        buf = ctypes.create_unicode_buffer(1024)
+        n = ctypes.windll.kernel32.GetShortPathNameW(src, buf, 1024)
+        if 0 < n < 1024 and buf.value.isascii() and os.path.isfile(buf.value):
+            target = buf.value
+    except Exception:
+        pass
+
+    # 2) 若磁盘未开启 8.3 短路径，复制到纯 ASCII 可写目录（原子替换，兼容并发）
+    if not target:
+        import shutil
+        candidates = []
+        pub = str(os.environ.get("PUBLIC") or r"C:\Users\Public").strip()
+        if pub and pub.isascii():
+            candidates.append(os.path.join(pub, "CodexPanel", "cacert.pem"))
+        if HERE.isascii():
+            candidates.append(os.path.join(HERE, "_ca", "cacert.pem"))
+        progdata = str(os.environ.get("ProgramData") or r"C:\ProgramData").strip()
+        if progdata and progdata.isascii():
+            candidates.append(os.path.join(progdata, "CodexPanel", "cacert.pem"))
+        candidates.append(r"C:\Windows\Temp\codexpanel_cacert.pem")
+        src_size = os.path.getsize(src)
+        for dst in candidates:
+            if not dst.isascii():
+                continue
+            try:
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                if not os.path.isfile(dst) or os.path.getsize(dst) != src_size:
+                    tmp = f"{dst}.tmp.{os.getpid()}"
+                    shutil.copyfile(src, tmp)
+                    os.replace(tmp, dst)
+                if os.path.isfile(dst):
+                    target = dst
+                    break
+            except Exception:
+                continue
+
+    if target and target.isascii():
+        os.environ["SSL_CERT_FILE"] = target
+        os.environ["CURL_CA_BUNDLE"] = target
+        os.environ["REQUESTS_CA_BUNDLE"] = target
+        try:
+            if certifi_mod is None:
+                import certifi as certifi_mod
+            certifi_mod.where = lambda _p=target: _p
+        except Exception:
+            pass
+        return target
+    return ""
+
+
+_ensure_ascii_ca_bundle()
+
 try:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -1327,10 +1409,11 @@ def do_rebind_browser(req: dict) -> int:
     browser_pref = str(opts.get("browser") or "edge").strip().lower()
     if browser_pref not in ("edge", "chrome"):
         browser_pref = "edge"
-    browser_timeout = max(120.0, float(opts.get("browser_timeout") or 180.0))
+    browser_timeout = max(120.0, float(opts.get("human_timeout") or opts.get("browser_timeout") or 180.0))
     clear_chats = bool(opts.get("clear_chats", True))
     logout_all = bool(opts.get("logout_all", True))
     keep_session = bool(opts.get("keep_session", False))
+    require_plus = bool(opts.get("require_plus", False))
 
     total = len(accounts)
     ok_count = 0
@@ -1344,7 +1427,7 @@ def do_rebind_browser(req: dict) -> int:
         proxy = _pick_proxy(account, default_proxy, proxy_pool, index)
 
         emit({"type": "progress", "index": index, "total": total, "email": email,
-              "stage": f"准备启动 {'Edge' if browser_pref == 'edge' else 'Chrome'} 无痕换绑 2FA"})
+              "stage": f"准备启动 {'Edge' if browser_pref == 'edge' else 'Chrome'} 无痕换绑 2FA（串行并发=1）"})
 
         def on_stage(name, _i=index, _em=email):
             emit({"type": "stage", "index": _i, "email": _em, "stage": str(name)})
@@ -1361,10 +1444,11 @@ def do_rebind_browser(req: dict) -> int:
             totp_secret=secret,
             browser_pref=browser_pref,
             proxy=proxy,
-            timeout_total=browser_timeout,
+            human_timeout=browser_timeout,
             clear_chats=clear_chats,
             logout_all=logout_all,
             keep_session=keep_session,
+            require_plus=require_plus,
             totp_code_fn=lambda s: _safe_totp_code(s, min_remaining=5),
             stage_cb=on_stage,
             log_cb=_emit_log(index, email),
@@ -1380,11 +1464,15 @@ def do_rebind_browser(req: dict) -> int:
             "ok": bool(out.get("ok")),
             "rebind_ok": bool(out.get("rebind_ok")),
             "verified_via_mfa_info": bool(out.get("verified_via_mfa_info")),
+            "factor_cleared_no_secret": bool(out.get("factor_cleared_no_secret")),
             "new_totp_secret": new_sec,
             "line": f"{email}----{password}----{new_sec}" if new_sec else "",
             "old_factor_ids": out.get("old_factor_ids") or [],
             "conversations_cleared": int(out.get("conversations_cleared") or 0),
             "logged_out_devices": int(out.get("logged_out_devices") or 0),
+            "other_devices_revoked": int(out.get("other_devices_revoked") or 0),
+            "other_devices_total": int(out.get("other_devices_total") or 0),
+            "other_revoke_supported": out.get("other_revoke_supported"),
             "plan": str(out.get("plan") or ""),
             "access_token": str(out.get("access_token") or ""),
             "session_token": str(out.get("session_token") or ""),
@@ -1455,18 +1543,54 @@ def do_exchange_refresh(req: dict) -> int:
     return ok_count
 
 
+def do_exchange_oauth_code(req: dict) -> int:
+    """使用 curl_cffi 通过代理（完整兼容 http/https/socks5/socks5h 及账号密码）用 OAuth 回调码换取官方三件套 Token。"""
+    proxy = _request_proxy(req)
+    code = str(req.get("code") or "").strip()
+    verifier = str(req.get("code_verifier") or "").strip()
+    timeout = _clamp_float(req.get("timeout", 30.0), 10.0, 90.0, 30.0)
+    if not code or not verifier:
+        emit({"type": "oauth_token", "ok": False, "error": "缺少 code 或 code_verifier"})
+        return 0
+    try:
+        toks = exchange_oauth_code(code, verifier, proxy=proxy, timeout=timeout)
+        emit({
+            "type": "oauth_token",
+            "ok": True,
+            "id_token": toks.get("id_token") or "",
+            "access_token": toks.get("access_token") or "",
+            "refresh_token": toks.get("refresh_token") or "",
+            "account_id": toks.get("account_id") or "",
+            "email": toks.get("email") or "",
+            "plan": toks.get("plan") or "",
+        })
+    except Exception as exc:
+        emit({"type": "oauth_token", "ok": False, "error": str(exc)})
+    return 0
+
+
 def do_fetch_quota(req: dict) -> int:
     accounts = req.get("accounts") or []
     default_proxy = _request_proxy(req)
-    _, delay_min, delay_max, timeout, _, cb_limit, proxy_pool = _parse_batch_options(req)
+    options, delay_min, delay_max, timeout, _, cb_limit, proxy_pool = _parse_batch_options(req)
+    workers = min(8, max(1, _parse_workers(options)))
     total = len(accounts)
-    ok_count = 0
-    consec_risk = 0
+    stop_event = threading.Event()
+    lock = threading.Lock()
+    stats = {"ok": 0, "consec_risk": 0, "started": 0}
 
-    for index, account in enumerate(accounts):
+    def process(index: int, account: dict) -> None:
+        if stop_event.is_set():
+            return
         label = str(account.get("label") or "").strip()
         email = str(account.get("email") or label).strip()
-        _wait_jitter(index, email, delay_min, delay_max)
+        _wait_jitter(index, email, delay_min, delay_max, stop_event=stop_event)
+        if stop_event.is_set():
+            return
+        with lock:
+            if stop_event.is_set():
+                return
+            stats["started"] += 1
         proxy = _pick_proxy(account, default_proxy, proxy_pool, index)
 
         at = str(account.get("access_token") or "").strip()
@@ -1476,6 +1600,7 @@ def do_fetch_quota(req: dict) -> int:
 
         emit({"type": "progress", "index": index, "total": total, "email": email, "stage": "查询配额与订阅"})
         result = {"type": "result", "index": index, "op": "fetch_quota", "label": label, "account_id": acct_id, "email": email}
+        risk = False
         try:
             meta = _extract_token_meta(at)
             exp = meta.get("exp") or 0
@@ -1504,7 +1629,7 @@ def do_fetch_quota(req: dict) -> int:
                 result["refreshed_access_token"] = refreshed["access_token"]
                 result["refreshed_id_token"] = refreshed["id_token"]
                 result["refreshed_refresh_token"] = refreshed["refresh_token"]
-            consec_risk = consec_risk + 1 if probe.get("http_status") == 429 else 0
+            risk = probe.get("http_status") == 429
         except Exception as exc:
             err_msg = str(exc)
             err_code = str(getattr(exc, "code", "") or type(exc).__name__)
@@ -1515,16 +1640,38 @@ def do_fetch_quota(req: dict) -> int:
                 "error": err_msg,
                 "error_code": err_code,
             })
-            consec_risk = consec_risk + 1 if is_risk_error(err_msg, err_code) else 0
+            risk = is_risk_error(err_msg, err_code)
 
         if result.get("ok"):
-            ok_count += 1
+            with lock:
+                stats["ok"] += 1
+                stats["consec_risk"] = 0
+        elif risk:
+            with lock:
+                stats["consec_risk"] += 1
+                if cb_limit > 0 and stats["consec_risk"] >= cb_limit and not stop_event.is_set():
+                    stop_event.set()
+                    emit({"type": "circuit_break", "consecutive": stats["consec_risk"],
+                          "remaining": max(0, total - stats["started"]),
+                          "reason": "连续触发频控信号，已自动熔断保护剩余账号"})
+        else:
+            with lock:
+                stats["consec_risk"] = 0
         emit(result)
-        if cb_limit > 0 and consec_risk >= cb_limit and index < total - 1:
-            emit({"type": "circuit_break", "consecutive": consec_risk, "remaining": total - index - 1,
-                  "reason": "连续触发频控信号，已自动熔断保护剩余账号"})
-            break
-    return ok_count
+
+    if workers <= 1 or total <= 1:
+        for index, account in enumerate(accounts):
+            process(index, account)
+    else:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            futures = [executor.submit(process, index, account) for index, account in enumerate(accounts)]
+            for fut in futures:
+                try:
+                    fut.result()
+                except Exception:
+                    pass
+    return int(stats["ok"])
 
 
 def do_rebind(req: dict) -> int:
@@ -1618,6 +1765,7 @@ def do_rebind(req: dict) -> int:
         result = {
             "type": "result", "index": index, "op": "rebind_2fa", "email": email,
             "ok": bool(outcome.ok), "rebind_ok": bool(outcome.rebind_ok),
+            "factor_cleared_no_secret": bool(getattr(outcome, "factor_cleared_no_secret", False)),
             "new_totp_secret": new_secret,
             "line": f"{email}----{password}----{new_secret}" if new_secret else "",
             "session_cleared": did_logout,
@@ -1626,6 +1774,9 @@ def do_rebind(req: dict) -> int:
             "plan": plan, "old_factor_ids": out.get("old_factor_ids") or [],
             "conversations_cleared": out.get("conversations_cleared") or 0,
             "logged_out_devices": out.get("logged_out_devices") or 0,
+            "other_devices_revoked": int(getattr(outcome, "other_devices_revoked", 0) or 0),
+            "other_devices_total": int(getattr(outcome, "other_devices_total", 0) or 0),
+            "other_revoke_supported": getattr(outcome, "other_revoke_supported", None),
             "verified_via_mfa_info": bool(out.get("verified_via_mfa_info")),
             "error": out.get("error") or "", "error_code": out.get("error_code") or "",
             "steps": out.get("steps") or [],
@@ -1660,6 +1811,192 @@ def do_rebind(req: dict) -> int:
                 except Exception:
                     pass
     return int(stats["ok"])
+
+def do_recover_2fa(req: dict, *, use_browser: bool = False) -> int:
+    """对 CANDIDATE / PENDING_ACTIVATION 状态账号执行核验或补救激活（不无故重置已生效因子）。"""
+    import browser_oauth
+    from gpt2fa.chatgpt_ops import BackendClient, verify_or_recover_totp
+    from gpt2fa.protocol_login import ProtocolSession, _safe_totp_code, login_with_password
+
+    accounts = req.get("accounts") or []
+    default_proxy = _request_proxy(req)
+    options, delay_min, delay_max, timeout, locale, _, proxy_pool = _parse_batch_options(req)
+    browser_pref = str(options.get("browser") or "edge").strip().lower()
+    if browser_pref not in ("edge", "chrome"):
+        browser_pref = "edge"
+    human_timeout = max(120.0, float(options.get("human_timeout") or options.get("browser_timeout") or 180.0))
+    op_name = "recover_2fa_browser" if use_browser else "recover_2fa"
+    total = len(accounts)
+    ok_count = 0
+
+    for index, account in enumerate(accounts):
+        email = str(account.get("email") or "").strip()
+        password = str(account.get("password") or "")
+        secret = clean_secret(account.get("totp_secret"))
+        _wait_jitter(index, email, delay_min, delay_max)
+        proxy = _pick_proxy(account, default_proxy, proxy_pool, index)
+        acc_locale = norm_locale(account.get("locale")) or locale or _auto_locale_for_proxy(proxy)
+
+        emit({"type": "progress", "index": index, "total": total, "email": email, "stage": "核验/补救 2FA"})
+
+        def on_stage(name, _i=index, _em=email):
+            emit({"type": "stage", "index": _i, "email": _em, "stage": str(name)})
+
+        def on_enrolled(new_sec, _i=index, _em=email):
+            emit({"type": "enrolled", "index": _i, "email": _em, "new_totp_secret": clean_secret(new_sec)})
+
+        def on_activated(new_sec, _i=index, _em=email):
+            emit({"type": "activated", "index": _i, "email": _em, "new_totp_secret": clean_secret(new_sec)})
+
+        if use_browser:
+            out = browser_oauth.run_browser_recover_2fa_single(
+                email=email, password=password, totp_secret=secret,
+                browser_pref=browser_pref, proxy=proxy, human_timeout=human_timeout,
+                totp_code_fn=lambda s: _safe_totp_code(s, min_remaining=5),
+                stage_cb=on_stage, log_cb=_emit_log(index, email),
+                on_enrolled=on_enrolled, on_activated=on_activated,
+            )
+            new_sec = clean_secret(out.get("new_totp_secret"))
+            res_ev = {
+                "type": "result", "index": index, "op": op_name, "email": email,
+                "ok": bool(out.get("ok")), "rebind_ok": bool(out.get("rebind_ok")),
+                "recover_status": str(out.get("status") or ""),
+                "new_totp_secret": new_sec,
+                "line": f"{email}----{password}----{new_sec or secret}" if (out.get("ok") and (new_sec or secret)) else "",
+                "error": str(out.get("error") or ""), "error_code": str(out.get("error_code") or ""),
+            }
+        else:
+            res_ev = {"type": "result", "index": index, "op": op_name, "email": email, "ok": False}
+            try:
+                ps = ProtocolSession(proxy=proxy, timeout=timeout, locale=acc_locale, log=_emit_log(index, email))
+                lr = login_with_password(
+                    email=email, password=password, totp_secret=secret,
+                    proxy=proxy, timeout=timeout, locale=acc_locale,
+                    stage_cb=on_stage, log=_emit_log(index, email), session=ps,
+                )
+                at = str((lr.session or {}).get("accessToken") or "")
+                client = BackendClient(ps, at, log=_emit_log(index, email))
+                on_stage("核验 / 补救 2FA 状态")
+                rec = verify_or_recover_totp(client, log=_emit_log(index, email), on_enrolled=on_enrolled, on_activated=on_activated)
+                new_sec = clean_secret(rec.get("new_secret"))
+                res_ev.update({
+                    "ok": True, "rebind_ok": True, "recover_status": str(rec.get("status") or ""),
+                    "new_totp_secret": new_sec,
+                    "line": f"{email}----{password}----{new_sec or secret}" if (new_sec or secret) else "",
+                })
+            except Exception as exc:
+                res_ev.update({"ok": False, "error": str(exc), "error_code": str(getattr(exc, "code", "") or type(exc).__name__)})
+        if res_ev.get("ok"):
+            ok_count += 1
+        emit(res_ev)
+    return ok_count
+
+
+def do_change_password_browser(req: dict) -> int:
+    """无痕浏览器 UI 流程批量改密（固定串行 1 并发、独立隔离 profile、改后重登三态校验、绝不打印明文新密码）。"""
+    import browser_oauth
+    from gpt2fa.protocol_login import _safe_totp_code
+
+    accounts = req.get("accounts") or []
+    default_proxy = _request_proxy(req)
+    options, delay_min, delay_max, timeout, locale, cb_limit, proxy_pool = _parse_batch_options(req)
+    browser_pref = str(options.get("browser") or "edge").strip().lower()
+    if browser_pref not in ("edge", "chrome"):
+        browser_pref = "edge"
+    browser_timeout = max(90.0, float(options.get("browser_timeout") or 150.0))
+    total = len(accounts)
+    ok_count = 0
+    consec_risk = 0
+
+    for index, account in enumerate(accounts):
+        email = str(account.get("email") or "").strip()
+        cur_pwd = str(account.get("password") or "")
+        new_pwd = str(account.get("new_password") or "")
+        secret = clean_secret(account.get("totp_secret"))
+        _wait_jitter(index, email, delay_min, delay_max)
+        proxy = _pick_proxy(account, default_proxy, proxy_pool, index)
+        acc_locale = norm_locale(account.get("locale")) or locale or _auto_locale_for_proxy(proxy)
+
+        emit({"type": "progress", "index": index, "total": total, "email": email, "stage": "启动无痕浏览器改密"})
+
+        def _sanitize(text: str, _np=new_pwd) -> str:
+            s = str(text or "")
+            if _np and _np in s:
+                s = s.replace(_np, "***")
+            return s
+
+        def on_stage(name, _i=index, _em=email):
+            emit({"type": "stage", "index": _i, "email": _em, "stage": _sanitize(str(name))})
+
+        def on_log(msg, _i=index, _em=email):
+            emit({"type": "log", "index": _i, "email": _em, "message": _sanitize(str(msg))})
+
+        out = browser_oauth.run_browser_change_password_single(
+            email=email,
+            current_password=cur_pwd,
+            new_password=new_pwd,
+            totp_secret=secret,
+            browser_pref=browser_pref,
+            proxy=proxy,
+            locale=acc_locale,
+            timeout_total=browser_timeout,
+            totp_code_fn=lambda s: _safe_totp_code(s, min_remaining=5),
+            stage_cb=on_stage,
+            log_cb=on_log,
+        )
+        ok = bool(out.get("ok"))
+        err_msg = _sanitize(out.get("error") or "")
+        err_code = str(out.get("error_code") or "")
+        res_ev = {
+            "type": "result",
+            "index": index,
+            "op": "change_password_browser",
+            "email": email,
+            "ok": ok,
+            "password_changed": bool(out.get("password_changed")),
+            "verified": bool(out.get("verified")),
+            "access_token": str(out.get("access_token") or "") if ok else "",
+            "session_token": str(out.get("session_token") or "") if ok else "",
+            "plan": str(out.get("plan") or ""),
+            "error": err_msg,
+            "error_code": err_code,
+            "elapsed_seconds": out.get("elapsed_seconds", 0.0),
+        }
+        emit(res_ev)
+
+        if ok:
+            ok_count += 1
+            consec_risk = 0
+            continue
+
+        # 关键保护：新旧密码状态不明 -> 立即中止整个批量，防止扩散损失
+        if err_code == "password_state_unknown":
+            if index < total - 1:
+                emit({
+                    "type": "circuit_break",
+                    "consecutive": 1,
+                    "remaining": total - index - 1,
+                    "reason": f"账号 {email} 改密后状态不明（password_state_unknown），已立即停止批量，请先核实该账号",
+                })
+            break
+
+        # 连续 429 / verification_required / 认证失败达到阈值自动熔断
+        is_cb_err = (
+            err_code in ("verification_required", "rate_limit", "http_429", "invalid_credentials", "sensitive_action_cooldown")
+            or is_risk_error(err_msg, err_code)
+        )
+        consec_risk = consec_risk + 1 if is_cb_err else 0
+        if cb_limit > 0 and consec_risk >= cb_limit and index < total - 1:
+            emit({
+                "type": "circuit_break",
+                "consecutive": consec_risk,
+                "remaining": total - index - 1,
+                "reason": "改密期间连续触发验证/频控/认证失败，已自动熔断保护剩余账号",
+            })
+            break
+
+    return ok_count
+
 
 def _score_pow_difficulty(diff_hex: str, required: bool) -> tuple[int, str]:
     """根据 Sentinel proofofwork.difficulty 前导 0 数量评估风险等级：0=满血纯净, 1=轻度风控, 2=疑似降智。"""
@@ -2501,6 +2838,8 @@ def main() -> int:
 
     if op == "check_proxy":
         return do_check_proxy(request)
+    if op == "exchange_oauth_code":
+        return do_exchange_oauth_code(request)
 
     accounts = [a for a in (request.get("accounts") or []) if isinstance(a, dict)]
     if not accounts:
@@ -2516,6 +2855,12 @@ def main() -> int:
         ok_count = do_rebind(request)
     elif op == "rebind_2fa_browser":
         ok_count = do_rebind_browser(request)
+    elif op == "recover_2fa":
+        ok_count = do_recover_2fa(request, use_browser=False)
+    elif op == "recover_2fa_browser":
+        ok_count = do_recover_2fa(request, use_browser=True)
+    elif op == "change_password_browser":
+        ok_count = do_change_password_browser(request)
     elif op == "codex_oauth_login":
         ok_count = do_codex_oauth_login(request)
     elif op == "codex_oauth_browser":

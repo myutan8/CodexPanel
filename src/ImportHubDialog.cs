@@ -300,6 +300,7 @@ namespace CodexPanel
             _txtUniversal = new TextBox
             {
                 Multiline = true,
+                MaxLength = 0,
                 ScrollBars = ScrollBars.Both,
                 AcceptsReturn = true,
                 Dock = DockStyle.Fill,
@@ -315,13 +316,16 @@ namespace CodexPanel
             var btnBar = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, BackColor = Theme.BgCanvas, Padding = Theme.Pad(0, 4, 0, 0) };
             _btnParseImport = new ModernButton("解析并导入", ButtonVariant.Primary, 114) { CornerRadius = 8, Height = Theme.S(34), Margin = Theme.Pad(8, 0, 0, 0) };
             _btnParseImport.Click += delegate { RunUniversalImport(); };
-            var btnPasteClip = new ModernButton("从剪贴板粘贴", ButtonVariant.Secondary, 116) { CornerRadius = 8, Height = Theme.S(34), Margin = Theme.Pad(8, 0, 0, 0) };
+            var btnPasteClip = new ModernButton("从剪贴板粘贴", ButtonVariant.Secondary, 112) { CornerRadius = 8, Height = Theme.S(34), Margin = Theme.Pad(8, 0, 0, 0) };
             btnPasteClip.Click += delegate { try { _txtUniversal.Text = Clipboard.GetText(); } catch { } };
-            var btnPickFiles = new ModernButton("选择 JSON / TXT 文件…", ButtonVariant.Secondary, 158) { CornerRadius = 8, Height = Theme.S(34), Margin = new Padding(0) };
+            var btnPickFolder = new ModernButton("选择文件夹导入…", ButtonVariant.Secondary, 130) { CornerRadius = 8, Height = Theme.S(34), Margin = Theme.Pad(8, 0, 0, 0) };
+            btnPickFolder.Click += delegate { ImportUniversalFolder(); };
+            var btnPickFiles = new ModernButton("选择 JSON / TXT 文件…", ButtonVariant.Secondary, 152) { CornerRadius = 8, Height = Theme.S(34), Margin = new Padding(0) };
             btnPickFiles.Click += delegate { ImportUniversalFiles(); };
 
             btnBar.Controls.Add(_btnParseImport);
             btnBar.Controls.Add(btnPasteClip);
+            btnBar.Controls.Add(btnPickFolder);
             btnBar.Controls.Add(btnPickFiles);
             p.Controls.Add(btnBar, 0, 3);
             return p;
@@ -357,6 +361,7 @@ namespace CodexPanel
             _txtPwdLines = new TextBox
             {
                 Multiline = true,
+                MaxLength = 0,
                 ScrollBars = ScrollBars.Vertical,
                 AcceptsReturn = true,
                 Dock = DockStyle.Fill,
@@ -552,22 +557,63 @@ namespace CodexPanel
 
         void ImportUniversalFiles()
         {
+            if (_busy) return;
             using (var dlg = new OpenFileDialog
             {
-                Title = "选择账号文件（JSON / TXT，可多选）",
-                Filter = "账号文件 (*.json;*.txt)|*.json;*.txt|所有文件 (*.*)|*.*",
+                Title = "选择账号文件（JSON / JSONL / TXT，可按 Ctrl/Shift 多选）",
+                Filter = "账号文件 (*.json;*.jsonl;*.txt)|*.json;*.jsonl;*.txt|所有文件 (*.*)|*.*",
                 Multiselect = true
             })
             {
                 if (dlg.ShowDialog(this) != DialogResult.OK) return;
-                var sb = new StringBuilder();
-                foreach (var f in dlg.FileNames)
-                {
-                    try { sb.AppendLine(File.ReadAllText(f, Encoding.UTF8)); } catch { }
-                }
-                _txtUniversal.Text = sb.ToString();
-                RunUniversalImport();
+                ImportFileBatch(dlg.FileNames);
             }
+        }
+
+        void ImportUniversalFolder()
+        {
+            if (_busy) return;
+            using (var dlg = new FolderBrowserDialog
+            {
+                Description = "选择包含多个 .json / .jsonl / .txt 账号文件的目录"
+            })
+            {
+                if (dlg.ShowDialog(this) != DialogResult.OK || string.IsNullOrEmpty(dlg.SelectedPath)) return;
+                var files = new List<string>();
+                try
+                {
+                    foreach (var ext in new[] { "*.json", "*.jsonl", "*.txt" })
+                        files.AddRange(Directory.GetFiles(dlg.SelectedPath, ext, SearchOption.TopDirectoryOnly));
+                }
+                catch (Exception ex) { AppendLog("扫描目录失败：" + ex.Message); return; }
+                if (files.Count == 0) { AppendLog("所选文件夹下未找到 .json / .jsonl / .txt 文件"); return; }
+                ImportFileBatch(files.ToArray());
+            }
+        }
+
+        void ImportFileBatch(string[] filePaths)
+        {
+            if (_busy || filePaths == null || filePaths.Length == 0) return;
+            int okFull = 0, okAt = 0, dup = 0, bad = 0, fileErr = 0;
+            var rts = new List<string>();
+            var pwdAccs = new List<LoginAccount>();
+            // 逐个文件独立解析，避免多行美化 JSON 拼接成非法字符串导致漏导或仅导入第一个
+            foreach (var f in filePaths)
+            {
+                try
+                {
+                    string content = File.ReadAllText(f, Encoding.UTF8);
+                    string fallback = Path.GetFileNameWithoutExtension(f);
+                    _svc.ImportUniversalText(content, string.IsNullOrEmpty(fallback) ? "imported" : fallback,
+                        ref okFull, ref okAt, ref dup, ref bad, rts, pwdAccs);
+                }
+                catch (Exception ex)
+                {
+                    fileErr++;
+                    AppendLog("读取文件失败 (" + Path.GetFileName(f) + ")：" + ex.Message);
+                }
+            }
+            FinalizeUniversalImport(filePaths.Length, okFull, okAt, dup, bad + fileErr, rts, pwdAccs);
         }
 
         void RunUniversalImport()
@@ -580,13 +626,19 @@ namespace CodexPanel
             var rts = new List<string>();
             var pwdAccs = new List<LoginAccount>();
             _svc.ImportUniversalText(text, "imported", ref okFull, ref okAt, ref dup, ref bad, rts, pwdAccs);
+            FinalizeUniversalImport(0, okFull, okAt, dup, bad, rts, pwdAccs);
+        }
 
+        void FinalizeUniversalImport(int fileCount, int okFull, int okAt, int dup, int bad,
+            List<string> rts, List<LoginAccount> pwdAccs)
+        {
             if (okFull > 0 || okAt > 0)
             {
                 ImportedTotal += okFull + okAt;
                 NotifyUpdated();
             }
-            AppendLog("本地解析完成：完整存档 +" + okFull + "，仅 AT +" + okAt + "，重复跳过 " + dup +
+            string prefix = fileCount > 0 ? ("批量文件解析完成（共 " + fileCount + " 个文件）：") : "本地解析完成：";
+            AppendLog(prefix + "完整存档 +" + okFull + "，仅 AT +" + okAt + "，重复跳过 " + dup +
                       (bad > 0 ? "，未识别 " + bad : "") +
                       (rts.Count > 0 ? ("，待联网换取 refresh_token " + rts.Count + " 条") : "") +
                       (pwdAccs.Count > 0 ? ("，识别账号密码2FA " + pwdAccs.Count + " 条") : ""));
@@ -594,7 +646,7 @@ namespace CodexPanel
             if (rts.Count > 0)
             {
                 if (pwdAccs.Count > 0)
-                    AppendLog("提示：同时检测到 " + pwdAccs.Count + " 条账号密码/2FA，本次先执行 refresh_token 换取；完成后可切到「账号密码 + 2FA 批量导入」继续处理。");
+                    AppendLog("提示：同时检测到 " + pwdAccs.Count + " 条账号密码/2FA，本次先执行 refresh_token 换取；完成后可切到「账号密码 + 2FA 导入」继续处理。");
                 RunRefreshTokenExchange(rts);
             }
             else if (pwdAccs.Count > 0)
@@ -934,7 +986,7 @@ namespace CodexPanel
                 try
                 {
                     string idt, at, rt, err;
-                    if (!session.ExchangeCodeForTokens(code, proxy, _svc.Settings.UseSystemProxy, out idt, out at, out rt, out err))
+                    if (!session.ExchangeCodeForTokens(_svc, code, proxy, _svc.Settings.UseSystemProxy, out idt, out at, out rt, out err))
                     {
                         Ui(delegate
                         {

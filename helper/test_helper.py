@@ -76,7 +76,12 @@ class FakeOutcome:
 
 
 def main():
-    print("[0] 工具函数（norm_proxy / clean_secret）")
+    print("[0] 工具函数（norm_proxy / clean_secret / ASCII CA 防 curl(77)）")
+    import os as _os
+    ca_path = h._ensure_ascii_ca_bundle()
+    check("Windows 中文用户名下 CA 证书路径为纯 ASCII 且可读",
+          (_os.name != "nt") or (bool(ca_path) and ca_path.isascii() and _os.path.isfile(ca_path)),
+          f"ca={ca_path!r}")
     check("norm_proxy host:port", h.norm_proxy("127.0.0.1:7890") == "http://127.0.0.1:7890")
     check("norm_proxy host:port:user:pass",
           h.norm_proxy("p.example:8080:u@1:p:2") == "http://u%401:p%3A2@p.example:8080")
@@ -527,9 +532,11 @@ def main():
                         bo.run_browser_extract_at_single = orig_ext_bo
                         bo.run_browser_rebind_2fa_single = orig_reb_bo
 
-                    # 测试换绑 2FA 前踢出其他设备：绝不踢出 is_current_device=True
+                    # 测试共用 revoke_other_devices：绝不踢出 is_current_device=True
+                    from gpt2fa import chatgpt_ops as _ops_rk
                     revoked_sids = []
                     class _FakeSessClient:
+                        log = staticmethod(lambda _m: None)
                         def sessions(self):
                             return {"devices": [
                                 {"session_id": "cur_1", "is_current_device": True, "display_name": "Me"},
@@ -541,10 +548,282 @@ def main():
                                 revoked_sids.append(body["session_id"])
                                 return 200, {"ok": True}
                             return 405, {}
-                    kicked = bo._revoke_other_devices_before_rebind(_FakeSessClient())
-                    check("换绑前踢出其他设备仅踢非当前设备（不踢自己）",
-                          kicked == 2 and revoked_sids == ["oth_1", "oth_2"] and "cur_1" not in revoked_sids,
-                          f"kicked={kicked} sids={revoked_sids}")
+                    rk_ok = _ops_rk.revoke_other_devices(_FakeSessClient())
+                    check("共用 revoke_other_devices 仅踢非当前设备（绝不踢自己）",
+                          rk_ok["revoked"] == 2 and revoked_sids == ["oth_1", "oth_2"] and "cur_1" not in revoked_sids,
+                          f"rk={rk_ok} sids={revoked_sids}")
+
+                    print("[2e] 2FA 换绑 P0 + P1 核心保护单测")
+                    import base64
+                    import time as _time
+                    from gpt2fa import chatgpt_ops as ops
+
+                    def _make_jwt(pwd_age_sec: int) -> str:
+                        hdr = base64.urlsafe_b64encode(b'{"alg":"none"}').rstrip(b"=").decode()
+                        now_ms = int(_time.time() * 1000) - int(pwd_age_sec * 1000)
+                        pl = json.dumps({"pwd_auth_time": now_ms, "https://api.openai.com/auth": {"chatgpt_account_id": "acct_t"}}).encode()
+                        b64 = base64.urlsafe_b64encode(pl).rstrip(b"=").decode()
+                        return f"{hdr}.{b64}.sig"
+
+                    # P0-1: 180s 窗口剩余不足 25s 时，在禁用旧因子前直接中止，绝不删除旧 2FA
+                    class _ExpiredWindowClient:
+                        def __init__(self, age_sec: int):
+                            self.access_token = _make_jwt(age_sec)
+                            self.log = lambda _m: None
+                            self.disabled = 0
+                        def mfa_info(self):
+                            return {"mfa_enabled": True, "factors": {"totp": [{"id": "old_f1"}]}}
+                        def disable_totp(self, fid):
+                            self.disabled += 1
+
+                    c_exp = _ExpiredWindowClient(165)  # 仅剩 15s < 25s
+                    got_exp = False
+                    try:
+                        ops.rebind_totp(c_exp)
+                    except ops.PwdAuthExpired:
+                        got_exp = True
+                    check("P0-1: 180s 窗口不足 25s 直接退出且不删旧因子",
+                          got_exp and c_exp.disabled == 0, f"got_exp={got_exp} disabled={c_exp.disabled}")
+
+                    # P0-4: 旧因子已删但 enroll 失败 -> 抛出 RebindFactorClearedError 且不覆盖本地旧密钥
+                    class _ClearedEnrollFailClient:
+                        def __init__(self):
+                            self.access_token = _make_jwt(10)
+                            self.log = lambda _m: None
+                        def mfa_info(self):
+                            return {"mfa_enabled": True, "factors": {"totp": [{"id": "old_f1"}]}}
+                        def totp_factors(self):
+                            return [{"id": "old_f1"}]
+                        def disable_totp(self, fid):
+                            return {}
+                        def enroll_totp(self):
+                            raise ops.OpsError("enroll 500", code="http_500", status=500)
+
+                    got_cleared = False
+                    try:
+                        ops.rebind_totp(_ClearedEnrollFailClient())
+                    except ops.RebindFactorClearedError as exc:
+                        got_cleared = (exc.code == "mfa_cleared_enroll_failed" and exc.old_factor_ids == ["old_f1"])
+                    check("P0-4: 旧因子已删但注册失败抛 RebindFactorClearedError", got_cleared)
+
+                    # P0-3 + P1-1: 激活明确返回 400 时不重复查 mfa_info；PendingActivation 时同会话 rescue_activate_totp 抢救成功
+                    class _RescueClient:
+                        def __init__(self):
+                            self.access_token = _make_jwt(10)
+                            self.log = lambda _m: None
+                            self.mfa_calls = 0
+                            self.act_calls = 0
+                        def mfa_info(self):
+                            self.mfa_calls += 1
+                            return {"mfa_enabled": True, "factors": {"totp": [{"id": "old_f1"}]}}
+                        def totp_factors(self):
+                            self.mfa_calls += 1
+                            return [{"id": "old_f1"}]
+                        def disable_totp(self, fid):
+                            return {}
+                        def enroll_totp(self):
+                            return {"secret": NEW, "session_id": "sess_rescue_1"}
+                        def activate_totp(self, sid, code):
+                            self.act_calls += 1
+                            if self.act_calls <= 3:
+                                return False, {"_http_status": 400, "detail": "invalid_code"}
+                            return True, {"_http_status": 200, "activated": True}
+
+                    rc = _RescueClient()
+                    pend_exc = None
+                    try:
+                        ops.rebind_totp(rc)
+                    except ops.RebindPendingActivation as exc:
+                        pend_exc = exc
+                    check("P1-1: 明确 400 失败路径不额外查 mfa_info（仅初始 1 次）",
+                          pend_exc is not None and pend_exc.session_id == "sess_rescue_1" and rc.mfa_calls == 1,
+                          f"pend={pend_exc} mfa_calls={rc.mfa_calls}")
+                    ok_rescue, _ = ops.rescue_activate_totp(rc, pend_exc.session_id, pend_exc.secret)
+                    check("P0-3: PendingActivation 同会话 rescue_activate_totp 用原 session_id 抢救成功",
+                          ok_rescue is True and rc.act_calls == 4, f"ok={ok_rescue} calls={rc.act_calls}")
+
+                    # P1-4: verify_or_recover_totp 核验已激活时不再重新生成新密钥
+                    class _AlreadyActiveClient:
+                        def __init__(self):
+                            self.access_token = _make_jwt(10)
+                            self.log = lambda _m: None
+                            self.enrolled = 0
+                        def mfa_info(self):
+                            return {"mfa_enabled": True, "factors": {"totp": [{"id": "active_f9"}]}}
+                        def enroll_totp(self):
+                            self.enrolled += 1
+                            return {"secret": NEW, "session_id": "s"}
+                    aac = _AlreadyActiveClient()
+                    rec_info = ops.verify_or_recover_totp(aac)
+                    check("P1-4: 服务端已激活时 verify_or_recover_totp 直接确认且不重新生成密钥",
+                          rec_info["status"] == "already_active" and rec_info["new_secret"] == "" and aac.enrolled == 0,
+                          str(rec_info))
+
+                    # P1-5: 共用 revoke_other_devices 遇到 405 立即停止不反复重试，且绝不踢当前设备
+                    call_cnt = [0]
+                    class _LimitedSessClient:
+                        log = staticmethod(lambda _m: None)
+                        def sessions(self):
+                            return {"devices": [
+                                {"session_id": "cur", "is_current_device": True},
+                                {"session_id": "o1", "is_current_device": False},
+                                {"session_id": "o2", "is_current_device": False},
+                            ]}
+                        def call(self, method, url, body=None, **kw):
+                            call_cnt[0] += 1
+                            return 405, {}
+                    rk405 = ops.revoke_other_devices(_LimitedSessClient())
+                    check("P1-5: 共用 revoke_other_devices 遇 405 仅试 1 次即停、supported=False",
+                          call_cnt[0] == 1 and rk405["supported"] is False and rk405["other_devices"] == 2 and rk405["revoked"] == 0,
+                          f"calls={call_cnt[0]} res={rk405}")
+
+                    # P0-5: 协议模式 do_recover_2fa 与浏览器模式 do_rebind_browser 透传新字段
+                    orig_rec_bo = bo.run_browser_recover_2fa_single
+                    try:
+                        bo.run_browser_recover_2fa_single = lambda **kw: {
+                            "ok": True, "status": "already_active", "new_totp_secret": "", "rebind_ok": True, "elapsed_seconds": 3.2
+                        }
+                        ev_rec = run_capture(lambda r: h.do_recover_2fa(r, use_browser=True), {
+                            "op": "recover_2fa_browser",
+                            "options": {"browser": "edge", "delay_min": 0, "delay_max": 0},
+                            "accounts": [{"email": "rec@example.com", "password": "pw", "totp_secret": OLD}],
+                        })
+                        rec_r = [e for e in ev_rec if e.get("type") == "result"]
+                        check("do_recover_2fa (browser) 正常返回 already_active",
+                              len(rec_r) == 1 and rec_r[0].get("ok") is True and rec_r[0].get("recover_status") == "already_active",
+                              str(rec_r))
+                    finally:
+                        bo.run_browser_recover_2fa_single = orig_rec_bo
+
+                    print("[2f] 无痕浏览器 UI 改密 (change_password_browser) 调度与防泄密/停批单测")
+                    orig_chgpwd = bo.run_browser_change_password_single
+                    try:
+                        # 1) 成功路径：校验明文新密码绝不出现在任何 log/stage/result 事件里
+                        secret_new_pw = "Super$Secret!NewPwd2026#9"
+                        def _fake_chgpwd_ok(**kw):
+                            if kw.get("stage_cb"):
+                                kw["stage_cb"]("提交新密码并监听响应")
+                            if kw.get("log_cb"):
+                                # 即使底层意外拼接了新密码，do_change_password_browser 也必须脱敏屏蔽
+                                kw["log_cb"](f"debug leak check {kw['new_password']}")
+                            return {
+                                "ok": True, "password_changed": True, "verified": True,
+                                "access_token": "eyJ.fresh.at", "session_token": "st_fresh",
+                                "plan": "plus", "error": "", "error_code": "", "elapsed_seconds": 12.3,
+                            }
+                        bo.run_browser_change_password_single = _fake_chgpwd_ok
+                        ev_cp = run_capture(h.do_change_password_browser, {
+                            "op": "change_password_browser",
+                            "options": {"browser": "edge", "delay_min": 0, "delay_max": 0},
+                            "accounts": [{"email": "cp@example.com", "password": "oldPw", "new_password": secret_new_pw, "totp_secret": OLD}],
+                        })
+                        cp_res = [e for e in ev_cp if e.get("type") == "result"]
+                        raw_ev_dump = json.dumps(ev_cp, ensure_ascii=False)
+                        check("change_password_browser 成功返回 verified=True 且明文新密码绝不泄漏到任何事件/日志",
+                              len(cp_res) == 1 and cp_res[0].get("ok") is True and cp_res[0].get("verified") is True
+                              and secret_new_pw not in raw_ev_dump,
+                              f"res={cp_res}")
+
+                        # 2) password_state_unknown 必须立即中止整个批量，跳过后续账号
+                        seen_emails = []
+                        def _fake_chgpwd_unknown(**kw):
+                            seen_emails.append(kw["email"])
+                            return {
+                                "ok": False, "password_changed": False, "verified": False,
+                                "error": "状态无法确认", "error_code": "password_state_unknown", "elapsed_seconds": 8.0,
+                            }
+                        bo.run_browser_change_password_single = _fake_chgpwd_unknown
+                        ev_unk = run_capture(h.do_change_password_browser, {
+                            "op": "change_password_browser",
+                            "options": {"browser": "edge", "delay_min": 0, "delay_max": 0, "circuit_breaker_limit": 6},
+                            "accounts": [
+                                {"email": "u1@example.com", "password": "p1", "new_password": "NewPassword!2026#1111", "totp_secret": OLD},
+                                {"email": "u2@example.com", "password": "p2", "new_password": "NewPassword!2026#2222", "totp_secret": OLD},
+                            ],
+                        })
+                        has_cb = any(e.get("type") == "circuit_break" and e.get("remaining") == 1 for e in ev_unk)
+                        check("password_state_unknown 立即停止批量并保护第 2 个账号",
+                              seen_emails == ["u1@example.com"] and has_cb,
+                              f"seen={seen_emails} ev={ev_unk}")
+
+                        # 3) 连续 verification_required 达到阈值触发熔断
+                        seen_v = []
+                        def _fake_chgpwd_ver(**kw):
+                            seen_v.append(kw["email"])
+                            return {"ok": False, "error": "触发人机验证", "error_code": "verification_required", "elapsed_seconds": 4.0}
+                        bo.run_browser_change_password_single = _fake_chgpwd_ver
+                        ev_ver = run_capture(h.do_change_password_browser, {
+                            "op": "change_password_browser",
+                            "options": {"browser": "edge", "delay_min": 0, "delay_max": 0, "circuit_breaker_limit": 2},
+                            "accounts": [
+                                {"email": "v1@example.com", "password": "p1", "new_password": "NewPassword!2026#1111", "totp_secret": OLD},
+                                {"email": "v2@example.com", "password": "p2", "new_password": "NewPassword!2026#2222", "totp_secret": OLD},
+                                {"email": "v3@example.com", "password": "p3", "new_password": "NewPassword!2026#3333", "totp_secret": OLD},
+                            ],
+                        })
+                        has_vcb = any(e.get("type") == "circuit_break" and e.get("remaining") == 1 for e in ev_ver)
+                        check("连续 2 次 verification_required 触发熔断保护第 3 个账号",
+                              seen_v == ["v1@example.com", "v2@example.com"] and has_vcb,
+                              f"seen={seen_v}")
+                    finally:
+                        bo.run_browser_change_password_single = orig_chgpwd
+
+                    print("[2g] 并发 fetch_quota + 代理池轮换 & SOCKS5 exchange_oauth_code")
+                    seen_q_proxies = {}
+                    def _fake_probe_quota(at, aid, **kw):
+                        seen_q_proxies[aid] = kw.get("proxy")
+                        return {
+                            "ok": True, "auth_status": "ok", "auth_detail": "",
+                            "plan": "plus", "subscription_until": "2027-02-01",
+                            "five_hour_used": 10.0, "five_hour_resets_at": "",
+                            "weekly_used": 20.0, "weekly_resets_at": "", "http_status": 200,
+                        }
+                    h.probe_usage_and_subscription = _fake_probe_quota
+                    ev_fq = run_capture(h.do_fetch_quota, {
+                        "options": {
+                            "workers": 3, "delay_min": 0, "delay_max": 0,
+                            "proxy_pool": ["http://127.0.0.1:7890", "socks5://127.0.0.1:7891"],
+                        },
+                        "accounts": [
+                            {"label": "q1", "email": "q1@example.com", "account_id": "aid1", "access_token": "AT1", "refresh_token": "rt1"},
+                            {"label": "q2", "email": "q2@example.com", "account_id": "aid2", "access_token": "AT2", "refresh_token": "rt2"},
+                            {"label": "q3", "email": "q3@example.com", "account_id": "aid3", "access_token": "AT3", "refresh_token": "rt3"},
+                        ],
+                    })
+                    fq_res = [e for e in ev_fq if e.get("type") == "result"]
+                    check("fetch_quota 并发 3 全部成功并按代理池轮换",
+                          len(fq_res) == 3 and all(x.get("ok") is True for x in fq_res)
+                          and seen_q_proxies.get("aid1") == "http://127.0.0.1:7890"
+                          and seen_q_proxies.get("aid2") == "socks5://127.0.0.1:7891"
+                          and seen_q_proxies.get("aid3") == "http://127.0.0.1:7890",
+                          f"proxies={seen_q_proxies}")
+
+                    orig_ex_oauth = h.exchange_oauth_code
+                    try:
+                        seen_socks = {}
+                        def _fake_ex_code(code, verifier, proxy="", timeout=30.0):
+                            seen_socks["code"] = code
+                            seen_socks["proxy"] = proxy
+                            return {
+                                "access_token": "AT_SOCKS", "id_token": "ID_SOCKS",
+                                "refresh_token": "RT_SOCKS", "account_id": "aid_s",
+                                "email": "s@example.com", "plan": "plus",
+                            }
+                        h.exchange_oauth_code = _fake_ex_code
+                        ev_sx = run_capture(h.do_exchange_oauth_code, {
+                            "op": "exchange_oauth_code",
+                            "code": "ac_123",
+                            "code_verifier": "ver_456",
+                            "proxy": "socks5h://u:p@127.0.0.1:1080",
+                        })
+                        sx_res = [e for e in ev_sx if e.get("type") == "oauth_token"]
+                        check("do_exchange_oauth_code 透传 SOCKS5 代理并返回完整 oauth_token",
+                              len(sx_res) == 1 and sx_res[0].get("ok") is True
+                              and sx_res[0].get("refresh_token") == "RT_SOCKS"
+                              and seen_socks.get("proxy") == "socks5h://u:p@127.0.0.1:1080",
+                              f"res={sx_res} seen={seen_socks}")
+                    finally:
+                        h.exchange_oauth_code = orig_ex_oauth
                 finally:
                     bo.run_browser_oauth_single = orig_run_bo
             finally:

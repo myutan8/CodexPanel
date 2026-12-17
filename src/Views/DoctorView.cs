@@ -150,6 +150,11 @@ namespace CodexPanel
             _heroPanel.Invalidate();
         }
 
+        public void RefreshPrivacyMask()
+        {
+            RenderCards();
+        }
+
         void HeroPanel_Paint(object sender, PaintEventArgs e)
         {
             var g = e.Graphics;
@@ -291,7 +296,7 @@ namespace CodexPanel
             int rightReserve = !string.IsNullOrEmpty(item.ActionLabel) ? Theme.S(140) : Theme.S(20);
             var lblDetail = new Label
             {
-                Text = item.Detail,
+                Text = PrivacyHelper.MaskPath(item.Detail, _svc.Settings.PrivacyMode),
                 ForeColor = Theme.TextSecondary,
                 Font = Theme.FSmall,
                 AutoSize = false,
@@ -370,17 +375,18 @@ namespace CodexPanel
 
         void CopyDiagnosticReport()
         {
+            bool mask = _svc.Settings.PrivacyMode;
             var ver = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
             var sb = new StringBuilder();
             sb.AppendLine("=== CodexPanel v" + ver.Major + "." + ver.Minor + "." + ver.Build + " 环境自检诊断报告 ===");
             sb.AppendLine("时间：" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
-            sb.AppendLine("CODEX_HOME：" + _svc.CodexHome);
-            sb.AppendLine("面板数据目录：" + _svc.DataDir);
+            sb.AppendLine("CODEX_HOME：" + PrivacyHelper.MaskPath(_svc.CodexHome, mask));
+            sb.AppendLine("面板数据目录：" + PrivacyHelper.MaskPath(_svc.DataDir, mask));
             if (_report != null)
                 sb.AppendLine("环境健康评分：" + _report.Score + " / 100 (" + _report.Level + ")");
             sb.AppendLine();
             foreach (var it in _items)
-                sb.AppendLine("[" + it.Severity + "] [" + it.Category + "] " + it.Title + " — " + it.Detail);
+                sb.AppendLine("[" + it.Severity + "] [" + it.Category + "] " + it.Title + " — " + PrivacyHelper.MaskPath(it.Detail, mask));
             try
             {
                 Clipboard.SetText(sb.ToString());

@@ -71,12 +71,13 @@ class PwdAuthExpired(OpsError):
 class RebindPendingActivation(OpsError):
     """Old factor removed and a new secret issued, but activation did not confirm."""
 
-    def __init__(self, secret: str, detail: str):
+    def __init__(self, secret: str, detail: str, *, session_id: str = ""):
         super().__init__(
             f"旧 2FA 已移除、新秘钥已生成但激活未确认（{detail}）。新秘钥: {secret}",
             code="rebind_pending_activation",
         )
         self.secret = secret
+        self.session_id = str(session_id or "").strip()
 
 
 class RebindFactorClearedError(OpsError):
@@ -349,10 +350,11 @@ class BackendClient:
                 "code": str(code),
                 "source": "settings",
             },
-            referer="https://chatgpt.com/#settings/Security",
+            referer="https://chatgpt.com/settings/security",
             allow_status=tuple(range(400, 600)),
         )
-        d = data if isinstance(data, dict) else {}
+        d = dict(data) if isinstance(data, dict) else {"_raw": str(data)[:240]}
+        d["_http_status"] = int(status)
         ok = status < 400 and bool(
             status == 204
             or d.get("success") is True
@@ -392,6 +394,25 @@ class RebindResult:
     attempts: int = 1
 
 
+def _guard_pwd_window_remaining(access_token: str, min_remaining_sec: int) -> int:
+    """Pure-local JWT check: verify pwd_auth_time still has >= min_remaining_sec left in the 180s window."""
+    age = check_pwd_auth_window(access_token)
+    remaining = PWD_AUTH_WINDOW_SECONDS - age
+    if remaining < min_remaining_sec:
+        raise PwdAuthExpired(age)
+    return remaining
+
+
+def _is_explicit_activation_rejection(data: dict[str, Any]) -> bool:
+    """Return True when activate_totp returned a clear 4xx business rejection (no need for extra mfa_info poll)."""
+    status = int(data.get("_http_status") or 0)
+    if 400 <= status < 500 and status != 429:
+        blob = json.dumps(data, ensure_ascii=False).lower()
+        if any(k in blob for k in ("invalid", "incorrect", "expired", "mismatch", "code", "totp", "bad_request")):
+            return True
+    return False
+
+
 def rebind_totp(
     client: BackendClient,
     *,
@@ -401,21 +422,32 @@ def rebind_totp(
     on_enrolled: Callable[[str], None] | None = None,
     on_activated: Callable[[str], None] | None = None,
 ) -> RebindResult:
-    """Atomically replace every TOTP factor: disable → enroll → activate."""
+    """Atomically replace every TOTP factor: 3-point window guard → disable → enroll → activate."""
     emit = log or client.log
+
+    # 1) 禁用旧因子前：本地检查 180s 窗口至少剩余 25s，不足直接退出且绝不删旧因子
     if require_fresh_pwd:
-        age = check_pwd_auth_window(client.access_token)
-        if age > PWD_AUTH_WINDOW_SECONDS - 15:
-            raise PwdAuthExpired(age)
-        emit(f"pwd_auth_time 距今 {age}s（窗口 {PWD_AUTH_WINDOW_SECONDS}s）")
+        rem = _guard_pwd_window_remaining(client.access_token, 25)
+        emit(f"pwd_auth_time 窗口剩余 {rem}s / {PWD_AUTH_WINDOW_SECONDS}s（安全执行禁用旧因子）")
 
     factors = client.totp_factors()
     old_ids = [str(f["id"]) for f in factors]
     emit(f"当前 TOTP 因子 {len(old_ids)} 个: {', '.join(i[:8] + '…' for i in old_ids) or '无'}")
 
     for factor_id in old_ids:
+        if require_fresh_pwd:
+            _guard_pwd_window_remaining(client.access_token, 20)
         client.disable_totp(factor_id)
         emit(f"已移除旧因子 {factor_id[:8]}…")
+
+    # 2) 注册新因子前：本地再检查一次 180s 窗口
+    if require_fresh_pwd:
+        try:
+            _guard_pwd_window_remaining(client.access_token, 12)
+        except PwdAuthExpired as exc:
+            if old_ids:
+                raise RebindFactorClearedError(old_ids, str(exc)) from exc
+            raise
 
     try:
         enrolled = client.enroll_totp()
@@ -431,13 +463,26 @@ def rebind_totp(
         except Exception:
             pass
 
-    verified = False
     attempts = 0
     for attempt in range(1, max(1, max_activation_attempts) + 1):
         attempts = attempt
+        # 3) 激活前：本地检查 180s 窗口是否仍有效
+        if require_fresh_pwd:
+            try:
+                _guard_pwd_window_remaining(client.access_token, 4)
+            except PwdAuthExpired as exc:
+                raise RebindPendingActivation(secret, str(exc), session_id=session_id) from exc
+
         code, remaining = fresh_totp(secret)
         emit(f"提交激活码 {code}（剩余 {remaining}s，第 {attempt} 次）")
-        ok, data = client.activate_totp(session_id, code)
+        ok = False
+        data: dict[str, Any] = {}
+        transport_err = False
+        try:
+            ok, data = client.activate_totp(session_id, code)
+        except OpsError as exc:
+            transport_err = True
+            data = {"_error": str(exc), "_http_status": exc.status}
         if ok:
             emit("新 2FA 激活成功")
             if on_activated:
@@ -446,31 +491,163 @@ def rebind_totp(
                 except Exception:
                     pass
             return RebindResult(old_factor_ids=old_ids, new_secret=secret, attempts=attempt)
-        emit(f"激活返回未成功（status/body: {json.dumps(data, ensure_ascii=False)[:160]}），核验 mfa_info")
-        # The write may have landed despite a transport hiccup; verify.
-        try:
-            info = client.mfa_info()
-            current = [f for f in (info.get("factors") or {}).get("totp") or [] if f.get("id")]
-            fresh_ids = [f["id"] for f in current if f["id"] not in old_ids]
-            if info.get("mfa_enabled") and fresh_ids:
-                emit(f"mfa_info 核验通过，新因子 {fresh_ids[0][:8]}… 已存在")
-                verified = True
-                if on_activated:
-                    try:
-                        on_activated(secret)
-                    except Exception:
-                        pass
-                return RebindResult(
-                    old_factor_ids=old_ids,
-                    new_secret=secret,
-                    verified_via_mfa_info=True,
-                    attempts=attempt,
-                )
-        except OpsError as exc:
-            emit(f"mfa_info 核验失败: {exc}")
-        time.sleep(1.0)
 
-    raise RebindPendingActivation(secret, f"{attempts} 次激活均未确认")
+        # P1 优化：返回明确 4xx 业务拒绝时不额外查 mfa_info；仅在响应不明确/5xx/网络异常时核验 mfa_info
+        if not transport_err and _is_explicit_activation_rejection(data):
+            emit(f"激活返回明确拒绝（HTTP {data.get('_http_status')}），短退避后重试")
+        else:
+            emit(f"激活响应未明确确认（{json.dumps(data, ensure_ascii=False)[:140]}），核验 mfa_info")
+            try:
+                info = client.mfa_info()
+                current = [f for f in (info.get("factors") or {}).get("totp") or [] if f.get("id")]
+                fresh_ids = [f["id"] for f in current if f["id"] not in old_ids]
+                if info.get("mfa_enabled") and fresh_ids:
+                    emit(f"mfa_info 核验通过，新因子 {fresh_ids[0][:8]}… 已存在")
+                    if on_activated:
+                        try:
+                            on_activated(secret)
+                        except Exception:
+                            pass
+                    return RebindResult(
+                        old_factor_ids=old_ids,
+                        new_secret=secret,
+                        verified_via_mfa_info=True,
+                        attempts=attempt,
+                    )
+            except OpsError as exc:
+                emit(f"mfa_info 核验失败: {exc}")
+        if attempt < max_activation_attempts:
+            time.sleep(0.4 * attempt)
+
+    raise RebindPendingActivation(secret, f"{attempts} 次激活均未确认", session_id=session_id)
+
+
+def rescue_activate_totp(
+    client: BackendClient,
+    session_id: str,
+    secret: str,
+    *,
+    old_factor_ids: list[str] | None = None,
+    log: Callable[[str], None] | None = None,
+    on_activated: Callable[[str], None] | None = None,
+) -> tuple[bool, bool]:
+    """Same-session rescue activation before closing browser/session. Returns (activated_ok, verified_via_mfa_info)."""
+    emit = log or client.log
+    if not session_id or not secret:
+        return False, False
+    try:
+        rem = _guard_pwd_window_remaining(client.access_token, 6)
+    except PwdAuthExpired:
+        emit("同会话补激活跳过：180s 密码窗口已耗尽")
+        return False, False
+    emit(f"保留当前会话尝试补激活新 2FA（窗口剩余 {rem}s）…")
+    try:
+        code, ttl = fresh_totp(secret, min_remaining=6)
+        emit(f"同会话补提交激活码 {code}（剩余 {ttl}s）")
+        ok, _ = client.activate_totp(session_id, code)
+        if ok:
+            emit("同会话补激活成功")
+            if on_activated:
+                try:
+                    on_activated(secret)
+                except Exception:
+                    pass
+            return True, False
+    except Exception as exc:
+        emit(f"同会话补提交异常：{exc}")
+    # 兜底核验一次 mfa_info
+    try:
+        info = client.mfa_info()
+        old_set = set(old_factor_ids or [])
+        current = [f for f in (info.get("factors") or {}).get("totp") or [] if f.get("id")]
+        fresh_ids = [f["id"] for f in current if f["id"] not in old_set]
+        if info.get("mfa_enabled") and fresh_ids:
+            emit(f"同会话 mfa_info 核验确认新因子 {fresh_ids[0][:8]}… 已生效")
+            if on_activated:
+                try:
+                    on_activated(secret)
+                except Exception:
+                    pass
+            return True, True
+    except Exception as exc:
+        emit(f"同会话 mfa_info 核验失败：{exc}")
+    return False, False
+
+
+def verify_or_recover_totp(
+    client: BackendClient,
+    *,
+    log: Callable[[str], None] | None = None,
+    on_enrolled: Callable[[str], None] | None = None,
+    on_activated: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    """Check server mfa_info for a CANDIDATE/PENDING account: confirm if active, or enroll+activate if no TOTP exists."""
+    emit = log or client.log
+    info = client.mfa_info()
+    factors = [f for f in (info.get("factors") or {}).get("totp") or [] if isinstance(f, dict) and f.get("id")]
+    if info.get("mfa_enabled") and factors:
+        emit(f"mfa_info 核验：服务端已存在 {len(factors)} 个活跃 2FA 因子（{factors[0]['id'][:8]}…），账号 2FA 状态正常")
+        return {"status": "already_active", "factor_ids": [f["id"] for f in factors], "new_secret": ""}
+    emit("mfa_info 核验：服务端当前无活跃 TOTP 因子，立即补注册并激活新 2FA…")
+    res = rebind_totp(client, require_fresh_pwd=True, log=emit, on_enrolled=on_enrolled, on_activated=on_activated)
+    return {
+        "status": "recovered_new",
+        "factor_ids": [],
+        "new_secret": res.new_secret,
+        "verified_via_mfa_info": res.verified_via_mfa_info,
+    }
+
+
+def revoke_other_devices(client: BackendClient, *, log: Callable[[str], None] | None = None) -> dict[str, Any]:
+    """Shared device kicker for both browser & protocol modes: queries sessions once, revokes only is_current_device=False."""
+    from urllib.parse import quote
+
+    emit = log or client.log
+    out: dict[str, Any] = {"total_devices": 0, "other_devices": 0, "revoked": 0, "supported": None}
+    try:
+        data = client.sessions()
+    except Exception as exc:
+        emit(f"查询在线设备失败（跳过单台踢出）：{exc}")
+        return out
+    devices = [d for d in (data.get("devices") or []) if isinstance(d, dict)]
+    others = [d for d in devices if not d.get("is_current_device")]
+    out["total_devices"] = len(devices)
+    out["other_devices"] = len(others)
+    if not others:
+        emit(f"在线设备共 {len(devices)} 台（仅当前会话），无需踢出其他设备")
+        out["supported"] = True
+        return out
+
+    emit(f"检测到 {len(others)} 台其他在线设备（共 {len(devices)} 台），尝试仅踢出非当前设备…")
+    kicked = 0
+    for dev in others:
+        sid = str(dev.get("session_id") or dev.get("hashed_device_id") or dev.get("render_id") or "").strip()
+        if not sid:
+            continue
+        desc = str(dev.get("human_readable_description") or dev.get("display_name") or sid[:10])
+        try:
+            st, _ = client.call(
+                "DELETE",
+                f"{BACKEND}/accounts/logout_session?session_id={quote(sid)}",
+                body={"session_id": sid},
+                referer="https://chatgpt.com/settings/security",
+                allow_status=(400, 404, 405, 422),
+            )
+            if 200 <= st < 300:
+                kicked += 1
+                out["supported"] = True
+                emit(f"已踢出其他设备：{desc} ({sid[:10]}…)")
+            else:
+                # 首次即遇到 404/405 等明确不支持，不反复重试，避免无效请求
+                out["supported"] = False
+                emit(f"官网单台踢出接口受限 (HTTP {st})，跳过剩余设备（不反复重试）")
+                break
+        except Exception as exc:
+            out["supported"] = False
+            emit(f"单台踢出跳过：{exc}")
+            break
+    out["revoked"] = kicked
+    return out
 
 
 def clear_conversations(client: BackendClient, *, max_rounds: int = 6, log: Callable[[str], None] | None = None) -> int:
