@@ -1,7 +1,9 @@
 // Program.cs —— 应用入口、高 DPI 感知、单实例激活与全局异常保护
 using System;
+using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -35,6 +37,32 @@ namespace CodexPanel
             }
             catch { }
             try { SetProcessDPIAware(); } catch { }
+        }
+
+        static void ReportFatalError(string stage, Exception ex)
+        {
+            string logPath = "";
+            try
+            {
+                string dir = Environment.GetEnvironmentVariable("CODEXPANEL_DATA_DIR");
+                if (string.IsNullOrEmpty(dir))
+                    dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CodexPanel");
+                Directory.CreateDirectory(dir);
+                logPath = Path.Combine(dir, "crash.log");
+                File.AppendAllText(logPath,
+                    "[" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "] [" + stage + "] DPI=" + Theme.DpiScale.ToString("0.00") + "\r\n" +
+                    (ex != null ? ex.ToString() : "(null)") + "\r\n\r\n",
+                    new UTF8Encoding(false));
+            }
+            catch { }
+            try
+            {
+                MessageBox.Show(
+                    "程序发生异常（" + stage + "）：\n" + (ex != null ? ex.Message : "未知错误") +
+                    (string.IsNullOrEmpty(logPath) ? "" : ("\n\n完整日志已保存至：\n" + logPath)),
+                    "Codex 账号面板", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            catch { }
         }
 
         [STAThread]
@@ -87,13 +115,23 @@ namespace CodexPanel
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
             Application.ThreadException += delegate(object s, ThreadExceptionEventArgs e)
             {
-                MessageBox.Show("界面发生未预期的异常：\n" + e.Exception.Message,
-                    "Codex 账号面板", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                ReportFatalError("UI", e.Exception);
+            };
+            AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs e)
+            {
+                ReportFatalError("Domain", e.ExceptionObject as Exception);
             };
 
-            using (var form = new MainForm(_wakeEvent, captureDir))
+            try
             {
-                Application.Run(form);
+                using (var form = new MainForm(_wakeEvent, captureDir))
+                {
+                    Application.Run(form);
+                }
+            }
+            catch (Exception ex)
+            {
+                ReportFatalError("Startup", ex);
             }
 
             if (_wakeEvent != null)

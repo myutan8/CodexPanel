@@ -81,7 +81,7 @@ namespace CodexPanel
             launchRow.Controls.Add(_cmbLaunchMode);
             c1.Controls.Add(launchRow);
 
-            _chkGuard = new CheckBox { Text = "启用高频切号冷却提醒（避免短时间频繁切号触发风控或降智）", AutoSize = true, ForeColor = Theme.TextPrimary, Margin = Theme.Pad(0, 2, 0, 8) };
+            _chkGuard = new CheckBox { Text = "启用高频切号冷却提醒（避免短时间频繁切号触发频控）", AutoSize = true, ForeColor = Theme.TextPrimary, Margin = Theme.Pad(0, 2, 0, 8) };
             c1.Controls.Add(_chkGuard);
 
             var c1Row = new FlowLayoutPanel { AutoSize = true, WrapContents = true, BackColor = Theme.BgCard, Margin = Theme.Pad(0, 0, 0, 6) };

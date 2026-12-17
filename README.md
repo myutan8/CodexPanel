@@ -34,8 +34,8 @@
 针对多账号使用过程中常见的 **Refresh Token 并发刷新碰撞**、**本地中转代理改动配置**、**账号配额与订阅到期不透明** 以及 **2FA / Access Token 维护繁琐** 等痛点，CodexPanel 坚持 **「纯本地原子快照切换 + 按需一次性短进程协议助手」** 的极简架构：
 
 - **原生直连与凭据保护设计**：不搭建本地代理网关，不监听常驻端口，不修改 Codex 官方直连链路；切号前自动检测运行中的 Codex 进程、优雅退出并回写最新 Refresh Token，保留 `_last.json` 一键回滚点。
-- **零重型依赖与极小体积**：主程序使用 Windows 自带 `.NET Framework 4.8` 编译为单个原生 WinForms 可执行文件（`CodexPanel.exe` 约 398 KB，`CodexPanel-Setup.exe` GZip 压缩安装包约 251 KB），无需 Electron、无需 WebView2 运行时、无需管理员权限。
-- **开箱即用的现代化体验**：提供深色（Dark）/ 浅色（Light）双主题热切换、高 DPI（100%~200%）自适应、隐私脱敏模式、回收站防误删、系统托盘快速切号与多格式导入导出中心。
+- **零重型依赖与极小体积**：主程序使用 Windows 自带 `.NET Framework 4.8` 编译为单个原生 WinForms 可执行文件（`CodexPanel.exe` 约 429 KB，`CodexPanel-Setup.exe` GZip 压缩安装包约 291 KB），无需 Electron、无需 WebView2 运行时、无需管理员权限；实测运行内存仅约 38~45 MB。
+- **开箱即用的现代化体验**：提供深色（Dark）/ 浅色（Light）双主题热切换、高 DPI（100%~250%）与小屏自适应、Windows Store Python 假别名自动跳过、隐私脱敏模式、回收站防误删、一键关闭本地 Codex/GPT 进程与多格式导入导出中心。
 
 ---
 
@@ -77,10 +77,10 @@
 | 模块 | 功能亮点 |
 |---|---|
 | **账号与额度总览** | 顶部实时 5 小时 / 每周剩余额度卡片与精准 KPI 统计（拆分可切号 / 仅 AT / 过期授权状态）；列表采用双行高密度排版，支持**左侧勾选框（含表头全选 / 空格勾选）**、**一键「重新授权」**（按邮箱自动匹配本地账号密码 + 最新 2FA 重新协议授权并原地刷新存档）、**剩余额度进度条 + 下方实时倒计时（如 `4h49m` / `4d19h`）**、**会员到期日与「剩 X 天」预警**、**登录凭证到期时间**、**彩色多标签徽章**、**状态右侧小本本快捷打标签**；支持按状态与标签联合筛选及批量标签/导出/移入回收站。 |
-| **三合一万能导入 & 无痕 OAuth** | ① **无痕浏览器 OAuth 授权**：自动拉起 Chrome 无痕 / Edge InPrivate 完成官方 Codex PKCE 登录并一次性监听回调，防 Cookie 串号；② **账号密码 + 2FA 协议批量登录**：直出完整可切号 `auth.json` 并附带配额与订阅到期；③ **万能粘贴 / 文件导入**：自动识别官方 `auth.json`、Cockpit Tools、Sub2API、CPA、Session JSON、Agent Identity、`at-...` 与纯 `refresh_token`。 |
-| **双模式安全切号** | 工具栏、表格右键及系统托盘均区分 **「切换」**（仅原子替换 `auth.json`，不重启客户端）与 **「切换并登录」**（优雅关闭 Codex → 回写旧号最新 RT → 原子切换 → 自动识别 MSIX 桌面端或 CLI 立即启动登录）；支持一键回滚到 `_last.json` 与智能推荐安全切号。 |
+| **三合一万能导入 & 无痕 OAuth** | ① **浏览器单个 OAuth 授权**：自动拉起 Chrome 无痕 / Edge InPrivate 完成官方 Codex PKCE 登录并一次性监听回调，防 Cookie 串号；② **账号密码 + 2FA 批量导入（Edge/Chrome 无痕自动填表 · 协议双模式）**：默认逐号启动独立 Edge/Chrome 无痕窗口模拟人工填表完成官方 OAuth 授权（也支持无界面极速协议通道），直出完整可切号 `auth.json` 并附带配额与订阅到期，同时自动同步留底至「提AT/改2fa」列表；③ **万能粘贴 / 文件导入**：自动识别官方 `auth.json`、Cockpit Tools、Sub2API、CPA、Session JSON、Agent Identity、`at-...` 与纯 `refresh_token`。 |
+| **双模式安全切号 & 进程管理** | 工具栏、表格右键及系统托盘均区分 **「切换」**（仅原子替换 `auth.json`，不重启客户端）与 **「切换并登录」**（优雅关闭 Codex → 回写旧号最新 RT → 原子切换 → 自动识别 MSIX 桌面端或 CLI 立即启动登录）；左侧底栏新增 **「关闭 Codex/GPT 进程」** 一键清理本地桌面端与 CLI 进程（严格排除浏览器与面板自身）；支持一键回滚到 `_last.json` 与智能推荐安全切号。 |
 | **账号测智 & 一键唤醒工作台** | ① **账号测智**：自动同步本机 `%CODEX_HOME%\models_cache.json` 模型目录与对应推理强度挡位（`low` / `medium` / `high` / `xhigh` / `max` / `ultra` / `persistent`），支持 **1~8 并发实测**，内置 **鹈鹕骑车 SVG 测图**（实时矢量预览 + 浏览器多号画廊对比）、**逻辑推理盲测（不变量自动判卷）**、**自定义 Prompt** 与 **零额度 Sentinel PoW 快筛**；② **唤醒账号**：默认自动选用**最低消耗模型（`gpt-5.6-luna` → `gpt-6-luna`）+ `low` 强度发 `"hi"`** 提前开启 5h 倒计时，支持 **1~8 并发唤醒**、自动续期与仅 Token 保活。 |
-| **提AT / 改2fa 工作台** | 批量粘贴或 `.txt` 导入（兼容 `----` / `:` / `\|` / Tab、自动区分代理与接码链接）；纯本地离线 **RFC 6238 6 位 TOTP 实时验证码**（点击即复制）；支持按「已有 AT / 未提取 / 已换绑新 2FA / 未换绑 2FA / 失败 / 套餐」精准筛选、**勾选精准批处理**、**执行期实时队列置顶排序（正在执行中 → 最新完成批次 → 排队中 / 未执行）**、**1~8 并发**、单号专属代理与**代理池轮换**、出口 IP/地区/ASN 检测、指纹自动对齐、随机抖动间隔、瞬态自动重试与 **429/CF 连续风控熔断**；换绑新 2FA 密钥实时落盘至 `twofa_history.log`；底部协议执行日志区支持**上下拖拽分隔栏自由调节高度**与导出/清空。 |
+| **提AT / 改2fa 工作台** | 批量粘贴或 `.txt` 导入（兼容 `----` / `:` / `\|` / Tab、自动区分代理与接码链接）；纯本地离线 **RFC 6238 6 位 TOTP 实时验证码**（点击即复制）；支持 **「执行方式」双模式切换（Edge/Chrome 无痕模拟人工 vs 协议高并发）**，统一驱动提取 AT、导入切号存档与换绑 2FA（换绑前自动访问安全设置页、尝试踢出非当前设备并带拟人节奏停顿）；支持按「已有 AT / 未提取 / 已换绑新 2FA / 未换绑 2FA / 失败 / 套餐」精准筛选、**勾选精准批处理**、**执行期实时队列置顶排序（正在执行中 → 最新完成批次 → 排队中 / 未执行）**、**1~64 并发与 0~100 熔断自定义（默认 2 / 6）**、单号专属代理与**代理池轮换**；换绑新 2FA 密钥实时落盘至 `twofa_history.log` 并支持在「2FA 变更历史」随时打开「查看换绑结果」；底部日志区支持**上下拖拽分隔栏自由调节高度**。 |
 | **全格式统一导出中心** | 双页签导出中心，覆盖官方 `auth.json` 分文件目录、Cockpit Tools 扁平 JSON 数组、**Sub2API 标准导入包（`sub2api-data` v1）**、**CPA / CLIProxyAPI（分账号 `.json` 目录 / JSON / JSONL）**、Session JSON、Agent Identity、PAT JSON、纯 `refresh_token`、纯 `access_token`、仅已换绑新 2FA 素材行与 Excel UTF-8 BOM `.csv`，支持主面板选中存档交叉匹配密码/2FA 导出。 |
 | **独立 CLI 实例多开** | 为每个账号分配独立 `CODEX_HOME`（`instances\<标签>\`），直连官方 `codex.exe`，零共享 Token 避免多开冲突，支持凭据同步状态检测、一键同步与独立启动。 |
 | **回收站与环境自检 (Doctor)** | 软删除保护（切号存档与登录/2FA 账号删除均先入 `%LOCALAPPDATA%\CodexPanel\trash\`，可按类型筛选并随时还原）；环境自检提供综合状态评估、进程锁检查、`config.toml` 本地反代 `base_url` 检查与一键恢复、Cockpit 残留清理、存档健康分类（区分可切号 / 仅 AT / 损坏）及 Python 依赖自检。 |
@@ -101,6 +101,7 @@ flowchart LR
     FS["本地文件系统隔离存储<br/>.codex/auth.json (官方) · %LOCALAPPDATA%/CodexPanel/ (accs·panel·trash·instances)"]
     OAUTH["OAuthFlow (一次性 PKCE 回调)<br/>无痕浏览器 → localhost:1455"]
     PY["helper/codexpanel_helper.py<br/>一次性短进程 (stdin JSON → stdout NDJSON)"]
+    CDP["helper/browser_oauth.py<br/>纯标准库 CDP 驱动 (Edge/Chrome 无痕自动填表)"]
     G2F["helper/gpt2fa/ 协议引擎<br/>TLS 指纹模拟 · Sentinel · 协议登录 · 2FA 换绑"]
     OAI["OpenAI 官方端点<br/>auth.openai.com · chatgpt.com/backend-api"]
 
@@ -109,7 +110,9 @@ flowchart LR
     UI -. 仅用户主动点击 OAuth .-> OAUTH
     OAUTH -. 换取官方 Token .-> OAI
     UI -. 仅主动点击联网功能时启动 .-> PY
+    PY --> CDP
     PY --> G2F
+    CDP -. 真实 Edge/Chrome 无痕隔离 .-> OAI
     G2F -. 可选代理/系统代理直连 .-> OAI
 ```
 

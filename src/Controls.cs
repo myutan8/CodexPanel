@@ -383,6 +383,13 @@ namespace CodexPanel
         readonly List<string> _items = new List<string>();
         int _selectedIndex = -1;
         bool _hovered;
+        Color? _accentColor;
+
+        public Color? AccentColor
+        {
+            get { return _accentColor; }
+            set { _accentColor = value; Invalidate(); }
+        }
 
         public event EventHandler SelectedIndexChanged;
 
@@ -471,11 +478,11 @@ namespace CodexPanel
             Color fillCol = !Enabled
                 ? (Theme.IsLight ? Color.FromArgb(241, 245, 249) : Color.FromArgb(18, 24, 36))
                 : (_hovered ? Theme.BgCardHover : Theme.BgInput);
-            Color bdCol = !Enabled ? Theme.Border : (_hovered ? Theme.Sky : Theme.BorderStrong);
-            Color txtCol = Enabled ? Theme.TextPrimary : Theme.TextMuted;
+            Color bdCol = !Enabled ? Theme.Border : (_hovered ? Theme.Sky : (_accentColor.HasValue ? Color.FromArgb(160, _accentColor.Value) : Theme.BorderStrong));
+            Color txtCol = !Enabled ? Theme.TextMuted : (_accentColor.HasValue ? _accentColor.Value : Theme.TextPrimary);
             using (var path = Theme.RoundRect(rect, Theme.Sf(8f)))
             using (var fill = new SolidBrush(fillCol))
-            using (var border = new Pen(bdCol, 1f))
+            using (var border = new Pen(bdCol, _accentColor.HasValue && Enabled ? 1.25f : 1f))
             {
                 g.FillPath(fill, path);
                 g.DrawPath(border, path);
@@ -490,7 +497,8 @@ namespace CodexPanel
             // 右侧箭头 ▾
             float ax = Width - Theme.Sf(15f);
             float ay = Height / 2f - Theme.Sf(1.5f);
-            using (var pen = new Pen(Enabled ? Theme.TextSecondary : Theme.TextMuted, 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+            Color arrowCol = !Enabled ? Theme.TextMuted : (_accentColor.HasValue ? _accentColor.Value : Theme.TextSecondary);
+            using (var pen = new Pen(arrowCol, 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
             {
                 g.DrawLine(pen, ax - Theme.Sf(3.5f), ay, ax, ay + Theme.Sf(3.5f));
                 g.DrawLine(pen, ax, ay + Theme.Sf(3.5f), ax + Theme.Sf(3.5f), ay);

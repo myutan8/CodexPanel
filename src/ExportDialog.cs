@@ -116,8 +116,7 @@ namespace CodexPanel
             else _selectedLogins = new List<LoginAccount>();
 
             Text = "导出中心 · 授权文件 / 账号密码 2FA";
-            ClientSize = Theme.Sz(820, 610);
-            MinimumSize = Theme.Sz(720, 520);
+            Theme.ApplyResponsiveWindowBounds(this, 820, 610, 680, 480);
             StartPosition = FormStartPosition.CenterParent;
             BackColor = Theme.BgCanvas;
             ForeColor = Theme.TextPrimary;

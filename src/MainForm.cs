@@ -28,6 +28,7 @@ namespace CodexPanel
         NavItemButton _navSettings;
 
         Panel _clientPill;
+        ModernButton _btnCloseClients;
         ModernButton _btnTheme;
         ModernButton _btnPrivacy;
         ModernButton _btnRefresh;
@@ -61,13 +62,9 @@ namespace CodexPanel
             Theme.ApplyTheme(_svc.Settings.ThemeMode);
 
             Text = "Codex 账号面板";
-            var wa = Screen.FromPoint(Cursor.Position).WorkingArea;
             int initW = Math.Max(Theme.S(1160), _svc.Settings.WindowWidth);
             int initH = Math.Max(Theme.S(720), _svc.Settings.WindowHeight);
-            if (wa.Width > 800 && initW > wa.Width - 40) initW = Math.Max(Theme.S(1020), wa.Width - 40);
-            if (wa.Height > 600 && initH > wa.Height - 60) initH = Math.Max(Theme.S(650), wa.Height - 60);
-            ClientSize = new Size(initW, initH);
-            MinimumSize = new Size(Theme.S(1020), Theme.S(650));
+            Theme.ApplyResponsiveWindowBounds(this, initW, initH, 920, 580, true);
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Theme.BgCanvas;
             ForeColor = Theme.TextPrimary;
@@ -155,25 +152,29 @@ namespace CodexPanel
 
             // 底部实时状态与快捷开关区
             int btnW = sideW - Theme.S(24);
-            var footer = new Panel { Dock = DockStyle.Bottom, Height = Theme.S(164), BackColor = Theme.BgSidebar };
+            var footer = new Panel { Dock = DockStyle.Bottom, Height = Theme.S(198), BackColor = Theme.BgSidebar };
             footer.Paint += delegate(object s, PaintEventArgs e)
             {
                 using (var sep = new Pen(Theme.Border, 1f))
                     e.Graphics.DrawLine(sep, Theme.S(14), 0, footer.Width - Theme.S(14), 0);
             };
 
-            _clientPill = new Panel { Location = new Point(Theme.S(12), Theme.S(12)), Size = new Size(btnW, Theme.S(32)), BackColor = Theme.BgSidebar, Cursor = Cursors.Hand };
+            _clientPill = new Panel { Location = new Point(Theme.S(12), Theme.S(10)), Size = new Size(btnW, Theme.S(30)), BackColor = Theme.BgSidebar, Cursor = Cursors.Hand };
             _clientPill.Paint += ClientPill_Paint;
             _clientPill.Click += delegate { SwitchPage("doctor"); };
 
-            var btnLaunchCodex = new ModernButton("▶ 立即启动 Codex", ButtonVariant.Primary, 100) { Location = new Point(Theme.S(12), Theme.S(50)), Height = Theme.S(32), Font = Theme.FTiny };
+            var btnLaunchCodex = new ModernButton("▶ 立即启动 Codex", ButtonVariant.Primary, 100) { Location = new Point(Theme.S(12), Theme.S(46)), Height = Theme.S(31), Font = Theme.FTiny };
             btnLaunchCodex.SetFixedWidth(btnW);
             btnLaunchCodex.Click += delegate { LaunchCodexNow(); };
+
+            _btnCloseClients = new ModernButton("■ 关闭 Codex/GPT 进程", ButtonVariant.Secondary, 100) { Location = new Point(Theme.S(12), Theme.S(83)), Height = Theme.S(30), Font = Theme.FTiny };
+            _btnCloseClients.SetFixedWidth(btnW);
+            _btnCloseClients.Click += delegate { CloseCodexAndGptClientsNow(); };
 
             int halfW = (btnW - Theme.S(6)) / 2;
             _btnTheme = new ModernButton(Theme.IsLight ? "深色模式" : "浅色模式", ButtonVariant.Secondary, 80)
             {
-                Location = new Point(Theme.S(12), Theme.S(88)),
+                Location = new Point(Theme.S(12), Theme.S(119)),
                 Height = Theme.S(30),
                 Font = Theme.FTiny,
                 IconKey = Theme.IsLight ? "moon" : "sun"
@@ -181,15 +182,15 @@ namespace CodexPanel
             _btnTheme.SetFixedWidth(halfW);
             _btnTheme.Click += delegate { ToggleThemeMode(); };
 
-            _btnPrivacy = new ModernButton("隐私：关", ButtonVariant.Secondary, 80) { Location = new Point(Theme.S(12) + halfW + Theme.S(6), Theme.S(88)), Height = Theme.S(30), Font = Theme.FTiny };
+            _btnPrivacy = new ModernButton("隐私：关", ButtonVariant.Secondary, 80) { Location = new Point(Theme.S(12) + halfW + Theme.S(6), Theme.S(119)), Height = Theme.S(30), Font = Theme.FTiny };
             _btnPrivacy.SetFixedWidth(btnW - halfW - Theme.S(6));
             _btnPrivacy.Click += delegate { TogglePrivacyMode(); };
 
-            _btnRefresh = new ModernButton("立即刷新状态 (F5)", ButtonVariant.Secondary, 100) { Location = new Point(Theme.S(12), Theme.S(124)), Height = Theme.S(30), Font = Theme.FTiny };
+            _btnRefresh = new ModernButton("立即刷新状态 (F5)", ButtonVariant.Secondary, 100) { Location = new Point(Theme.S(12), Theme.S(155)), Height = Theme.S(30), Font = Theme.FTiny };
             _btnRefresh.SetFixedWidth(btnW);
             _btnRefresh.Click += delegate { RefreshAll(); ShowToast("已刷新本地账号与额度状态", Theme.Sky); };
 
-            footer.Controls.AddRange(new Control[] { _clientPill, btnLaunchCodex, _btnTheme, _btnPrivacy, _btnRefresh });
+            footer.Controls.AddRange(new Control[] { _clientPill, btnLaunchCodex, _btnCloseClients, _btnTheme, _btnPrivacy, _btnRefresh });
 
             _sidebar.Controls.Add(navHost);
             _sidebar.Controls.Add(brand);
@@ -300,6 +301,7 @@ namespace CodexPanel
             _doctorView.RunFullScan(false, _dashView.Accounts, _dashView.LastQuota, _dashView.LastAntiBan);
             _runningClients = _dashView.LastAntiBan != null ? _dashView.LastAntiBan.RunningClientCount : 0;
             _clientPill.Invalidate();
+            UpdateCloseClientsButton();
             UpdateThemeButton();
             UpdatePrivacyButton();
             UpdateNavBadges();
@@ -467,6 +469,58 @@ namespace CodexPanel
             _trayMenu.Items.Add("退出程序", null, delegate { _reallyExit = true; Close(); });
         }
 
+        void UpdateCloseClientsButton()
+        {
+            if (_btnCloseClients == null || _btnCloseClients.IsDisposed) return;
+            int localCnt = 0;
+            try { localCnt = _svc.GetRunningLocalCodexAndGptClients().Count; } catch { localCnt = _runningClients; }
+            if (localCnt > 0)
+            {
+                _btnCloseClients.Text = "■ 关闭 Codex/GPT (" + localCnt + ")";
+                _btnCloseClients.Variant = ButtonVariant.Danger;
+            }
+            else
+            {
+                _btnCloseClients.Text = "■ 关闭 Codex/GPT 进程";
+                _btnCloseClients.Variant = ButtonVariant.Secondary;
+            }
+        }
+
+        void CloseCodexAndGptClientsNow()
+        {
+            var running = _svc.GetRunningLocalCodexAndGptClients();
+            if (running.Count == 0)
+            {
+                ShowToast("当前没有运行中的本地 Codex / ChatGPT 桌面端或 CLI 进程", Theme.Sky);
+                UpdateCloseClientsButton();
+                return;
+            }
+            if (_btnCloseClients != null) { _btnCloseClients.Enabled = false; _btnCloseClients.Text = "正在关闭…"; }
+            ShowToast("正在关闭 " + running.Count + " 个本地 Codex / ChatGPT 进程（不影响浏览器）…", Theme.Sky);
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                int closed = 0;
+                bool clean = false;
+                try { clean = _svc.CloseAllLocalCodexAndGptGracefully(2500, out closed); } catch { }
+                if (!IsDisposed)
+                {
+                    try
+                    {
+                        BeginInvoke(new Action(delegate
+                        {
+                            if (_btnCloseClients != null) _btnCloseClients.Enabled = true;
+                            RefreshAll();
+                            ShowToast(clean
+                                ? ("已关闭 " + closed + " 个本地 Codex / ChatGPT 进程（浏览器未受影响）")
+                                : ("已尝试关闭 " + closed + " 个进程，仍有残留（可能需要管理员权限）"),
+                                clean ? Theme.Emerald : Theme.Amber);
+                        }));
+                    }
+                    catch { }
+                }
+            });
+        }
+
         void LaunchCodexNow()
         {
             string mode = _svc.Settings.LaunchTargetMode;
@@ -490,7 +544,7 @@ namespace CodexPanel
             _refreshTimer = new System.Windows.Forms.Timer { Interval = Math.Max(5, _svc.Settings.AutoRefreshSeconds) * 1000 };
             _refreshTimer.Tick += delegate
             {
-                if (!Visible) return;
+                if (!Visible || WindowState == FormWindowState.Minimized) return;
                 _dashView.RepaintCountdowns();
                 var clients = _svc.GetRunningClients();
                 if (clients.Count != _runningClients)
@@ -498,6 +552,7 @@ namespace CodexPanel
                     _runningClients = clients.Count;
                     _clientPill.Invalidate();
                 }
+                UpdateCloseClientsButton();
             };
             if (_svc.Settings.AutoRefreshSeconds > 0) _refreshTimer.Start();
 

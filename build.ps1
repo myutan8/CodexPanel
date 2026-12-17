@@ -35,7 +35,8 @@ $srcFiles = Get-ChildItem -LiteralPath $srcDir -Filter '*.cs' -Recurse | Sort-Ob
 if (-not $srcFiles -or $srcFiles.Count -eq 0) { throw '缺少 src\*.cs 源码文件' }
 
 foreach ($need in @('Uninstall.cs', 'Setup.cs', 'README.md', 'INSTALL.md', 'LICENSE',
-                    'helper\codexpanel_helper.py', 'helper\gpt2fa\protocol_login.py',
+                    'helper\codexpanel_helper.py', 'helper\browser_oauth.py',
+                    'helper\gpt2fa\protocol_login.py',
                     'helper\gpt2fa\rebind.py', 'helper\gpt2fa\chatgpt_ops.py',
                     'helper\gpt2fa\sentinel.py', 'helper\gpt2fa\fingerprint.py',
                     'helper\gpt2fa\totp.py', 'helper\gpt2fa\__init__.py',
@@ -88,6 +89,7 @@ try {
         (Compress-Payload (Join-Path $root 'INSTALL.md') 'install_payload'),
         (Compress-Payload (Join-Path $root 'LICENSE') 'license_payload'),
         (Compress-Payload (Join-Path $root 'helper\codexpanel_helper.py') 'helper_main'),
+        (Compress-Payload (Join-Path $root 'helper\browser_oauth.py') 'helper_browser_oauth'),
         (Compress-Payload (Join-Path $root 'helper\gpt2fa\__init__.py') 'helper_gpt2fa_init'),
         (Compress-Payload (Join-Path $root 'helper\gpt2fa\fingerprint.py') 'helper_gpt2fa_fingerprint'),
         (Compress-Payload (Join-Path $root 'helper\gpt2fa\sentinel.py') 'helper_gpt2fa_sentinel'),

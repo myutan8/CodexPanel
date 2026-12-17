@@ -263,6 +263,14 @@ namespace CodexPanel
             var inp = ctrl as ModernInputBox;
             if (inp != null) inp.SyncTheme();
 
+            var dd = ctrl as DarkDropdown;
+            if (dd != null && dd.AccentColor.HasValue)
+            {
+                Color mappedAcc;
+                if (fgMap.TryGetValue(dd.AccentColor.Value.ToArgb(), out mappedAcc))
+                    dd.AccentColor = mappedAcc;
+            }
+
             var lnk = ctrl as LinkLabel;
             if (lnk != null)
             {
@@ -296,6 +304,27 @@ namespace CodexPanel
         public static Size Sz(int w, int h) { return new Size(S(w), S(h)); }
         public static Padding Pad(int l, int t, int r, int b) { return new Padding(S(l), S(t), S(r), S(b)); }
         public static Padding Pad(int all) { int v = S(all); return new Padding(v); }
+
+        // 按当前屏幕工作区自适应窗口与最小尺寸，防止 1366x768 或 150%~200% 高 DPI 笔记本窗口超出屏幕/无法缩小
+        public static void ApplyResponsiveWindowBounds(Form f, int prefW, int prefH, int minW, int minH, bool prefAlreadyScaled = false)
+        {
+            if (f == null) return;
+            Rectangle wa;
+            try { wa = Screen.FromPoint(Cursor.Position).WorkingArea; }
+            catch { wa = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.WorkingArea : new Rectangle(0, 0, 1280, 760); }
+            int maxW = Math.Max(480, wa.Width - 28);
+            int maxH = Math.Max(360, wa.Height - 44);
+            int sw = prefAlreadyScaled ? prefW : S(prefW);
+            int sh = prefAlreadyScaled ? prefH : S(prefH);
+            int smw = S(minW);
+            int smh = S(minH);
+            int finalMinW = Math.Min(smw, maxW);
+            int finalMinH = Math.Min(smh, maxH);
+            int finalW = Math.Max(finalMinW, Math.Min(sw, maxW));
+            int finalH = Math.Max(finalMinH, Math.Min(sh, maxH));
+            f.MinimumSize = new Size(finalMinW, finalMinH);
+            f.ClientSize = new Size(finalW, finalH);
+        }
 
         [DllImport("dwmapi.dll")]
         static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);

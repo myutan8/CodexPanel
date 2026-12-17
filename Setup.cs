@@ -112,6 +112,7 @@ namespace CodexPanelSetup
             string gpt2faDir = Path.Combine(helperDir, "gpt2fa");
             Directory.CreateDirectory(gpt2faDir);
             Extract("helper_main", Path.Combine(helperDir, "codexpanel_helper.py"));
+            Extract("helper_browser_oauth", Path.Combine(helperDir, "browser_oauth.py"));
             Extract("helper_gpt2fa_init", Path.Combine(gpt2faDir, "__init__.py"));
             Extract("helper_gpt2fa_fingerprint", Path.Combine(gpt2faDir, "fingerprint.py"));
             Extract("helper_gpt2fa_sentinel", Path.Combine(gpt2faDir, "sentinel.py"));
@@ -202,7 +203,7 @@ namespace CodexPanelSetup
             t.InvokeMember("TargetPath", BindingFlags.SetProperty, null, lnk, new object[] { target });
             t.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, lnk, new object[] { workDir });
             t.InvokeMember("IconLocation", BindingFlags.SetProperty, null, lnk, new object[] { target + ",0" });
-            t.InvokeMember("Description", BindingFlags.SetProperty, null, lnk, new object[] { "Codex 账号面板（防封直连 · 额度 · AT/2FA）" });
+            t.InvokeMember("Description", BindingFlags.SetProperty, null, lnk, new object[] { "Codex 账号面板（多账号切换 · 额度 · AT/2FA）" });
             t.InvokeMember("Save", BindingFlags.InvokeMethod, null, lnk, null);
         }
 
@@ -321,7 +322,7 @@ namespace CodexPanelSetup
             });
             hero.Controls.Add(new Label
             {
-                Text = "本地防封防降智切号 · 5h/周额度监控 · 离线 2FA 验证码 · 批量提取 AT 与在线换绑 2FA\n" +
+                Text = "本地多账号切换 · 5h/周额度监控 · 离线 2FA 验证码 · 批量提取 AT 与在线换绑 2FA\n" +
                        "用户目录免管理员安装，绝不改写 Codex 配置与当前登录态。",
                 ForeColor = C_DIM,
                 BackColor = Color.Transparent,

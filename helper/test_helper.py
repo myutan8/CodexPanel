@@ -429,6 +429,124 @@ def main():
                     check("全接口网络失败时 PoW 测智返回 ok=False 而非满血纯净", pi.get("ok") is False and pi.get("verdict") == "error", str(pi))
                 finally:
                     _cffi_req.get, _cffi_req.post = orig_get, orig_post
+
+                # browser_oauth 工具函数与 do_codex_oauth_browser（Mock，不弹真窗）
+                import browser_oauth as bo
+                p_arg, p_u, p_p = bo._parse_proxy_for_browser("socks5h://user%401:pa%23ss@127.0.0.1:7890")
+                check("browser_oauth 代理拆分支持 socks5h 与账号密码解码",
+                      p_arg == "socks5://127.0.0.1:7890" and p_u == "user@1" and p_p == "pa#ss",
+                      f"{p_arg} {p_u} {p_p}")
+                check("browser_oauth 识别明确密码错误",
+                      "密码" in bo._is_fatal_auth_error(["Wrong email or password"], ""), "fatal err")
+                check("browser_oauth 定位本机 Edge 或 Chrome",
+                      bool(bo.find_browser_exe("edge")[0]), str(bo.find_browser_exe("edge")))
+
+                orig_run_bo = bo.run_browser_oauth_single
+                try:
+                    def _fake_browser_oauth(**kw):
+                        if kw.get("stage_cb"):
+                            kw["stage_cb"]("模拟 Edge 无痕完成")
+                        # 实际调用传入的 pkce_pair_fn 与 totp_code_fn，确保无未导入符号
+                        v, ch, st = kw["pkce_pair_fn"]()
+                        code6 = kw["totp_code_fn"](kw["totp_secret"])
+                        assert len(v) > 20 and len(ch) > 20 and len(st) > 10 and len(code6) == 6 and code6.isdigit()
+                        return {
+                            "access_token": "eyJ.at.browser",
+                            "id_token": "eyJ.id.browser",
+                            "refresh_token": "rt_browser_1",
+                            "account_id": "acct_browser_1",
+                            "email": kw["email"],
+                            "plan": "plus",
+                        }
+                    bo.run_browser_oauth_single = _fake_browser_oauth
+                    h.probe_usage_and_subscription = lambda at, acct_id, **kw: {
+                        "ok": True, "plan": "plus", "subscription_until": "2027-01-01",
+                        "five_hour_used": 12.0, "five_hour_resets_at": "2026-12-17 15:00",
+                        "weekly_used": 5.0, "weekly_resets_at": "2026-12-23 00:00",
+                        "auth_status": "ok", "auth_detail": "",
+                    }
+                    ev_bo = run_capture(h.do_codex_oauth_browser, {
+                        "op": "codex_oauth_browser",
+                        "options": {"browser": "edge", "delay_min": 0, "delay_max": 0},
+                        "accounts": [{"email": "edge@example.com", "password": "pw", "totp_secret": "JBSWY3DPEHPK3PXP"}],
+                    })
+                    bo_res = [e for e in ev_bo if e.get("type") == "result"]
+                    check("do_codex_oauth_browser 产出完整三件套 Token 与配额",
+                          len(bo_res) == 1 and bo_res[0].get("ok") is True
+                          and bo_res[0].get("op") == "codex_oauth_browser"
+                          and bo_res[0].get("refresh_token") == "rt_browser_1"
+                          and bo_res[0].get("five_hour_used") == 12.0,
+                          f"res={bo_res}")
+
+                    # 测试 do_extract_browser 与 do_rebind_browser（Mock）
+                    orig_ext_bo = bo.run_browser_extract_at_single
+                    orig_reb_bo = bo.run_browser_rebind_2fa_single
+                    try:
+                        def _fake_ext_bo(**kw):
+                            code6 = kw["totp_code_fn"](kw["totp_secret"])
+                            assert len(code6) == 6 and code6.isdigit()
+                            return {"access_token": "eyJ.at.web", "session_token": "st_web", "plan": "plus", "expires": "2027-01-01"}
+                        def _fake_reb_bo(**kw):
+                            code6 = kw["totp_code_fn"](kw["totp_secret"])
+                            assert len(code6) == 6 and code6.isdigit()
+                            if kw.get("on_enrolled"): kw["on_enrolled"]("NEWSEC2222222222")
+                            if kw.get("on_activated"): kw["on_activated"]("NEWSEC2222222222")
+                            return {
+                                "ok": True, "rebind_ok": True, "verified_via_mfa_info": True,
+                                "new_totp_secret": "NEWSEC2222222222", "old_factor_ids": ["f1"],
+                                "conversations_cleared": 2, "logged_out_devices": 1,
+                                "plan": "plus", "session_cleared": True, "elapsed_seconds": 9.5,
+                            }
+                        bo.run_browser_extract_at_single = _fake_ext_bo
+                        bo.run_browser_rebind_2fa_single = _fake_reb_bo
+                        ev_eb = run_capture(h.do_extract_browser, {
+                            "op": "extract_at_browser",
+                            "options": {"browser": "edge", "delay_min": 0, "delay_max": 0},
+                            "accounts": [{"email": "eb@example.com", "password": "pw", "totp_secret": "JBSWY3DPEHPK3PXP"}],
+                        })
+                        eb_res = [e for e in ev_eb if e.get("type") == "result"]
+                        check("do_extract_browser 正常提取 AT 与套餐",
+                              len(eb_res) == 1 and eb_res[0].get("ok") is True
+                              and eb_res[0].get("op") == "extract_at_browser"
+                              and eb_res[0].get("access_token") == "eyJ.at.web",
+                              f"res={eb_res}")
+                        ev_rb = run_capture(h.do_rebind_browser, {
+                            "op": "rebind_2fa_browser",
+                            "options": {"browser": "edge", "delay_min": 0, "delay_max": 0},
+                            "accounts": [{"email": "rb@example.com", "password": "pw", "totp_secret": "JBSWY3DPEHPK3PXP"}],
+                        })
+                        rb_types = [e.get("type") for e in ev_rb]
+                        rb_res = [e for e in ev_rb if e.get("type") == "result"]
+                        check("do_rebind_browser 依次发出 enrolled/activated/result 并输出最新 2FA 行",
+                              "enrolled" in rb_types and "activated" in rb_types
+                              and rb_types.index("enrolled") < rb_types.index("activated")
+                              and len(rb_res) == 1 and rb_res[0].get("rebind_ok") is True
+                              and rb_res[0].get("line") == "rb@example.com----pw----NEWSEC2222222222",
+                              f"types={rb_types} res={rb_res}")
+                    finally:
+                        bo.run_browser_extract_at_single = orig_ext_bo
+                        bo.run_browser_rebind_2fa_single = orig_reb_bo
+
+                    # 测试换绑 2FA 前踢出其他设备：绝不踢出 is_current_device=True
+                    revoked_sids = []
+                    class _FakeSessClient:
+                        def sessions(self):
+                            return {"devices": [
+                                {"session_id": "cur_1", "is_current_device": True, "display_name": "Me"},
+                                {"session_id": "oth_1", "is_current_device": False, "display_name": "Other1"},
+                                {"session_id": "oth_2", "is_current_device": False, "display_name": "Other2"},
+                            ]}
+                        def call(self, method, url, body=None, **kw):
+                            if method == "DELETE" and body and body.get("session_id"):
+                                revoked_sids.append(body["session_id"])
+                                return 200, {"ok": True}
+                            return 405, {}
+                    kicked = bo._revoke_other_devices_before_rebind(_FakeSessClient())
+                    check("换绑前踢出其他设备仅踢非当前设备（不踢自己）",
+                          kicked == 2 and revoked_sids == ["oth_1", "oth_2"] and "cur_1" not in revoked_sids,
+                          f"kicked={kicked} sids={revoked_sids}")
+                finally:
+                    bo.run_browser_oauth_single = orig_run_bo
             finally:
                 h.probe_account_intelligence = orig_intel
                 h._send_codex_ping = orig_ping

@@ -29,8 +29,9 @@ namespace CodexPanel
         bool _exampleExpanded;
         ModernButton _btnParseImport;
 
-        // Tab 1: 账号密码 + 2FA 协议批量导入
+        // Tab 1: 账号密码 + 2FA 批量导入（Edge/Chrome 无痕自动填表 或 协议通道）
         TextBox _txtPwdLines;
+        DarkDropdown _cmbPwdMode;
         ModernInputBox _txtPwdProxy;
         DarkDropdown _cmbPwdLocale;
         DarkStepper _numMinDelay;
@@ -64,8 +65,7 @@ namespace CodexPanel
             _onAccountsUpdated = onAccountsUpdated;
 
             Text = "导入账号 · 支持多格式 / 账号密码 2FA / OAuth 无痕授权";
-            ClientSize = Theme.Sz(820, 670);
-            MinimumSize = Theme.Sz(720, 560);
+            Theme.ApplyResponsiveWindowBounds(this, 820, 670, 680, 520);
             StartPosition = FormStartPosition.CenterParent;
             BackColor = Theme.BgCanvas;
             ForeColor = Theme.TextPrimary;
@@ -94,7 +94,7 @@ namespace CodexPanel
         {
             var head = Theme.CreateDialogHeader(
                 "导入账号中心",
-                "支持多格式授权文件秒导、账号密码 + 2FA 协议批量登录与无痕浏览器 OAuth 授权",
+                "支持多格式授权文件秒导、账号密码 + 2FA（Edge 无痕自动填表 / 协议）与无痕浏览器 OAuth 授权",
                 null);
 
             var root = new TableLayoutPanel
@@ -123,7 +123,7 @@ namespace CodexPanel
             };
             _tabPaste = new ModernButton("粘贴 / 文件导入", ButtonVariant.Secondary, 138) { CornerRadius = 7, Height = Theme.S(32), Margin = Theme.Pad(0, 0, 8, 0) };
             _tabPassword = new ModernButton("账号密码 + 2FA 批量导入", ButtonVariant.Secondary, 186) { CornerRadius = 7, Height = Theme.S(32), Margin = Theme.Pad(0, 0, 8, 0) };
-            _tabOAuth = new ModernButton("OAuth 授权（无痕浏览器）", ButtonVariant.GradientOAuth, 206) { CornerRadius = 7, Height = Theme.S(32), Margin = new Padding(0) };
+            _tabOAuth = new ModernButton("浏览器单个 OAuth 授权", ButtonVariant.Secondary, 206) { CornerRadius = 7, Height = Theme.S(32), Margin = new Padding(0) };
 
             _tabPaste.Click += delegate { SwitchTab(0); };
             _tabPassword.Click += delegate { SwitchTab(1); };
@@ -287,7 +287,7 @@ namespace CodexPanel
             return p;
         }
 
-        // ────────────────────────────── Tab 1: 账号密码 + 2FA 批量协议导入 ──────────────────────────────
+        // ────────────────────────────── Tab 1: 账号密码 + 2FA 批量导入 ──────────────────────────────
 
         Panel BuildPasswordTab()
         {
@@ -295,18 +295,19 @@ namespace CodexPanel
             {
                 Dock = DockStyle.Fill,
                 ColumnCount = 1,
-                RowCount = 4,
+                RowCount = 5,
                 BackColor = Theme.BgCanvas
             };
             p.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             p.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             p.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            p.RowStyles.Add(new RowStyle(SizeType.Absolute, Theme.S(42)));
+            p.RowStyles.Add(new RowStyle(SizeType.Absolute, Theme.S(36)));
+            p.RowStyles.Add(new RowStyle(SizeType.Absolute, Theme.S(36)));
             p.RowStyles.Add(new RowStyle(SizeType.Absolute, Theme.S(42)));
 
             p.Controls.Add(new Label
             {
-                Text = "每行一条：邮箱----密码----2FA（兼容 : / | / Tab 与 otpauth://）· 直连官方 Codex PKCE OAuth 生成完整可切号 auth.json 并获取 5h/7d 配额与 Plus 到期时间",
+                Text = "每行一条：邮箱----密码----2FA（兼容 : / | / Tab 与 otpauth://）· 默认启动本机 Edge 无痕窗口自动填表完成官方 OAuth 授权，逐号独立隔离并自动获取配额与到期时间",
                 ForeColor = Theme.TextSecondary,
                 Font = Theme.FTiny,
                 AutoSize = true,
@@ -325,29 +326,47 @@ namespace CodexPanel
                 Font = Theme.FMonoSmall
             };
             var shell = Theme.WrapRoundedBox(_txtPwdLines, Theme.BgInput, Theme.BorderStrong, 9, Theme.Pad(10, 8, 8, 8));
-            shell.Margin = Theme.Pad(0, 0, 0, 8);
+            shell.Margin = Theme.Pad(0, 0, 0, 6);
             p.Controls.Add(shell, 0, 1);
 
-            // 防封参数条
-            var cfg = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, BackColor = Theme.BgCanvas, Padding = Theme.Pad(0, 4, 0, 0) };
-            cfg.Controls.Add(new Label { Text = "代理", ForeColor = Theme.TextSecondary, Font = Theme.FTiny, AutoSize = true, Margin = Theme.Pad(0, 7, 4, 0) });
-            _txtPwdProxy = new ModernInputBox { Text = _svc.Settings.DefaultProxy ?? "", Placeholder = "留空跟随系统代理", Size = Theme.Sz(190, 28), Margin = Theme.Pad(0, 0, 10, 0) };
-            cfg.Controls.Add(_txtPwdProxy);
+            // 参数条第 1 行：导入方式 + 代理
+            var cfg1 = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, BackColor = Theme.BgCanvas, Padding = Theme.Pad(0, 2, 0, 0) };
+            cfg1.Controls.Add(new Label { Text = "方式", ForeColor = Theme.Emerald, Font = Theme.FSmallBold, AutoSize = true, Margin = Theme.Pad(0, 5, 5, 0) });
+            _cmbPwdMode = new DarkDropdown { Size = Theme.Sz(262, 28), Font = Theme.FSmallBold, AccentColor = Theme.Emerald, Margin = Theme.Pad(0, 0, 14, 0) };
+            _cmbPwdMode.SetItems(new[]
+            {
+                "Edge 无痕自动填表 OAuth（推荐 · 更稳）",
+                "Chrome 无痕自动填表 OAuth（更稳）",
+                "协议通道（无界面 · 极速）"
+            }, 0);
+            _cmbPwdMode.SelectedIndexChanged += delegate
+            {
+                _cmbPwdMode.AccentColor = _cmbPwdMode.SelectedIndex == 2 ? Theme.Sky : Theme.Emerald;
+            };
+            cfg1.Controls.Add(_cmbPwdMode);
 
-            cfg.Controls.Add(new Label { Text = "指纹", ForeColor = Theme.TextSecondary, Font = Theme.FTiny, AutoSize = true, Margin = Theme.Pad(0, 7, 4, 0) });
-            _cmbPwdLocale = new DarkDropdown { Size = Theme.Sz(120, 28), Font = Theme.FTiny, Margin = Theme.Pad(0, 0, 10, 0) };
+            cfg1.Controls.Add(new Label { Text = "代理", ForeColor = Theme.TextSecondary, Font = Theme.FTiny, AutoSize = true, Margin = Theme.Pad(0, 7, 4, 0) });
+            _txtPwdProxy = new ModernInputBox { Text = _svc.Settings.DefaultProxy ?? "", Placeholder = "留空跟随系统代理", Size = Theme.Sz(230, 28), Margin = new Padding(0) };
+            cfg1.Controls.Add(_txtPwdProxy);
+            p.Controls.Add(cfg1, 0, 2);
+
+            // 参数条第 2 行：指纹 + 间隔 + 验证提示
+            var cfg2 = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, BackColor = Theme.BgCanvas, Padding = Theme.Pad(0, 2, 0, 0) };
+            cfg2.Controls.Add(new Label { Text = "指纹", ForeColor = Theme.TextSecondary, Font = Theme.FTiny, AutoSize = true, Margin = Theme.Pad(0, 7, 4, 0) });
+            _cmbPwdLocale = new DarkDropdown { Size = Theme.Sz(122, 28), Font = Theme.FTiny, Margin = Theme.Pad(0, 0, 12, 0) };
             _cmbPwdLocale.SetItems(new[] { "自动（跟代理）", "us", "jp", "sg", "gb", "de", "tw", "hk" }, 0);
             if (!string.IsNullOrEmpty(_svc.Settings.DefaultLocale) && !string.Equals(_svc.Settings.DefaultLocale, "auto", StringComparison.OrdinalIgnoreCase))
                 _cmbPwdLocale.SelectByValue(_svc.Settings.DefaultLocale);
-            cfg.Controls.Add(_cmbPwdLocale);
+            cfg2.Controls.Add(_cmbPwdLocale);
 
-            cfg.Controls.Add(new Label { Text = "请求间隔(秒)", ForeColor = Theme.TextSecondary, Font = Theme.FTiny, AutoSize = true, Margin = Theme.Pad(0, 7, 4, 0) });
+            cfg2.Controls.Add(new Label { Text = "请求间隔(秒)", ForeColor = Theme.TextSecondary, Font = Theme.FTiny, AutoSize = true, Margin = Theme.Pad(0, 7, 4, 0) });
             _numMinDelay = new DarkStepper(0, 60, (int)Math.Round(_svc.Settings.DelayMinSeconds), 1) { Size = Theme.Sz(66, 28), Margin = Theme.Pad(0, 0, 3, 0) };
-            _numMaxDelay = new DarkStepper(0, 120, (int)Math.Round(_svc.Settings.DelayMaxSeconds), 1) { Size = Theme.Sz(66, 28), Margin = new Padding(0) };
-            cfg.Controls.Add(_numMinDelay);
-            cfg.Controls.Add(new Label { Text = "~", ForeColor = Theme.TextMuted, AutoSize = true, Margin = Theme.Pad(0, 7, 3, 0) });
-            cfg.Controls.Add(_numMaxDelay);
-            p.Controls.Add(cfg, 0, 2);
+            _numMaxDelay = new DarkStepper(0, 120, (int)Math.Round(_svc.Settings.DelayMaxSeconds), 1) { Size = Theme.Sz(66, 28), Margin = Theme.Pad(0, 0, 12, 0) };
+            cfg2.Controls.Add(_numMinDelay);
+            cfg2.Controls.Add(new Label { Text = "~", ForeColor = Theme.TextMuted, AutoSize = true, Margin = Theme.Pad(0, 7, 3, 0) });
+            cfg2.Controls.Add(_numMaxDelay);
+            cfg2.Controls.Add(new Label { Text = "遇人机/手机验证将暂停，手动完成后自动继续", ForeColor = Theme.TextMuted, Font = Theme.FTiny, AutoSize = true, Margin = Theme.Pad(0, 7, 0, 0) });
+            p.Controls.Add(cfg2, 0, 3);
 
             var bar = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, BackColor = Theme.BgCanvas, Padding = Theme.Pad(0, 4, 0, 0) };
             _btnStopBatch = new ModernButton("停止", ButtonVariant.Danger, 72) { CornerRadius = 8, Height = Theme.S(34), Enabled = false, Margin = Theme.Pad(8, 0, 0, 0) };
@@ -363,8 +382,16 @@ namespace CodexPanel
             bar.Controls.Add(_btnStopBatch);
             bar.Controls.Add(_btnRunBatch);
             bar.Controls.Add(btnLoadTxt);
-            p.Controls.Add(bar, 0, 3);
+            p.Controls.Add(bar, 0, 4);
             return p;
+        }
+
+        string SelectedPasswordBrowserMode()
+        {
+            if (_cmbPwdMode == null) return "edge";
+            if (_cmbPwdMode.SelectedIndex == 1) return "chrome";
+            if (_cmbPwdMode.SelectedIndex == 2) return "protocol";
+            return "edge";
         }
 
         // ────────────────────────────── Tab 2: OAuth 无痕浏览器授权 ──────────────────────────────
@@ -478,7 +505,7 @@ namespace CodexPanel
             _paneOAuth.Visible = idx == 2;
             _tabPaste.Variant = idx == 0 ? ButtonVariant.Blue : ButtonVariant.Secondary;
             _tabPassword.Variant = idx == 1 ? ButtonVariant.Blue : ButtonVariant.Secondary;
-            _tabOAuth.Variant = ButtonVariant.GradientOAuth;
+            _tabOAuth.Variant = idx == 2 ? ButtonVariant.GradientOAuth : ButtonVariant.Secondary;
         }
 
         // ────────────────────────────── Tab 0 逻辑 ──────────────────────────────
@@ -533,7 +560,7 @@ namespace CodexPanel
             else if (pwdAccs.Count > 0)
             {
                 RunCodexOAuthBatch(pwdAccs, _svc.Settings.DefaultProxy ?? "", _svc.Settings.DefaultLocale ?? "auto",
-                    _svc.Settings.DelayMinSeconds, _svc.Settings.DelayMaxSeconds);
+                    _svc.Settings.DelayMinSeconds, _svc.Settings.DelayMaxSeconds, SelectedPasswordBrowserMode());
             }
             else if (okFull + okAt > 0)
             {
@@ -579,7 +606,7 @@ namespace CodexPanel
             if (accs.Count == 0) { AppendLog("没有可导入的有效账号行（需 邮箱----密码----2FA）"); return; }
             if (bad > 0) AppendLog("已忽略 " + bad + " 条格式异常行");
             string localeSel = _cmbPwdLocale.SelectedIndex <= 0 ? "auto" : (_cmbPwdLocale.SelectedText ?? "auto");
-            RunCodexOAuthBatch(accs, _txtPwdProxy.Text.Trim(), localeSel, _numMinDelay.Value, Math.Max(_numMinDelay.Value, _numMaxDelay.Value));
+            RunCodexOAuthBatch(accs, _txtPwdProxy.Text.Trim(), localeSel, _numMinDelay.Value, Math.Max(_numMinDelay.Value, _numMaxDelay.Value), SelectedPasswordBrowserMode());
         }
 
         void RunRefreshTokenExchange(List<string> refreshTokens)
@@ -606,8 +633,17 @@ namespace CodexPanel
             StartHelperBatch("exchange_refresh_token", req, refreshTokens.Count);
         }
 
-        void RunCodexOAuthBatch(List<LoginAccount> accs, string proxy, string locale, double dmin, double dmax)
+        void RunCodexOAuthBatch(List<LoginAccount> accs, string proxy, string locale, double dmin, double dmax, string browserMode)
         {
+            bool useBrowser = string.Equals(browserMode, "edge", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(browserMode, "chrome", StringComparison.OrdinalIgnoreCase);
+            if (useBrowser)
+            {
+                // 释放本对话框可能占用的 1455 回调端口，供无痕浏览器 OAuth 回调监听使用
+                CloseOAuthSession();
+                AppendLog("将逐个启动 " + (string.Equals(browserMode, "chrome", StringComparison.OrdinalIgnoreCase) ? "Chrome 无痕" : "Edge InPrivate") + " 窗口自动填表并等待官方 OAuth 回调…");
+            }
+
             // 自动将通过账号密码 + 2FA 导入的凭据同步留底到「提AT/改2fa」，避免后续导出密码/2FA 或重新授权时缺失
             try
             {
@@ -630,8 +666,9 @@ namespace CodexPanel
                 if (!string.IsNullOrEmpty(a.Proxy)) d["proxy"] = a.Proxy;
                 list.Add(d);
             }
+            string op = useBrowser ? "codex_oauth_browser" : "codex_oauth_login";
             var req = new Dictionary<string, object>();
-            req["op"] = "codex_oauth_login";
+            req["op"] = op;
             req["accounts"] = list;
             req["proxy"] = proxy ?? "";
             req["use_system_proxy"] = _svc.Settings.UseSystemProxy;
@@ -642,10 +679,11 @@ namespace CodexPanel
             opts["timeout"] = _svc.Settings.RequestTimeoutSeconds;
             opts["circuit_breaker_limit"] = _svc.Settings.CircuitBreakerLimit;
             opts["workers"] = Math.Max(1, Math.Min(64, _svc.Settings.Workers));
+            if (useBrowser) opts["browser"] = browserMode.ToLowerInvariant();
             var pool = GetProxyPool();
             if (pool.Count > 0) opts["proxy_pool"] = pool;
             req["options"] = opts;
-            StartHelperBatch("codex_oauth_login", req, accs.Count);
+            StartHelperBatch(op, req, accs.Count);
         }
 
         List<string> GetProxyPool()
@@ -736,7 +774,7 @@ namespace CodexPanel
                                         CodexService.Str(ev, "subscription_until") ?? "",
                                         CodexService.Str(ev, "auth_status") ?? (poolOnly ? "at_only" : "ok"),
                                         CodexService.Str(ev, "auth_detail") ?? "");
-                                    if (op == "codex_oauth_login" && !string.IsNullOrEmpty(em) && !string.IsNullOrEmpty(at))
+                                    if ((op == "codex_oauth_login" || op == "codex_oauth_browser") && !string.IsNullOrEmpty(em) && !string.IsNullOrEmpty(at))
                                     {
                                         try
                                         {

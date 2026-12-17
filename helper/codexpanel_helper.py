@@ -782,6 +782,56 @@ def login_codex_oauth_with_password(
     }
 
 
+def exchange_oauth_code(auth_code: str, verifier: str, proxy: str = "", timeout: float = 35.0) -> dict:
+    """用 OAuth 回调授权码 + PKCE verifier 向官方 oauth/token 换取完整三件套 Token。"""
+    from curl_cffi import requests as cffi_requests
+
+    proxies = {"http": proxy, "https": proxy} if proxy else None
+    tok_resp = cffi_requests.post(
+        CODEX_TOKEN_URL,
+        data={
+            "grant_type": "authorization_code",
+            "client_id": CODEX_CLIENT_ID,
+            "code": str(auth_code or "").strip(),
+            "redirect_uri": CODEX_REDIRECT_URI,
+            "code_verifier": str(verifier or "").strip(),
+        },
+        headers={"Accept": "application/json", "Content-Type": "application/x-www-form-urlencoded"},
+        proxies=proxies,
+        impersonate="chrome136",
+        timeout=timeout,
+    )
+    if tok_resp.status_code != 200:
+        err_msg = f"oauth/token 换取失败 (HTTP {tok_resp.status_code})"
+        try:
+            j = tok_resp.json()
+            ed = j.get("error_description") or j.get("error")
+            if ed:
+                err_msg = f"{err_msg}: {ed}"
+        except Exception:
+            pass
+        err = RuntimeError(err_msg)
+        err.code = "token_exchange_failed" if tok_resp.status_code != 429 else "rate_limit"
+        raise err
+    tok_data = tok_resp.json()
+    at = str(tok_data.get("access_token") or "").strip()
+    idt = str(tok_data.get("id_token") or "").strip()
+    rt = str(tok_data.get("refresh_token") or "").strip()
+    if not at or not idt or not rt:
+        err = RuntimeError("oauth/token 返回不完整（缺少 id_token 或 refresh_token）")
+        err.code = "token_incomplete"
+        raise err
+    meta = _extract_token_meta(at, idt)
+    return {
+        "access_token": at,
+        "id_token": idt,
+        "refresh_token": rt,
+        "account_id": meta["account_id"],
+        "email": meta["email"],
+        "plan": meta["plan"],
+    }
+
+
 def do_check_env() -> int:
     py_ver = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
     curl_ver = ""
@@ -1105,6 +1155,256 @@ def do_codex_oauth_login(req: dict) -> int:
                   "reason": "连续触发频控/风控信号，已自动熔断保护剩余账号"})
             break
     return ok_count
+
+
+def do_codex_oauth_browser(req: dict) -> int:
+    """使用本机 Edge InPrivate / Chrome 无痕窗口自动填表完成 Codex OAuth 批量导入（串行，独占 1455 回调端口）。"""
+    import browser_oauth
+    from gpt2fa.protocol_login import _safe_totp_code
+
+    accounts = req.get("accounts") or []
+    default_proxy = _request_proxy(req)
+    _, delay_min, delay_max, timeout, _, cb_limit, proxy_pool = _parse_batch_options(req)
+    opts = req.get("options") if isinstance(req.get("options"), dict) else {}
+    browser_pref = str(opts.get("browser") or "edge").strip().lower()
+    if browser_pref not in ("edge", "chrome"):
+        browser_pref = "edge"
+    # 可见浏览器需要更充裕的等待时间（含用户手动完成验证的缓冲）
+    browser_timeout = max(120.0, float(opts.get("browser_timeout") or 180.0))
+
+    total = len(accounts)
+    ok_count = 0
+    consec_risk = 0
+
+    for index, account in enumerate(accounts):
+        email = str(account.get("email") or "").strip()
+        password = str(account.get("password") or "")
+        secret = str(account.get("totp_secret") or "").strip()
+        _wait_jitter(index, email, delay_min, delay_max)
+        proxy = _pick_proxy(account, default_proxy, proxy_pool, index)
+
+        emit({"type": "progress", "index": index, "total": total, "email": email,
+              "stage": f"准备启动 {'Edge' if browser_pref == 'edge' else 'Chrome'} 无痕窗口"})
+
+        def on_stage(name, _i=index, _em=email):
+            emit({"type": "stage", "index": _i, "email": _em, "stage": str(name)})
+
+        result = {"type": "result", "index": index, "op": "codex_oauth_browser", "email": email}
+        try:
+            toks = browser_oauth.run_browser_oauth_single(
+                email=email,
+                password=password,
+                totp_secret=secret,
+                browser_pref=browser_pref,
+                proxy=proxy,
+                timeout_total=browser_timeout,
+                pkce_pair_fn=_pkce_pair,
+                totp_code_fn=lambda s: _safe_totp_code(s, min_remaining=5),
+                exchange_code_fn=exchange_oauth_code,
+                stage_cb=on_stage,
+                log_cb=_emit_log(index, email),
+            )
+            on_stage("探测配额与套餐")
+            probe = probe_usage_and_subscription(
+                toks["access_token"],
+                toks["account_id"],
+                proxy=proxy,
+                timeout=min(25.0, max(15.0, timeout)),
+                log=_emit_log(index, email),
+            )
+            result.update({
+                "ok": True,
+                "access_token": toks["access_token"],
+                "id_token": toks["id_token"],
+                "refresh_token": toks["refresh_token"],
+                "account_id": toks["account_id"],
+                "email": toks.get("email") or email,
+                "plan": probe.get("plan") or toks.get("plan") or "",
+                "subscription_until": probe.get("subscription_until") or "",
+                "five_hour_used": probe.get("five_hour_used"),
+                "five_hour_resets_at": probe.get("five_hour_resets_at") or "",
+                "weekly_used": probe.get("weekly_used"),
+                "weekly_resets_at": probe.get("weekly_resets_at") or "",
+                "auth_status": probe.get("auth_status") or "ok",
+                "auth_detail": probe.get("auth_detail") or "",
+            })
+            consec_risk = 0
+        except Exception as exc:
+            err_msg = str(exc)
+            err_code = str(getattr(exc, "code", "") or type(exc).__name__)
+            result.update({"ok": False, "error": err_msg, "error_code": err_code})
+            consec_risk = consec_risk + 1 if is_risk_error(err_msg, err_code) else 0
+
+        if result.get("ok"):
+            ok_count += 1
+        emit(result)
+        if cb_limit > 0 and consec_risk >= cb_limit and index < total - 1:
+            emit({"type": "circuit_break", "consecutive": consec_risk, "remaining": total - index - 1,
+                  "reason": "连续触发频控/风控信号，已自动熔断保护剩余账号"})
+            break
+    return ok_count
+
+
+def do_extract_browser(req: dict) -> int:
+    """使用本机 Edge InPrivate / Chrome 无痕窗口模拟人工登录 chatgpt.com 并直接在浏览器内提取 AT。"""
+    import browser_oauth
+    from gpt2fa.protocol_login import _safe_totp_code
+
+    accounts = req.get("accounts") or []
+    default_proxy = _request_proxy(req)
+    _, delay_min, delay_max, _, _, cb_limit, proxy_pool = _parse_batch_options(req)
+    opts = req.get("options") if isinstance(req.get("options"), dict) else {}
+    browser_pref = str(opts.get("browser") or "edge").strip().lower()
+    if browser_pref not in ("edge", "chrome"):
+        browser_pref = "edge"
+    browser_timeout = max(120.0, float(opts.get("browser_timeout") or 180.0))
+
+    total = len(accounts)
+    ok_count = 0
+    consec_risk = 0
+
+    for index, account in enumerate(accounts):
+        email = str(account.get("email") or "").strip()
+        password = str(account.get("password") or "")
+        secret = str(account.get("totp_secret") or "").strip()
+        _wait_jitter(index, email, delay_min, delay_max)
+        proxy = _pick_proxy(account, default_proxy, proxy_pool, index)
+
+        emit({"type": "progress", "index": index, "total": total, "email": email,
+              "stage": f"准备启动 {'Edge' if browser_pref == 'edge' else 'Chrome'} 无痕提取 AT"})
+
+        def on_stage(name, _i=index, _em=email):
+            emit({"type": "stage", "index": _i, "email": _em, "stage": str(name)})
+
+        result = {"type": "result", "index": index, "op": "extract_at_browser", "email": email}
+        try:
+            data = browser_oauth.run_browser_extract_at_single(
+                email=email,
+                password=password,
+                totp_secret=secret,
+                browser_pref=browser_pref,
+                proxy=proxy,
+                timeout_total=browser_timeout,
+                totp_code_fn=lambda s: _safe_totp_code(s, min_remaining=5),
+                stage_cb=on_stage,
+                log_cb=_emit_log(index, email),
+            )
+            at = str(data.get("access_token") or "")
+            result.update({
+                "ok": bool(at),
+                "access_token": at,
+                "session_token": str(data.get("session_token") or ""),
+                "plan": str(data.get("plan") or ""),
+                "expires": str(data.get("expires") or ""),
+                "error": "" if at else "浏览器会话未返回 accessToken",
+            })
+            consec_risk = 0 if at else consec_risk
+        except Exception as exc:
+            err_msg = str(exc)
+            err_code = str(getattr(exc, "code", "") or type(exc).__name__)
+            result.update({"ok": False, "error": err_msg, "error_code": err_code})
+            consec_risk = consec_risk + 1 if is_risk_error(err_msg, err_code) else 0
+
+        if result.get("ok"):
+            ok_count += 1
+        emit(result)
+        if cb_limit > 0 and consec_risk >= cb_limit and index < total - 1:
+            emit({"type": "circuit_break", "consecutive": consec_risk, "remaining": total - index - 1,
+                  "reason": "连续触发频控/风控信号，已自动熔断保护剩余账号"})
+            break
+    return ok_count
+
+
+def do_rebind_browser(req: dict) -> int:
+    """使用本机 Edge InPrivate / Chrome 无痕窗口模拟人工登录并在浏览器内原子换绑 2FA。"""
+    import browser_oauth
+    from gpt2fa.protocol_login import _safe_totp_code
+
+    accounts = req.get("accounts") or []
+    default_proxy = _request_proxy(req)
+    _, delay_min, delay_max, _, _, cb_limit, proxy_pool = _parse_batch_options(req)
+    opts = req.get("options") if isinstance(req.get("options"), dict) else {}
+    browser_pref = str(opts.get("browser") or "edge").strip().lower()
+    if browser_pref not in ("edge", "chrome"):
+        browser_pref = "edge"
+    browser_timeout = max(120.0, float(opts.get("browser_timeout") or 180.0))
+    clear_chats = bool(opts.get("clear_chats", True))
+    logout_all = bool(opts.get("logout_all", True))
+    keep_session = bool(opts.get("keep_session", False))
+
+    total = len(accounts)
+    ok_count = 0
+    consec_risk = 0
+
+    for index, account in enumerate(accounts):
+        email = str(account.get("email") or "").strip()
+        password = str(account.get("password") or "")
+        secret = str(account.get("totp_secret") or "").strip()
+        _wait_jitter(index, email, delay_min, delay_max)
+        proxy = _pick_proxy(account, default_proxy, proxy_pool, index)
+
+        emit({"type": "progress", "index": index, "total": total, "email": email,
+              "stage": f"准备启动 {'Edge' if browser_pref == 'edge' else 'Chrome'} 无痕换绑 2FA"})
+
+        def on_stage(name, _i=index, _em=email):
+            emit({"type": "stage", "index": _i, "email": _em, "stage": str(name)})
+
+        def on_enrolled(new_sec, _i=index, _em=email):
+            emit({"type": "enrolled", "index": _i, "email": _em, "new_totp_secret": str(new_sec or "")})
+
+        def on_activated(new_sec, _i=index, _em=email):
+            emit({"type": "activated", "index": _i, "email": _em, "new_totp_secret": str(new_sec or "")})
+
+        out = browser_oauth.run_browser_rebind_2fa_single(
+            email=email,
+            password=password,
+            totp_secret=secret,
+            browser_pref=browser_pref,
+            proxy=proxy,
+            timeout_total=browser_timeout,
+            clear_chats=clear_chats,
+            logout_all=logout_all,
+            keep_session=keep_session,
+            totp_code_fn=lambda s: _safe_totp_code(s, min_remaining=5),
+            stage_cb=on_stage,
+            log_cb=_emit_log(index, email),
+            on_enrolled=on_enrolled,
+            on_activated=on_activated,
+        )
+        new_sec = str(out.get("new_totp_secret") or "").strip()
+        result = {
+            "type": "result",
+            "index": index,
+            "op": "rebind_2fa_browser",
+            "email": email,
+            "ok": bool(out.get("ok")),
+            "rebind_ok": bool(out.get("rebind_ok")),
+            "verified_via_mfa_info": bool(out.get("verified_via_mfa_info")),
+            "new_totp_secret": new_sec,
+            "line": f"{email}----{password}----{new_sec}" if new_sec else "",
+            "old_factor_ids": out.get("old_factor_ids") or [],
+            "conversations_cleared": int(out.get("conversations_cleared") or 0),
+            "logged_out_devices": int(out.get("logged_out_devices") or 0),
+            "plan": str(out.get("plan") or ""),
+            "access_token": str(out.get("access_token") or ""),
+            "session_token": str(out.get("session_token") or ""),
+            "session_cleared": bool(out.get("session_cleared")),
+            "elapsed_seconds": out.get("elapsed_seconds", 0.0),
+            "error": str(out.get("error") or ""),
+            "error_code": str(out.get("error_code") or ""),
+        }
+        if result["ok"]:
+            ok_count += 1
+            consec_risk = 0
+        else:
+            consec_risk = consec_risk + 1 if is_risk_error(result["error"], result["error_code"]) else 0
+        emit(result)
+        if cb_limit > 0 and consec_risk >= cb_limit and index < total - 1:
+            emit({"type": "circuit_break", "consecutive": consec_risk, "remaining": total - index - 1,
+                  "reason": "连续触发频控/风控信号，已自动熔断保护剩余账号"})
+            break
+    return ok_count
+
 
 
 def do_exchange_refresh(req: dict) -> int:
@@ -2210,10 +2510,16 @@ def main() -> int:
     emit({"type": "start", "op": op, "total": len(accounts)})
     if op == "extract_at":
         ok_count = do_extract(request)
+    elif op == "extract_at_browser":
+        ok_count = do_extract_browser(request)
     elif op == "rebind_2fa":
         ok_count = do_rebind(request)
+    elif op == "rebind_2fa_browser":
+        ok_count = do_rebind_browser(request)
     elif op == "codex_oauth_login":
         ok_count = do_codex_oauth_login(request)
+    elif op == "codex_oauth_browser":
+        ok_count = do_codex_oauth_browser(request)
     elif op == "exchange_refresh_token":
         ok_count = do_exchange_refresh(request)
     elif op == "fetch_quota":

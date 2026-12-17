@@ -33,6 +33,7 @@ namespace CodexPanel
         ModernInputBox _txtProxy;
         ModernInputBox _txtSearch;
         DarkDropdown _cmbFilter;
+        DarkDropdown _cmbExecMode;
         DarkDropdown _cmbLogoutMode;
         DarkDropdown _cmbLocale;
         DarkStepper _numDelayMin;
@@ -246,41 +247,43 @@ namespace CodexPanel
             rowA.Controls.Add(btnPool, 3, 0);
             rightInner.Controls.Add(rowA, 0, 0);
 
-            // Row B: 指纹（默认自动跟随代理出口）+ 随机间隔(秒)（宽裕排布，零裁切）
+            // Row B: 执行方式（协议通道 vs Edge/Chrome 模拟人工无痕）+ 指纹
             var rowB = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, BackColor = Theme.BgCard, Margin = new Padding(0), Padding = Theme.Pad(0, 3, 0, 0) };
-            rowB.Controls.Add(new Label { Text = "指纹", ForeColor = Theme.TextSecondary, Font = Theme.FTiny, AutoSize = true, Margin = Theme.Pad(0, 6, 6, 0) });
-            _cmbLocale = new DarkDropdown { Size = Theme.Sz(124, 27), Font = Theme.FTiny, Margin = Theme.Pad(0, 0, 14, 0) };
+            rowB.Controls.Add(new Label { Text = "执行方式", ForeColor = Theme.Emerald, Font = Theme.FSmallBold, AutoSize = true, Margin = Theme.Pad(0, 5, 6, 0) });
+            _cmbExecMode = new DarkDropdown { Size = Theme.Sz(222, 27), Font = Theme.FSmallBold, AccentColor = Theme.Emerald, Margin = Theme.Pad(0, 0, 12, 0) };
+            _cmbExecMode.SetItems(new[]
+            {
+                "Edge 无痕（模拟人工 · 更稳）",
+                "Chrome 无痕（模拟人工 · 更稳）",
+                "协议通道（无界面 · 高并发）"
+            }, 0);
+            _cmbExecMode.SelectedIndexChanged += delegate { UpdateExecModeHint(); };
+            rowB.Controls.Add(_cmbExecMode);
+
+            rowB.Controls.Add(new Label { Text = "指纹", ForeColor = Theme.TextSecondary, Font = Theme.FTiny, AutoSize = true, Margin = Theme.Pad(0, 6, 5, 0) });
+            _cmbLocale = new DarkDropdown { Size = Theme.Sz(116, 27), Font = Theme.FTiny, Margin = new Padding(0) };
             _cmbLocale.SetItems(new[] { "自动（跟代理）", "us", "jp", "sg", "gb", "de", "tw", "hk" }, 0);
             rowB.Controls.Add(_cmbLocale);
-
-            rowB.Controls.Add(new Label { Text = "随机间隔(秒)", ForeColor = Theme.TextSecondary, Font = Theme.FTiny, AutoSize = true, Margin = Theme.Pad(0, 6, 6, 0) });
-            _numDelayMin = new DarkStepper(0, 60, 3, 1) { Size = Theme.Sz(68, 27), Margin = Theme.Pad(0, 0, 4, 0) };
-            rowB.Controls.Add(_numDelayMin);
-            rowB.Controls.Add(new Label { Text = "~", ForeColor = Theme.TextMuted, Font = Theme.FTiny, AutoSize = true, Margin = Theme.Pad(0, 6, 4, 0) });
-            _numDelayMax = new DarkStepper(0, 120, 8, 1) { Size = Theme.Sz(68, 27), Margin = new Padding(0) };
-            rowB.Controls.Add(_numDelayMax);
             rightInner.Controls.Add(rowB, 0, 1);
 
-            // Row C: 并发数 + 风控熔断（并排宽裕展示，完整显示减号/数字/加号！）
-            var rowW = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 5, RowCount = 1, BackColor = Theme.BgCard, Margin = new Padding(0), Padding = Theme.Pad(0, 3, 0, 0) };
-            rowW.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            rowW.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            rowW.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            rowW.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            rowW.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            rowW.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-
-            rowW.Controls.Add(new Label { Text = "并发数", ForeColor = Theme.TextSecondary, Font = Theme.FTiny, AutoSize = true, Margin = Theme.Pad(0, 6, 6, 0) }, 0, 0);
-            _numWorkers = new DarkStepper(1, 64, 2, 1) { Size = Theme.Sz(76, 27), Margin = Theme.Pad(0, 0, 14, 0) };
+            // Row C: 并发数 + 熔断 + 随机间隔(秒)（宽裕排布，完整显示减号/数字/加号）
+            var rowW = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, BackColor = Theme.BgCard, Margin = new Padding(0), Padding = Theme.Pad(0, 3, 0, 0) };
+            rowW.Controls.Add(new Label { Text = "并发", ForeColor = Theme.TextSecondary, Font = Theme.FTiny, AutoSize = true, Margin = Theme.Pad(0, 6, 4, 0) });
+            _numWorkers = new DarkStepper(1, 64, 2, 1) { Size = Theme.Sz(70, 27), Margin = Theme.Pad(0, 0, 10, 0) };
             _numWorkers.ValueChanged += delegate { if (_svc != null) { _svc.Settings.Workers = _numWorkers.Value; _svc.SaveSettings(); } };
-            rowW.Controls.Add(_numWorkers, 1, 0);
+            rowW.Controls.Add(_numWorkers);
 
-            rowW.Controls.Add(new Label { Text = "风控熔断", ForeColor = Theme.TextSecondary, Font = Theme.FTiny, AutoSize = true, Margin = Theme.Pad(0, 6, 6, 0) }, 2, 0);
-            _numCircuit = new DarkStepper(0, 100, 6, 1) { Size = Theme.Sz(76, 27), Margin = Theme.Pad(0, 0, 10, 0) };
+            rowW.Controls.Add(new Label { Text = "熔断", ForeColor = Theme.TextSecondary, Font = Theme.FTiny, AutoSize = true, Margin = Theme.Pad(0, 6, 4, 0) });
+            _numCircuit = new DarkStepper(0, 100, 6, 1) { Size = Theme.Sz(70, 27), Margin = Theme.Pad(0, 0, 10, 0) };
             _numCircuit.ValueChanged += delegate { if (_svc != null) { _svc.Settings.CircuitBreakerLimit = _numCircuit.Value; _svc.SaveSettings(); } };
-            rowW.Controls.Add(_numCircuit, 3, 0);
+            rowW.Controls.Add(_numCircuit);
 
-            rowW.Controls.Add(new Label { Text = "点中间数字可自定义 · 熔断 0=关闭（默认 2 / 6）", ForeColor = Theme.TextMuted, Font = Theme.FTiny, Dock = DockStyle.Fill, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft, Margin = Theme.Pad(0, 0, 0, 2) }, 4, 0);
+            rowW.Controls.Add(new Label { Text = "间隔(秒)", ForeColor = Theme.TextSecondary, Font = Theme.FTiny, AutoSize = true, Margin = Theme.Pad(0, 6, 4, 0) });
+            _numDelayMin = new DarkStepper(0, 60, 3, 1) { Size = Theme.Sz(64, 27), Margin = Theme.Pad(0, 0, 3, 0) };
+            rowW.Controls.Add(_numDelayMin);
+            rowW.Controls.Add(new Label { Text = "~", ForeColor = Theme.TextMuted, Font = Theme.FTiny, AutoSize = true, Margin = Theme.Pad(0, 6, 3, 0) });
+            _numDelayMax = new DarkStepper(0, 120, 8, 1) { Size = Theme.Sz(64, 27), Margin = new Padding(0) };
+            rowW.Controls.Add(_numDelayMax);
             rightInner.Controls.Add(rowW, 0, 2);
 
             // Row D: 换绑选项
@@ -297,10 +300,10 @@ namespace CodexPanel
             rowC.Controls.Add(_cmbLogoutMode, 2, 0);
             rightInner.Controls.Add(rowC, 0, 3);
 
-            // Row E: 提示（自动省略不裁字）
+            // Row E: 提示（随执行方式动态更新）
             _lblProxyStatus = new Label
             {
-                Text = "防风控建议：多号批处理建议配置代理池轮换 + 3~8s 随机间隔（指纹自动跟随代理出口或系统）",
+                Text = "模拟人工模式：提取 AT / 导入切号 / 换绑 2FA 将逐号拉起独立 Edge 无痕窗口执行，遇人机验证暂停等待手动完成",
                 ForeColor = Theme.TextMuted,
                 Font = Theme.FTiny,
                 Dock = DockStyle.Fill,
@@ -342,11 +345,11 @@ namespace CodexPanel
 
             var barRight = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = false, BackColor = Theme.BgCanvas, Padding = new Padding(0), Margin = new Padding(0) };
             _btnExtract = new ModernButton("提取 AT", ButtonVariant.Primary, 72) { Height = Theme.S(32), Margin = Theme.Pad(0, 1, 5, 0) };
-            _btnExtract.Click += delegate { RunOp("extract_at", SelectedAccounts()); };
+            _btnExtract.Click += delegate { RunOp(ResolveOp("extract_at"), SelectedAccounts()); };
             _btnToCodex = new ModernButton("导入切号存档", ButtonVariant.Blue, 96) { Height = Theme.S(32), Margin = Theme.Pad(0, 1, 5, 0) };
-            _btnToCodex.Click += delegate { RunOp("codex_oauth_login", SelectedAccounts()); };
+            _btnToCodex.Click += delegate { RunOp(ResolveOp("codex_oauth_login"), SelectedAccounts()); };
             _btnRebind = new ModernButton("换绑 2FA", ButtonVariant.Amber, 76) { Height = Theme.S(32), Margin = Theme.Pad(0, 1, 5, 0) };
-            _btnRebind.Click += delegate { RunOp("rebind_2fa", SelectedAccounts()); };
+            _btnRebind.Click += delegate { RunOp(ResolveOp("rebind_2fa"), SelectedAccounts()); };
             _btnStop = new ModernButton("停止", ButtonVariant.Danger, 54) { Height = Theme.S(32), Margin = Theme.Pad(0, 1, 5, 0), Enabled = false, Visible = false };
             _btnStop.Click += delegate { StopHelper(); };
             _btnCopy = new ModernButton("复制 ▾", ButtonVariant.Secondary, 64) { Height = Theme.S(32), Margin = Theme.Pad(0, 1, 5, 0) };
@@ -401,17 +404,19 @@ namespace CodexPanel
             root.Controls.Add(progRow, 0, 3);
 
             // 5. 可自由拖动上下分隔栏：上方账号表格 + 下方加高终端日志抽屉
+            // 必须先设足够大的初始 Size，再设 Orientation / MinSize，避免高 DPI 下 WinForms 默认高度 100 触发 SplitterDistance 越界崩溃
             _mainSplit = new SplitContainer
             {
+                Size = new Size(Theme.S(960), Theme.S(520)),
                 Dock = DockStyle.Fill,
                 Orientation = Orientation.Horizontal,
                 BackColor = Theme.BgCanvas,
                 SplitterWidth = Theme.S(8),
                 FixedPanel = FixedPanel.Panel2,
-                Panel1MinSize = Theme.S(110),
-                Panel2MinSize = Theme.S(84),
                 Margin = new Padding(0)
             };
+            _mainSplit.Panel1MinSize = Theme.S(110);
+            _mainSplit.Panel2MinSize = Theme.S(84);
             _mainSplit.Panel1.BackColor = Theme.BgCanvas;
             _mainSplit.Panel2.BackColor = Theme.BgCanvas;
             _mainSplit.Paint += delegate(object s, PaintEventArgs e)
@@ -429,13 +434,17 @@ namespace CodexPanel
             bool splitInitDone = false;
             _mainSplit.Resize += delegate
             {
-                if (!splitInitDone && _mainSplit.Height > Theme.S(260))
+                int minTotal = _mainSplit.Panel1MinSize + _mainSplit.Panel2MinSize + _mainSplit.SplitterWidth + Theme.S(20);
+                if (!splitInitDone && _mainSplit.Height >= minTotal)
                 {
                     splitInitDone = true;
                     int desiredLogH = Math.Max(Theme.S(148), (int)(_mainSplit.Height * 0.36));
                     int dist = Math.Max(_mainSplit.Panel1MinSize, _mainSplit.Height - desiredLogH - _mainSplit.SplitterWidth);
                     int maxDist = _mainSplit.Height - _mainSplit.Panel2MinSize - _mainSplit.SplitterWidth;
-                    if (dist <= maxDist) _mainSplit.SplitterDistance = dist;
+                    if (dist >= _mainSplit.Panel1MinSize && dist <= maxDist)
+                    {
+                        try { _mainSplit.SplitterDistance = dist; } catch { }
+                    }
                 }
             };
 
@@ -498,9 +507,9 @@ namespace CodexPanel
             ctx.Items.Add("复制完整素材（邮箱----密码----最新2FA----AT）", null, delegate { CopyLines(true); });
             ctx.Items.Add(new ToolStripSeparator());
             ctx.Items.Add("编辑账号 / 专属代理…", null, delegate { var a = SelectedAccounts().FirstOrDefault(); if (a != null) EditAccount(a); });
-            ctx.Items.Add("提取选中账号 AT", null, delegate { RunOp("extract_at", SelectedAccounts()); });
-            ctx.Items.Add("一键登录并导入为 Codex 切号存档 (OAuth)", null, delegate { RunOp("codex_oauth_login", SelectedAccounts()); });
-            ctx.Items.Add("换绑选中账号 2FA", null, delegate { RunOp("rebind_2fa", SelectedAccounts()); });
+            ctx.Items.Add("提取选中账号 AT（跟随执行方式）", null, delegate { RunOp(ResolveOp("extract_at"), SelectedAccounts()); });
+            ctx.Items.Add("导入切号存档（跟随执行方式）", null, delegate { RunOp(ResolveOp("codex_oauth_login"), SelectedAccounts()); });
+            ctx.Items.Add("换绑选中账号 2FA（跟随执行方式）", null, delegate { RunOp(ResolveOp("rebind_2fa"), SelectedAccounts()); });
             ctx.Items.Add("打开导出中心（全格式 AT + 账号密码/新 2FA）…", null, delegate { OpenExportDialog(); });
             ctx.Items.Add(new ToolStripSeparator());
             ctx.Items.Add("移入回收站", null, delegate { DeleteSelected(); });
@@ -1415,7 +1424,38 @@ namespace CodexPanel
                 "查看换绑结果", delegate(Form ownerForm) { ShowRebindResultsDialog(ownerForm, null); });
         }
 
-        // ────────────────────────────── 执行协议助手（提取 AT / 换绑 2FA） ──────────────────────────────
+        // ────────────────────────────── 执行助手（提取 AT / 导入切号 / 换绑 2FA） ──────────────────────────────
+
+        string SelectedExecBrowserKind()
+        {
+            if (_cmbExecMode == null) return "edge";
+            if (_cmbExecMode.SelectedIndex == 1) return "chrome";
+            if (_cmbExecMode.SelectedIndex == 2) return "protocol";
+            return "edge";
+        }
+
+        string ResolveOp(string baseOp)
+        {
+            string mode = SelectedExecBrowserKind();
+            if (mode == "protocol") return baseOp;
+            if (baseOp == "extract_at") return "extract_at_browser";
+            if (baseOp == "codex_oauth_login") return "codex_oauth_browser";
+            if (baseOp == "rebind_2fa") return "rebind_2fa_browser";
+            return baseOp;
+        }
+
+        void UpdateExecModeHint()
+        {
+            string mode = SelectedExecBrowserKind();
+            if (_cmbExecMode != null)
+                _cmbExecMode.AccentColor = mode == "protocol" ? Theme.Sky : Theme.Emerald;
+            if (_lblProxyStatus == null) return;
+            _lblProxyStatus.ForeColor = Theme.TextMuted;
+            if (mode == "protocol")
+                _lblProxyStatus.Text = "协议通道模式：无界面高速并发（可点并发/熔断数字自定义）· 建议配置代理池与 3~8s 间隔";
+            else
+                _lblProxyStatus.Text = "模拟人工模式：提取 AT / 导入切号 / 换绑 2FA 将逐号拉起独立 " + (mode == "chrome" ? "Chrome" : "Edge") + " 无痕窗口执行，遇人机验证暂停等待手动完成";
+        }
 
         void RunOp(string op, List<LoginAccount> targets)
         {
@@ -1433,9 +1473,14 @@ namespace CodexPanel
             var usable = targets.Where(a => !string.IsNullOrEmpty(a.Email) && !string.IsNullOrEmpty(a.Password) && !string.IsNullOrEmpty(a.TotpSecret)).ToList();
             if (usable.Count == 0) { _toast("没有可执行的账号（需完整邮箱 + 密码 + 2FA）", Theme.Amber); return; }
 
-            if (op == "rebind_2fa")
+            bool isRebind = op == "rebind_2fa" || op == "rebind_2fa_browser";
+            bool isBrowserOp = op == "extract_at_browser" || op == "codex_oauth_browser" || op == "rebind_2fa_browser";
+            string browserKind = SelectedExecBrowserKind() == "chrome" ? "chrome" : "edge";
+            string browserLabel = browserKind == "chrome" ? "Chrome 无痕" : "Edge 无痕";
+
+            if (isRebind)
             {
-                string warn = "即将对 " + usable.Count + " 个账号执行【在线换绑 2FA】。\n\n" +
+                string warn = "即将对 " + usable.Count + " 个账号执行【" + (isBrowserOp ? (browserLabel + "模拟人工换绑 2FA") : "协议在线换绑 2FA") + "】。\n\n" +
                               "• 该操作会真实修改 OpenAI 账号的 TOTP 认证器密钥\n" +
                               "• 新密钥生成后会第一时间写入本地列表与 twofa_history.log\n" +
                               "• 会话策略：" + (_cmbLogoutMode.SelectedIndex == 0 ? "换绑后全设备登出（推荐）" : "保留最新会话") + "\n\n确定继续吗？";
@@ -1471,7 +1516,8 @@ namespace CodexPanel
                 item["totp_secret"] = a.TotpSecret;
                 if (!string.IsNullOrEmpty(a.Proxy)) item["proxy"] = a.Proxy;
                 if (!string.IsNullOrEmpty(a.Locale)) item["locale"] = a.Locale;
-                if (string.Equals(op, "codex_oauth_login", StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(op, "codex_oauth_login", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(op, "codex_oauth_browser", StringComparison.OrdinalIgnoreCase))
                 {
                     if (!string.IsNullOrEmpty(a.Plan)) item["plan"] = a.Plan;
                     if (!string.IsNullOrEmpty(a.AccessToken)) item["access_token"] = a.AccessToken;
@@ -1492,6 +1538,7 @@ namespace CodexPanel
             options["timeout"] = _svc.Settings.RequestTimeoutSeconds;
             options["circuit_breaker_limit"] = _svc.Settings.CircuitBreakerLimit;
             options["workers"] = _numWorkers.Value;
+            if (isBrowserOp) options["browser"] = browserKind;
             var pool = GetProxyPool();
             if (pool.Count > 0) options["proxy_pool"] = pool;
 
@@ -1505,7 +1552,11 @@ namespace CodexPanel
             string payload = _svc.SerializeJson(req);
             _doneCount = 0; _okCount = 0; _totalCount = usable.Count;
             _progress.SetProgress(0, _totalCount, "准备执行（0 / " + _totalCount + "）…", false);
-            string opName = op == "extract_at" ? "提取 AT" : (op == "codex_oauth_login" ? "Codex OAuth 导入切号存档" : "换绑 2FA");
+            string opName = op == "extract_at" ? "协议提取 AT"
+                : (op == "extract_at_browser" ? (browserLabel + "提取 AT")
+                : (op == "codex_oauth_browser" ? (browserLabel + "自动填表 OAuth 导入")
+                : (op == "codex_oauth_login" ? "协议 OAuth 导入切号存档"
+                : (op == "rebind_2fa_browser" ? (browserLabel + "换绑 2FA") : "协议换绑 2FA"))));
             AppendLog("开始" + opName + "：" + usable.Count + " 个账号 · 指纹=" +
                       (_cmbLocale.SelectedIndex <= 0 ? "自动（跟代理）" : _cmbLocale.SelectedText) + " · 间隔=" +
                       _svc.Settings.DelayMinSeconds + "~" + _svc.Settings.DelayMaxSeconds + "s · 熔断=" + _svc.Settings.CircuitBreakerLimit);
@@ -1588,7 +1639,7 @@ namespace CodexPanel
                     }
                     SetBusy(false);
                     RefreshGrid();
-                    if (op == "rebind_2fa" && _lastRebindLines.Count > 0)
+                    if ((op == "rebind_2fa" || op == "rebind_2fa_browser") && _lastRebindLines.Count > 0)
                     {
                         ShowRebindResultsDialog(FindForm(), _lastRebindLines);
                     }
@@ -1727,7 +1778,7 @@ namespace CodexPanel
             _doneCount++;
             if (ok) _okCount++;
 
-            if (op == "extract_at")
+            if (op == "extract_at" || op == "extract_at_browser")
             {
                 if (ok)
                 {
@@ -1741,7 +1792,7 @@ namespace CodexPanel
                 }
                 else a.Message = "提取失败：" + Trunc(CodexService.Str(d, "error") ?? "", 180);
             }
-            else if (op == "codex_oauth_login")
+            else if (op == "codex_oauth_login" || op == "codex_oauth_browser")
             {
                 if (ok)
                 {
@@ -1835,7 +1886,7 @@ namespace CodexPanel
                     a.Message = "OAuth 导入失败：" + Trunc(oauthErr, 160) + note;
                 }
             }
-            else if (op == "rebind_2fa")
+            else if (op == "rebind_2fa" || op == "rebind_2fa_browser")
             {
                 string sec = CodexService.Str(d, "new_totp_secret") ?? "";
                 bool rebindOk = CodexService.BoolVal(d, "rebind_ok", false);

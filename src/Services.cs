@@ -2782,6 +2782,107 @@ namespace CodexPanel
             return null;
         }
 
+        static bool IsBrowserProcessName(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return false;
+            return name.Equals("chrome", StringComparison.OrdinalIgnoreCase) ||
+                   name.Equals("msedge", StringComparison.OrdinalIgnoreCase) ||
+                   name.Equals("firefox", StringComparison.OrdinalIgnoreCase) ||
+                   name.Equals("brave", StringComparison.OrdinalIgnoreCase) ||
+                   name.Equals("opera", StringComparison.OrdinalIgnoreCase) ||
+                   name.Equals("vivaldi", StringComparison.OrdinalIgnoreCase) ||
+                   name.Equals("arc", StringComparison.OrdinalIgnoreCase) ||
+                   name.Equals("iexplore", StringComparison.OrdinalIgnoreCase);
+        }
+
+        // 获取全部本地 Codex 与 ChatGPT 桌面端/CLI 进程（严格排除 Chrome/Edge 等浏览器与 CodexPanel 自身）
+        public List<ClientProcessInfo> GetRunningLocalCodexAndGptClients()
+        {
+            var list = new List<ClientProcessInfo>();
+            foreach (var p in Process.GetProcesses())
+            {
+                try
+                {
+                    if (p.Id == SelfPid) continue;
+                    string name = p.ProcessName ?? "";
+                    if (IsBrowserProcessName(name) || name.IndexOf("codexpanel", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                    if (!IsCandidateClientName(name)) continue;
+
+                    string path = null;
+                    try { path = p.MainModule.FileName; } catch { }
+                    bool hit = name.Equals("codex", StringComparison.OrdinalIgnoreCase) ||
+                               name.Equals("chatgpt", StringComparison.OrdinalIgnoreCase) ||
+                               name.Equals("chatgpt-desktop", StringComparison.OrdinalIgnoreCase);
+                    if (!hit && !string.IsNullOrEmpty(path) &&
+                        (path.IndexOf(@"\WindowsApps\OpenAI.Codex", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                         path.IndexOf(@"\WindowsApps\OpenAI.ChatGPT", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                         path.IndexOf(@"\OpenAI\Codex\", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                         path.IndexOf(@"\OpenAI\ChatGPT\", StringComparison.OrdinalIgnoreCase) >= 0))
+                    {
+                        hit = true;
+                    }
+                    if (hit) list.Add(new ClientProcessInfo { Pid = p.Id, Name = name, Path = path ?? "" });
+                }
+                catch { }
+                finally { p.Dispose(); }
+            }
+            list.Sort((a, b) => string.Compare(a.Display, b.Display, StringComparison.OrdinalIgnoreCase));
+            return list;
+        }
+
+        // 一键关闭本机全部 Codex / ChatGPT 桌面端与 CLI 进程（不动任何浏览器）
+        public bool CloseAllLocalCodexAndGptGracefully(int waitMs, out int closedCount)
+        {
+            closedCount = 0;
+            var clients = GetRunningLocalCodexAndGptClients();
+            if (clients.Count == 0) return true;
+
+            var pids = new HashSet<int>();
+            foreach (var c in clients) pids.Add(c.Pid);
+
+            foreach (int pid in pids)
+            {
+                try
+                {
+                    using (var p = Process.GetProcessById(pid))
+                    {
+                        if (!p.HasExited && p.MainWindowHandle != IntPtr.Zero)
+                            p.CloseMainWindow();
+                    }
+                }
+                catch { }
+            }
+
+            int waited = 0;
+            while (waited < waitMs)
+            {
+                if (GetRunningLocalCodexAndGptClients().Count == 0) break;
+                Thread.Sleep(150);
+                waited += 150;
+            }
+
+            var remaining = GetRunningLocalCodexAndGptClients();
+            foreach (var c in remaining)
+            {
+                try
+                {
+                    using (var p = Process.GetProcessById(c.Pid))
+                    {
+                        if (!p.HasExited)
+                        {
+                            p.Kill();
+                            p.WaitForExit(1500);
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            Thread.Sleep(350);
+            closedCount = pids.Count;
+            return GetRunningLocalCodexAndGptClients().Count == 0;
+        }
+
         // 先优雅关闭主窗口（让 Codex 刷盘 SQLite 与 auth.json），超时后再结束残留进程并等待锁释放
         public bool CloseRunningClientsGracefully(int waitMs, out int closedCount)
         {
@@ -3111,27 +3212,105 @@ namespace CodexPanel
             return null;
         }
 
+        static bool IsWindowsStorePythonStub(string exePath)
+        {
+            if (string.IsNullOrEmpty(exePath)) return false;
+            try
+            {
+                if (exePath.IndexOf(@"\Microsoft\WindowsApps\", StringComparison.OrdinalIgnoreCase) < 0) return false;
+                var fi = new FileInfo(exePath);
+                return !fi.Exists || fi.Length == 0;
+            }
+            catch { return false; }
+        }
+
+        static string ResolveRealPathExecutable(string exeName)
+        {
+            string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
+            foreach (var rawDir in pathEnv.Split(';'))
+            {
+                string dir = (rawDir ?? "").Trim().Trim('"');
+                if (dir.Length == 0) continue;
+                try
+                {
+                    string full = Path.Combine(dir, exeName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? exeName : (exeName + ".exe"));
+                    if (File.Exists(full) && !IsWindowsStorePythonStub(full)) return full;
+                }
+                catch { }
+            }
+            return null;
+        }
+
+        static IEnumerable<string> ScanStandardWindowsPythons()
+        {
+            var found = new List<string>();
+            var roots = new[]
+            {
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Programs\Python"),
+                @"C:\Program Files",
+                @"C:\"
+            };
+            foreach (var r in roots)
+            {
+                try
+                {
+                    if (!Directory.Exists(r)) continue;
+                    var dirs = Directory.GetDirectories(r, "Python3*");
+                    Array.Sort(dirs, StringComparer.OrdinalIgnoreCase);
+                    Array.Reverse(dirs); // 优先最新 Python 3.x
+                    foreach (var d in dirs)
+                    {
+                        string exe = Path.Combine(d, "python.exe");
+                        if (File.Exists(exe) && !IsWindowsStorePythonStub(exe)) found.Add(exe);
+                    }
+                }
+                catch { }
+            }
+            return found;
+        }
+
         public Process StartPythonHelper(string script, out string error)
         {
             error = "";
             var candidates = new List<KeyValuePair<string, string>>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            Action<string, string> addCand = delegate(string exe, string argPrefix)
+            {
+                if (string.IsNullOrEmpty(exe)) return;
+                string key = exe + "|" + (argPrefix ?? "");
+                if (seen.Add(key)) candidates.Add(new KeyValuePair<string, string>(exe, argPrefix ?? ""));
+            };
+
             if (!string.IsNullOrEmpty(Settings.CustomPythonExe) && File.Exists(Settings.CustomPythonExe))
-                candidates.Add(new KeyValuePair<string, string>(Settings.CustomPythonExe, ""));
+                addCand(Settings.CustomPythonExe, "");
             string env = Environment.GetEnvironmentVariable("CODEXPANEL_PYTHON");
             if (!string.IsNullOrEmpty(env) && File.Exists(env))
-                candidates.Add(new KeyValuePair<string, string>(env, ""));
-            candidates.Add(new KeyValuePair<string, string>("python", ""));
-            candidates.Add(new KeyValuePair<string, string>("py", "-3"));
-            candidates.Add(new KeyValuePair<string, string>("python3", ""));
+                addCand(env, "");
+
+            // 优先在 PATH 中定位真正的 python.exe（自动跳过 Windows Store 0 字节占位别名）
+            string pathPy = ResolveRealPathExecutable("python.exe");
+            if (!string.IsNullOrEmpty(pathPy)) addCand(pathPy, "");
+            string pathPy3 = ResolveRealPathExecutable("python3.exe");
+            if (!string.IsNullOrEmpty(pathPy3)) addCand(pathPy3, "");
+            string pyLauncher = ResolveRealPathExecutable("py.exe");
+            if (!string.IsNullOrEmpty(pyLauncher)) addCand(pyLauncher, "-3");
+
+            foreach (var std in ScanStandardWindowsPythons()) addCand(std, "");
+
+            // 兜底：交由系统解析
+            addCand("python", "");
+            addCand("py", "-3");
+            addCand("python3", "");
 
             foreach (var c in candidates)
             {
                 try
                 {
+                    string prefix = c.Value.Length > 0 ? (c.Value + " ") : "";
                     var psi = new ProcessStartInfo
                     {
                         FileName = c.Key,
-                        Arguments = (c.Value.Length > 0 ? c.Value + " " : "") + "\"" + script + "\"",
+                        Arguments = prefix + "-B -u \"" + script + "\"",
                         WorkingDirectory = Path.GetDirectoryName(script),
                         UseShellExecute = false,
                         CreateNoWindow = true,
@@ -3141,6 +3320,14 @@ namespace CodexPanel
                         StandardOutputEncoding = new UTF8Encoding(false),
                         StandardErrorEncoding = new UTF8Encoding(false)
                     };
+                    // 强制 UTF-8 与禁写 .pyc，兼容中文用户名/GBK 终端与只读安装目录
+                    try
+                    {
+                        psi.EnvironmentVariables["PYTHONUTF8"] = "1";
+                        psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
+                        psi.EnvironmentVariables["PYTHONDONTWRITEBYTECODE"] = "1";
+                    }
+                    catch { }
                     var p = Process.Start(psi);
                     if (p != null) return p;
                 }

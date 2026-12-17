@@ -92,8 +92,8 @@ namespace CodexPanel
             _onAccountsUpdated = onAccountsUpdated;
 
             Text = _kind == "intel" ? "账号测智 · 鹈鹕 SVG / 逻辑盲测 / 自定义题 / PoW" : "唤醒账号 · 触发 5h 计时与 Token 续期";
-            ClientSize = _kind == "intel" ? Theme.Sz(1100, 690) : Theme.Sz(900, 600);
-            MinimumSize = _kind == "intel" ? Theme.Sz(960, 580) : Theme.Sz(780, 500);
+            if (_kind == "intel") Theme.ApplyResponsiveWindowBounds(this, 1100, 690, 860, 520);
+            else Theme.ApplyResponsiveWindowBounds(this, 900, 600, 720, 460);
             StartPosition = FormStartPosition.CenterParent;
             BackColor = Theme.BgCanvas;
             ForeColor = Theme.TextPrimary;
@@ -252,7 +252,7 @@ namespace CodexPanel
             _cmbMode = new DarkDropdown { Dock = DockStyle.Fill, Font = Theme.FTiny, Margin = Theme.Pad(0, 2, 10, 2) };
             _cmbMode.SetItems(new[]
             {
-                "鹈鹕骑车 SVG 测图（画图验降智）",
+                "鹈鹕骑车 SVG 测图（画图验模型表现）",
                 "逻辑推理盲测（糖果不变量·1600）",
                 "自定义测智 Prompt",
                 "无损 PoW 快速测智（零额度）"
