@@ -324,6 +324,15 @@ namespace CodexPanel
         public int RunFinishSeq;
     }
 
+    internal sealed class EmailRebindInput
+    {
+        public string NewEmail = "";
+        public bool AutoFetch = false;
+        public string ClientId = "";
+        public string RefreshToken = "";
+        public int WaitSeconds = 180;
+    }
+
     internal sealed class TrashItem
     {
         public string Id = "";

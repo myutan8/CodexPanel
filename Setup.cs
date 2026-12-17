@@ -119,6 +119,7 @@ namespace CodexPanelSetup
             Extract("helper_gpt2fa_protocol_login", Path.Combine(gpt2faDir, "protocol_login.py"));
             Extract("helper_gpt2fa_chatgpt_ops", Path.Combine(gpt2faDir, "chatgpt_ops.py"));
             Extract("helper_gpt2fa_rebind", Path.Combine(gpt2faDir, "rebind.py"));
+            Extract("helper_gpt2fa_email_rebind", Path.Combine(gpt2faDir, "email_rebind.py"));
             ExtractOptional("helper_gpt2fa_license", Path.Combine(gpt2faDir, "LICENSE"));
 
             if (desktopShortcut)

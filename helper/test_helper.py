@@ -15,7 +15,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import codexpanel_helper as h  # noqa: E402
-from gpt2fa import protocol_login, rebind  # noqa: E402
+from gpt2fa import protocol_login, rebind, email_rebind, chatgpt_ops  # noqa: E402
 
 PASS = FAIL = 0
 OLD = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
@@ -85,6 +85,44 @@ def main():
     check("clean_secret 去空白与短横", h.clean_secret("gezd-gnbv gy3t qojq") == "GEZDGNBVGY3TQOJQ")
     check("clean_secret 解析 otpauth URI",
           h.clean_secret(f"otpauth://totp/OpenAI:a@b.com?secret={OLD}&issuer=OpenAI") == OLD)
+
+    print("[0b] 邮箱验证码提取 + 代理端口探测兜底")
+    check("extract_codes 识别主题里的 6 位验证码",
+          email_rebind.extract_codes("Your ChatGPT verification code", "123456 is your code", "")[:1] == ["123456"])
+    check("extract_codes 从 HTML 正文提取验证码",
+          "246810" in email_rebind.extract_codes("OpenAI", "", "<p>Your verification code is <b>246810</b></p>"))
+    check("extract_codes 无验证码提示词时不乱抓数字",
+          email_rebind.extract_codes("Your password was changed", "123456", "") == [])
+    msgs = [
+        {"subject": "Your ChatGPT verification code", "text": "Use 654321 to verify", "date": "2026-12-16T12:00:00Z"},
+        {"subject": "Your ChatGPT verification code", "text": "Use 111111 to verify", "date": "2026-12-16T11:00:00Z"},
+    ]
+    check("mail_code_from_messages 取最新验证码并忽略过期旧邮件",
+          email_rebind.mail_code_from_messages(msgs, since_ts=1797000000) == "654321",
+          str(email_rebind.mail_code_from_messages(msgs, since_ts=1797000000)))
+
+    orig_sys_proxy = h._system_proxy_url
+    orig_probe = h._probe_local_proxy
+    try:
+        h._local_proxy_cache.update(at=0.0, url="")
+        h._system_proxy_url = lambda: ""
+        probes = []
+        def fake_probe(port):
+            probes.append(port)
+            return "socks5h" if port == 7897 else ""
+        h._probe_local_proxy = fake_probe
+        check("无系统代理时自动回落到本机 7897",
+              h._request_proxy({}) == "socks5h://127.0.0.1:7897", str(probes))
+        check("探测结果缓存 15 秒（第二次不重复探测）",
+              h._request_proxy({}) == "socks5h://127.0.0.1:7897" and len(probes) == 1, str(probes))
+        check("显式代理优先于探测",
+              h._request_proxy({"proxy": "127.0.0.1:9000"}) == "http://127.0.0.1:9000")
+        check("关闭系统代理跟随则直连不回落探测",
+              h._request_proxy({"use_system_proxy": False}) == "")
+    finally:
+        h._system_proxy_url = orig_sys_proxy
+        h._probe_local_proxy = orig_probe
+        h._local_proxy_cache.update(at=0.0, url="")
 
     orig_login = protocol_login.login_with_password
     orig_rebind = rebind.rebind_account
@@ -439,6 +477,90 @@ def main():
     finally:
         protocol_login.login_with_password = orig_login
         rebind.rebind_account = orig_rebind
+
+    print("[2c] rebind_email（自动取码 / 手动填码）与 logout_all")
+    orig_begin = email_rebind.begin_email_rebind
+    orig_wait = email_rebind.wait_for_mail_code
+    orig_verify = email_rebind.verify_email_rebind
+    orig_manual = h._read_manual_code
+    orig_ps = protocol_login.ProtocolSession
+    orig_logout_devices = chatgpt_ops.logout_all_devices
+    try:
+        verified = {}
+        class FakeMailSession:
+            pass
+        def fake_begin(**kw):
+            if kw.get("stage_cb"):
+                kw["stage_cb"]("协议登录")
+                kw["stage_cb"]("向新邮箱发送验证码")
+            return FakeMailSession()
+        def fake_wait(new_email, client_id, refresh_token, **kw):
+            return "654321", refresh_token + "-rotated", ""
+        def fake_verify(session, code):
+            verified["code"] = code
+            return {"ok": True}
+        email_rebind.begin_email_rebind = fake_begin
+        email_rebind.wait_for_mail_code = fake_wait
+        email_rebind.verify_email_rebind = fake_verify
+
+        ev = run_capture(h.do_rebind_email, {
+            "accounts": [{
+                "email": "old@example.com", "password": "pw", "totp_secret": OLD,
+                "new_email": "new@outlook.com", "new_client_id": "cid-1", "new_refresh_token": "R" * 30,
+            }],
+            "options": {"workers": 1, "delay_min": 0, "delay_max": 0, "mail_wait_seconds": 10, "mail_poll_seconds": 1},
+        })
+        r = [e for e in ev if e.get("type") == "result"][0]
+        check("自动取码：发出 email_code_sent 并成功换绑",
+              r.get("ok") is True and r.get("email") == "old@example.com" and r.get("new_email") == "new@outlook.com"
+              and verified.get("code") == "654321" and r.get("mail_refresh_token") == "R" * 30 + "-rotated"
+              and any(e.get("type") == "email_code_sent" and e.get("mode") == "auto" for e in ev), str(r))
+
+        verified.clear()
+        wait_called = {"n": 0}
+        def fake_wait_forbid(*a, **kw):
+            wait_called["n"] += 1
+            return "", "", "should not wait"
+        email_rebind.wait_for_mail_code = fake_wait_forbid
+        h._read_manual_code = lambda: "112233"
+        ev = run_capture(h.do_rebind_email, {
+            "accounts": [{"email": "m@example.com", "password": "pw", "totp_secret": OLD, "new_email": "m-new@outlook.com"}],
+            "options": {"workers": 1, "delay_min": 0, "delay_max": 0, "mail_mode": "manual"},
+        })
+        r = [e for e in ev if e.get("type") == "result"][0]
+        check("手动填码：发出 email_awaiting_code 并用 stdin 验证码完成换绑",
+              r.get("ok") is True and verified.get("code") == "112233" and wait_called["n"] == 0
+              and any(e.get("type") == "email_awaiting_code" for e in ev), str(ev))
+
+        def fake_begin_ineligible(**kw):
+            raise email_rebind.EmailRebindError("该账号当前不能换绑邮箱 (type=org)", code="NOT_ELIGIBLE")
+        email_rebind.begin_email_rebind = fake_begin_ineligible
+        ev = run_capture(h.do_rebind_email, {
+            "accounts": [{"email": "no@example.com", "password": "pw", "totp_secret": OLD, "new_email": "x@outlook.com"}],
+            "options": {"workers": 1, "delay_min": 0, "delay_max": 0, "mail_mode": "manual"},
+        })
+        r = [e for e in ev if e.get("type") == "result"][0]
+        check("不可换绑账号错误码透传",
+              r.get("ok") is False and r.get("error_code") == "NOT_ELIGIBLE", str(r))
+
+        protocol_login.ProtocolSession = lambda **kw: SimpleNamespace(device_id="d", profile={})
+        protocol_login.login_with_password = lambda **kw: SimpleNamespace(
+            session={"accessToken": "AT_LOGOUT", "account": {"planType": "plus"}}, session_token="ST")
+        chatgpt_ops.logout_all_devices = lambda client, log=None: 3
+        ev = run_capture(h.do_logout_all, {
+            "accounts": [{"email": "out@example.com", "password": "pw", "totp_secret": OLD}],
+            "options": {"workers": 1, "delay_min": 0, "delay_max": 0},
+        })
+        r = [e for e in ev if e.get("type") == "result"][0]
+        check("logout_all 透传登出设备数",
+              r.get("ok") is True and r.get("logged_out_devices") == 3 and r.get("session_cleared") is True, str(r))
+    finally:
+        email_rebind.begin_email_rebind = orig_begin
+        email_rebind.wait_for_mail_code = orig_wait
+        email_rebind.verify_email_rebind = orig_verify
+        h._read_manual_code = orig_manual
+        protocol_login.ProtocolSession = orig_ps
+        chatgpt_ops.logout_all_devices = orig_logout_devices
 
     print("[3] CLI 事件协议（子进程）")
     script = str(HERE / "codexpanel_helper.py")
