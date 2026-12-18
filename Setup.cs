@@ -1,4 +1,4 @@
-// Setup.cs —— Codex 账号面板 v1.1.0 安装程序（Antigravity 深色圆角界面、GZip 压缩载荷、高 DPI 感知、内嵌主程序与卸载程序及协议助手）
+// Setup.cs —— Codex 账号面板 v1.2.0 安装程序（Antigravity 深色圆角界面、GZip 压缩载荷、高 DPI 感知、内嵌主程序与卸载程序及协议助手）
 using System;
 using System.Diagnostics;
 using System.Drawing;
@@ -12,8 +12,8 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Codex 账号面板 安装程序")]
 [assembly: AssemblyProduct("CodexPanel")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyFileVersion("1.2.0.0")]
 
 namespace CodexPanelSetup
 {
@@ -75,7 +75,7 @@ namespace CodexPanelSetup
 
     internal static class Installer
     {
-        public const string Version = "1.1.0";
+        public const string Version = "1.2.0";
 
         public static string DefaultDir
         {
@@ -121,6 +121,15 @@ namespace CodexPanelSetup
             Extract("helper_gpt2fa_chatgpt_ops", Path.Combine(gpt2faDir, "chatgpt_ops.py"));
             Extract("helper_gpt2fa_rebind", Path.Combine(gpt2faDir, "rebind.py"));
             ExtractOptional("helper_gpt2fa_license", Path.Combine(gpt2faDir, "LICENSE"));
+            Extract("helper_local_state", Path.Combine(helperDir, "local_state.py"));
+            Extract("helper_refresh_guard", Path.Combine(helperDir, "refresh_guard.py"));
+            Extract("helper_account_proxy_pool", Path.Combine(helperDir, "account_proxy_pool.py"));
+            Extract("helper_dormant_guard", Path.Combine(helperDir, "dormant_guard.py"));
+            Extract("helper_model_fingerprint", Path.Combine(helperDir, "model_fingerprint.py"));
+            Extract("helper_fingerprint_accounts", Path.Combine(helperDir, "fingerprint_accounts.py"));
+            Extract("helper_quick_health", Path.Combine(helperDir, "quick_health.py"));
+            Extract("helper_proxy_hub", Path.Combine(helperDir, "proxy_hub.py"));
+            ExtractOptional("helper_install_fingerprint", Path.Combine(helperDir, "install_fingerprint.ps1"));
 
             if (desktopShortcut)
             {

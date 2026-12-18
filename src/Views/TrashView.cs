@@ -52,10 +52,10 @@ namespace CodexPanel
 
             // 1. Header
             var head = new Panel { Dock = DockStyle.Fill, BackColor = Theme.BgCanvas };
-            head.Controls.Add(new Label { Text = "回收站", Font = Theme.FTitle, ForeColor = Theme.TextPrimary, AutoSize = true, Location = new Point(0, 0) });
+            head.Controls.Add(new Label { Text = "回收站 · 静置隔离区", Font = Theme.FTitle, ForeColor = Theme.TextPrimary, AutoSize = true, Location = new Point(0, 0) });
             head.Controls.Add(new Label
             {
-                Text = "删除的切号存档（auth.json）与登录/2FA 账号（含密码与 2FA 密钥）会暂存在此，防止误删丢失凭据，可随时一键还原",
+                Text = "移入即深静置：面板停止该账号全部联网操作，隔离官方客户端/独立实例登录态与 _last 回滚点（不吊销 Token）；还原后解除静置",
                 Font = Theme.FTiny,
                 ForeColor = Theme.TextMuted,
                 AutoSize = true,
@@ -148,7 +148,7 @@ namespace CodexPanel
             _allItems.Clear();
             _allItems.AddRange(_svc.LoadTrashItems());
             ApplyFilter();
-            _lblFoot.Text = "回收站共 " + _allItems.Count + " 项 · 存储位置：" + _svc.TrashDir + "（双击行可快速还原）";
+            _lblFoot.Text = "回收站共 " + _allItems.Count + " 项 · 静置期间零请求（不刷新/不探测/不唤醒）· 还原后需重新切换官方登录 · " + _svc.TrashDir;
         }
 
         void ApplyFilter()

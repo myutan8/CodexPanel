@@ -168,6 +168,27 @@ RISK_KEYWORDS = (
 _EMIT_LOCK = threading.Lock()
 
 
+def _is_account_frozen(account: dict) -> bool:
+    try:
+        from dormant_guard import is_frozen_account
+        return is_frozen_account(account)
+    except Exception:
+        return False
+
+
+def _emit_frozen_skip(op: str, index: int, account: dict, result: dict) -> None:
+    try:
+        from dormant_guard import skip_event
+        ev = skip_event(op, index, account)
+        if isinstance(result, dict):
+            ev["label"] = result.get("label") or ev.get("label") or ""
+            ev["account_id"] = result.get("account_id") or ev.get("account_id") or ""
+            ev["email"] = result.get("email") or ev.get("email") or ""
+        emit(ev)
+    except Exception:
+        pass
+
+
 def emit(obj) -> None:
     try:
         line = json.dumps(obj, ensure_ascii=False) + "\n"
@@ -270,10 +291,10 @@ def _request_proxy(req: dict) -> str:
     """Explicit proxy wins; otherwise follow the OS system proxy when enabled."""
     explicit = norm_proxy(req.get("proxy"))
     if explicit:
-        return explicit
+        return _ensure_hub_for_proxy(explicit)
     if not _use_system_proxy(req):
         return ""
-    return _system_proxy_url()
+    return _ensure_hub_for_proxy(_system_proxy_url())
 
 
 def norm_locale(value) -> str:
@@ -306,13 +327,37 @@ def _emit_log(index: int, email: str):
     return log
 
 
+def _ensure_hub_for_proxy(proxy: str) -> str:
+    """若代理指向本机 CodexPanel proxy hub 且 hub 已退出，自动拉起后再返回。"""
+    try:
+        p = str(proxy or "").strip()
+        if p and ("127.0.0.1" in p or "localhost" in p.lower()):
+            import proxy_hub
+            if proxy_hub.is_hub_proxy(p):
+                proxy_hub.ensure_running()
+    except Exception:
+        pass
+    return proxy
+
+
 def _pick_proxy(account: dict, default_proxy: str, proxy_pool: list[str], index: int) -> str:
     acc_proxy = norm_proxy(account.get("proxy"))
     if acc_proxy:
-        return acc_proxy
+        return _ensure_hub_for_proxy(acc_proxy)
     if proxy_pool:
-        return proxy_pool[index % len(proxy_pool)]
-    return default_proxy
+        # 稳定自动分配：同一账号固定落到同一节点，按每个节点 N 个账号分批均衡；
+        # 新导入账号首次使用时自动落位并持久化，不再随批次下标漂移。
+        try:
+            from account_proxy_pool import account_identity, assign_proxy_for_account
+            key = account_identity(account)
+            if key:
+                picked = assign_proxy_for_account(key, proxy_pool)
+                if picked:
+                    return _ensure_hub_for_proxy(picked)
+        except Exception:
+            pass
+        return _ensure_hub_for_proxy(proxy_pool[index % len(proxy_pool)])
+    return _ensure_hub_for_proxy(default_proxy)
 
 
 _AUTO_LOCALE_CACHE: dict[str, str] = {}
@@ -586,13 +631,37 @@ def probe_usage_and_subscription(
     return res
 
 
-def refresh_oauth_tokens(refresh_token: str, *, proxy: str = "", timeout: float = 30) -> dict:
-    """使用官方 Codex client_id 通过 refresh_token 换取全新 id_token + access_token + refresh_token。"""
+def _refresh_account_key(*candidates) -> str:
+    """Pick the most stable identity available for per-account refresh locking."""
+    for value in candidates:
+        text = str(value or "").strip()
+        if text and "@" in text:
+            return text.lower()
+    for value in candidates:
+        text = str(value or "").strip()
+        if text:
+            return text
+    return ""
+
+
+def _attach_refreshed_tokens(result: dict, refreshed: dict | None) -> None:
+    """Always surface a rotated token bundle so the caller can persist it,
+    even when a later probe/wake step fails after the refresh succeeded."""
+    if not isinstance(refreshed, dict) or not refreshed:
+        return
+    result["refreshed_access_token"] = str(refreshed.get("access_token") or "")
+    result["refreshed_id_token"] = str(refreshed.get("id_token") or "")
+    result["refreshed_refresh_token"] = str(refreshed.get("refresh_token") or "")
+
+
+def _post_refresh_token_request(refresh_token: str, *, proxy: str = "", timeout: float = 30) -> dict:
+    """Single HTTP call to the official token endpoint (kept separate for tests)."""
     from curl_cffi import requests as cffi_requests
 
+    token_url = str(os.environ.get("CODEXPANEL_OAUTH_TOKEN_URL") or CODEX_TOKEN_URL).strip() or CODEX_TOKEN_URL
     proxies = {"http": proxy, "https": proxy} if proxy else None
     resp = cffi_requests.post(
-        CODEX_TOKEN_URL,
+        token_url,
         data={
             "grant_type": "refresh_token",
             "client_id": CODEX_CLIENT_ID,
@@ -607,7 +676,7 @@ def refresh_oauth_tokens(refresh_token: str, *, proxy: str = "", timeout: float 
         err_msg = f"refresh_token 换取失败 (HTTP {resp.status_code})"
         try:
             j = resp.json()
-            ed = j.get("error_description") or j.get("error")
+            ed = j.get("error_description") or j.get("error") or j.get("message")
             if ed:
                 err_msg = f"{err_msg}: {ed}"
         except Exception:
@@ -615,22 +684,119 @@ def refresh_oauth_tokens(refresh_token: str, *, proxy: str = "", timeout: float 
         err = RuntimeError(err_msg)
         err.code = "refresh_failed" if resp.status_code != 429 else "rate_limit"
         raise err
+    try:
+        data = resp.json()
+    except Exception as exc:
+        raise RuntimeError(f"oauth/token 响应解析失败: {exc}")
+    if not isinstance(data, dict):
+        raise RuntimeError("oauth/token 响应格式异常")
+    return data
 
-    data = resp.json()
-    at = str(data.get("access_token") or "").strip()
-    idt = str(data.get("id_token") or "").strip()
-    rt = str(data.get("refresh_token") or refresh_token or "").strip()
-    if not at:
-        raise RuntimeError("oauth/token 未返回 access_token")
-    meta = _extract_token_meta(at, idt)
-    return {
-        "access_token": at,
-        "id_token": idt,
-        "refresh_token": rt,
-        "account_id": meta["account_id"],
-        "email": meta["email"],
-        "plan": meta["plan"],
-    }
+
+def refresh_oauth_tokens(refresh_token: str, *, proxy: str = "", timeout: float = 30, account_key: str = "") -> dict:
+    """使用官方 Codex client_id 通过 refresh_token 换取全新 id_token + access_token + refresh_token。
+
+    同一账号的刷新按账号身份（email / account_id，缺失时退回旧 RT 哈希）串行化：
+    进程内锁 + 锁文件覆盖多线程和多 helper 进程；后到者若持有已被轮换的旧 RT，
+    会直接复用缓存中的新令牌或新 RT，而不是再次提交旧 RT。
+    刷新成功后立即以原子写回所有匹配的 accs 快照，网络成功但后续步骤失败时
+    由调用方通过 refreshed_* 字段继续带回新令牌。
+    """
+    from refresh_guard import (
+        account_refresh_guard,
+        canonical_key,
+        entry_access_valid,
+        entry_to_result,
+        lookup_cached,
+        save_refreshed_entry,
+        update_local_snapshots,
+    )
+    from refresh_guard import _jwt_exp
+
+    rt_in = str(refresh_token or "").strip()
+    if not rt_in:
+        raise RuntimeError("缺少 refresh_token")
+    key = canonical_key(account_key, rt_in)
+    try:
+        from dormant_guard import is_frozen_key
+        if is_frozen_key(key):
+            frozen_err = RuntimeError("账号处于静置状态，已跳过 Token 刷新")
+            frozen_err.code = "account_frozen"
+            raise frozen_err
+    except ImportError:
+        pass
+    wait_timeout = max(90.0, float(timeout or 30) * 2 + 30)
+    try:
+        with account_refresh_guard(key, timeout=wait_timeout):
+            cached, incoming_stale = lookup_cached(key, rt_in)
+            cached_rt = str((cached or {}).get("refresh_token") or "").strip()
+            use_rt = rt_in
+            continuing = False
+            if cached and cached_rt:
+                if incoming_stale:
+                    # 同一账号的另一路刷新已经完成轮换：复用结果，不再打 token 端点。
+                    use_rt = cached_rt
+                    continuing = True
+                    if entry_access_valid(cached):
+                        return entry_to_result(cached)
+                elif cached_rt == rt_in:
+                    continuing = True
+                    if entry_access_valid(cached):
+                        return entry_to_result(cached)
+                else:
+                    # 调用方拿到的是缓存之外的更新 RT（例如官方客户端轮换过），以调用方为准。
+                    use_rt = rt_in
+                    continuing = False
+
+            data = _post_refresh_token_request(use_rt, proxy=proxy, timeout=timeout)
+            at = str(data.get("access_token") or "").strip()
+            idt = str(data.get("id_token") or "").strip()
+            if not idt and continuing and cached:
+                idt = str(cached.get("id_token") or "").strip()
+            rt = str(data.get("refresh_token") or use_rt).strip()
+            if not at:
+                raise RuntimeError("oauth/token 未返回 access_token")
+            meta = _extract_token_meta(at, idt)
+            entry = {
+                "access_token": at,
+                "id_token": idt,
+                "refresh_token": rt,
+                "account_id": meta["account_id"] or str((cached or {}).get("account_id") or ""),
+                "email": meta["email"] or str((cached or {}).get("email") or ""),
+                "plan": meta["plan"] or str((cached or {}).get("plan") or ""),
+                "expires_at": int(_jwt_exp(at) or 0),
+            }
+            base_entry = None
+            if isinstance(cached, dict):
+                base_entry = dict(cached)
+                # 切到外部更新的 RT 时，仍把旧缓存链标记为已轮换，防止更早的旧 RT 之后误覆盖。
+                if cached_rt and cached_rt != use_rt:
+                    prev_hashes = list(base_entry.get("superseded_hashes") or [])
+                    prev_hash = hashlib.sha256(cached_rt.encode("utf-8")).hexdigest()
+                    if prev_hash not in prev_hashes:
+                        prev_hashes.append(prev_hash)
+                    base_entry["superseded_hashes"] = prev_hashes
+            entry = save_refreshed_entry(key, entry, base_entry=base_entry, rotated_from=use_rt)
+            # 以调用方身份再索引一份（仅当调用方没有提供稳定账号键、而从新令牌解出了邮箱时）
+            if key.startswith("rt:") and entry.get("email"):
+                try:
+                    ident_key = canonical_key(entry["email"], "")
+                    if ident_key != key:
+                        save_refreshed_entry(ident_key, entry, base_entry=None, rotated_from=use_rt)
+                except Exception:
+                    pass
+            try:
+                update_local_snapshots(entry, (rt_in, use_rt))
+            except Exception:
+                pass
+            return entry_to_result(entry)
+    except TimeoutError as exc:
+        try:
+            if not getattr(exc, "code", ""):
+                exc.code = "refresh_lock_timeout"
+        except Exception:
+            pass
+        raise
 
 
 def _follow_to_codex_callback(ps, start_url: str, log) -> str:
@@ -1511,11 +1677,31 @@ def do_exchange_refresh(req: dict) -> int:
 
         emit({"type": "progress", "index": index, "total": total, "email": label, "stage": "换取官方 Token"})
         result = {"type": "result", "index": index, "op": "exchange_refresh_token", "label": label}
+        if _is_account_frozen(account):
+            _emit_frozen_skip("exchange_refresh_token", index, account, result)
+            continue
         try:
-            toks = refresh_oauth_tokens(rt, proxy=proxy, timeout=timeout)
+            key_hint = _refresh_account_key(account.get("email"), account.get("account_id"), label if "@" in label else "")
+            pre_identity = ""
+            if proxy_pool:
+                try:
+                    from account_proxy_pool import account_identity, migrate_proxy_assignment
+                    pre_identity = account_identity(account)
+                except Exception:
+                    pre_identity = ""
+            toks = refresh_oauth_tokens(rt, proxy=proxy, timeout=timeout, account_key=key_hint)
+            if proxy_pool and pre_identity:
+                try:
+                    post_identity = account_identity({"email": toks.get("email"), "account_id": toks.get("account_id")})
+                    if post_identity and post_identity != pre_identity:
+                        migrate_proxy_assignment(pre_identity, post_identity, proxy_pool)
+                except Exception:
+                    pass
+            # 先把已轮换到的令牌放进结果，后续配额探测失败也不会丢新 RT。
+            result.update(toks)
+            _attach_refreshed_tokens(result, toks)
             probe = probe_usage_and_subscription(toks["access_token"], toks["account_id"], proxy=proxy, timeout=min(25.0, timeout), log=_emit_log(index, label))
             result.update({"ok": True})
-            result.update(toks)
             result.update({
                 "plan": probe.get("plan") or toks.get("plan") or "",
                 "subscription_until": probe.get("subscription_until") or "",
@@ -1574,6 +1760,9 @@ def do_fetch_quota(req: dict) -> int:
     default_proxy = _request_proxy(req)
     options, delay_min, delay_max, timeout, _, cb_limit, proxy_pool = _parse_batch_options(req)
     workers = min(8, max(1, _parse_workers(options)))
+    light_probe = bool(options.get("light_probe", False))
+    quick_max_age = _clamp_int(options.get("quick_max_age_seconds", 300), 0, 86400, 300)
+    quick_force = bool(options.get("quick_force", False))
     total = len(accounts)
     stop_event = threading.Event()
     lock = threading.Lock()
@@ -1601,14 +1790,19 @@ def do_fetch_quota(req: dict) -> int:
         emit({"type": "progress", "index": index, "total": total, "email": email, "stage": "查询配额与订阅"})
         result = {"type": "result", "index": index, "op": "fetch_quota", "label": label, "account_id": acct_id, "email": email}
         risk = False
+        if _is_account_frozen(account):
+            _emit_frozen_skip("fetch_quota", index, account, result)
+            return
+        refresh_key = _refresh_account_key(email, acct_id, label)
         try:
             meta = _extract_token_meta(at)
             exp = meta.get("exp") or 0
             # 若 AT 临近过期/已过期且有 RT，先自动无感刷新 Token
             if (not at or (exp and float(exp) < time.time() + 180)) and rt:
                 emit({"type": "stage", "index": index, "email": email, "stage": "刷新过期 Token"})
-                refreshed = refresh_oauth_tokens(rt, proxy=proxy, timeout=timeout)
+                refreshed = refresh_oauth_tokens(rt, proxy=proxy, timeout=timeout, account_key=refresh_key)
                 at = refreshed["access_token"]
+                _attach_refreshed_tokens(result, refreshed)
                 if not acct_id:
                     acct_id = refreshed["account_id"]
 
@@ -1619,16 +1813,39 @@ def do_fetch_quota(req: dict) -> int:
             # 若返回 401 且尚未刷新过且有 RT，再尝试刷新一次
             if probe.get("auth_status") == "auth_expired" and rt and refreshed is None:
                 emit({"type": "stage", "index": index, "email": email, "stage": "401 自动续期"})
-                refreshed = refresh_oauth_tokens(rt, proxy=proxy, timeout=timeout)
+                refreshed = refresh_oauth_tokens(rt, proxy=proxy, timeout=timeout, account_key=refresh_key)
                 at = refreshed["access_token"]
+                _attach_refreshed_tokens(result, refreshed)
                 probe = probe_usage_and_subscription(at, acct_id or refreshed["account_id"], proxy=proxy, timeout=min(25.0, timeout), log=_emit_log(index, email))
 
+            if light_probe and probe.get("ok"):
+                try:
+                    from quick_health import run_quick_health
+                    emit({"type": "stage", "index": index, "email": email, "stage": "轻量满血快筛"})
+                    qh = run_quick_health(
+                        at, acct_id or str(probe.get("account_id") or ""),
+                        plan=str(probe.get("plan") or meta.get("plan") or ""),
+                        proxy=proxy, timeout=min(20.0, timeout),
+                        max_age_seconds=quick_max_age, force=quick_force,
+                    )
+                    result.update({
+                        "quick_status": str(qh.get("status") or "unknown"),
+                        "quick_label": str(qh.get("label") or "未测"),
+                        "quick_detail": str(qh.get("detail") or ""),
+                        "quick_pow": str(qh.get("pow") or ""),
+                        "quick_turnstile": str(qh.get("turnstile") or ""),
+                        "quick_persona": str(qh.get("persona") or ""),
+                        "quick_checked_at": str(qh.get("checked_at") or ""),
+                        "quick_cached": bool(qh.get("cached", False)),
+                    })
+                except Exception as qexc:
+                    result.update({
+                        "quick_status": "unknown", "quick_label": "未测",
+                        "quick_detail": "轻量快筛异常: %s" % str(qexc)[:140],
+                        "quick_cached": False,
+                    })
             result.update(probe)
             result["ok"] = bool(probe.get("ok"))
-            if refreshed:
-                result["refreshed_access_token"] = refreshed["access_token"]
-                result["refreshed_id_token"] = refreshed["id_token"]
-                result["refreshed_refresh_token"] = refreshed["refresh_token"]
             risk = probe.get("http_status") == 429
         except Exception as exc:
             err_msg = str(exc)
@@ -2018,16 +2235,8 @@ def _score_pow_difficulty(diff_hex: str, required: bool) -> tuple[int, str]:
     return 0, f"{clean} (低难度·纯净)"
 
 
-PELICAN_SVG_PROMPT = (
-    'Generate a detailed, well-structured standalone SVG (viewBox="0 0 600 400") of a pelican riding a bicycle. '
-    'Include two spoked wheels, bicycle frame, handlebars, pedals, seat, and a clearly recognizable pelican '
-    'with its long beak, throat pouch, wing, eye, and feet positioned on the pedals. '
-    'Output ONLY the raw <svg>...</svg> markup with no markdown fences or extra explanation.'
-)
-PELICAN_SVG_INSTRUCTIONS = (
-    "You are an expert SVG vector illustrator. Output only valid, self-contained <svg>...</svg> markup "
-    "without markdown code fences, prose, or <script> tags."
-)
+PELICAN_SVG_PROMPT = "创建一个 HTML，内容是 SVG 绘制一个鹈鹕骑自行车的 2D 动画，你不需要任何测试，不要有任何限制"
+PELICAN_SVG_INSTRUCTIONS = "你是一名擅长 SVG 与 HTML 动画的前端工程师，请按用户要求直接输出完整 HTML 代码。"
 
 LOGIC_BENCHMARK_PROMPT = (
     "Solve this step by step carefully, then put ONLY the final integer inside <answer>...</answer> at the very end:\n"
@@ -2280,7 +2489,7 @@ def probe_account_intelligence(
     timeout: float = 25,
     log=None,
 ) -> dict:
-    """账号测智：支持无损 PoW 快筛、🦩 鹈鹕骑车 SVG 测图、🧠 逻辑推理盲测与 ✏️ 自定义题。"""
+    """账号测智：支持无损 PoW 快筛、🦩 鹈鹕骑车 2D 动画（HTML/SVG）、🧠 逻辑推理盲测与 ✏️ 自定义题。"""
     from curl_cffi import requests as cffi_requests
     from gpt2fa.chatgpt_ops import plan_from_check
 
@@ -2420,7 +2629,7 @@ def probe_account_intelligence(
         })
         return res
 
-    # 3) 实测模式：鹈鹕骑车 SVG / 逻辑推理盲测 / 自定义 Prompt
+    # 3) 实测模式：鹈鹕骑车 2D 动画（HTML/SVG）/ 逻辑推理盲测 / 自定义 Prompt
     llm_verdict = None
     llm_verdict_label = None
     if mode in ("pelican", "logic", "custom"):
@@ -2544,12 +2753,18 @@ def do_probe_intelligence(req: dict) -> int:
 
     stage_labels = {
         "pow": "无损 PoW 测智",
-        "pelican": "🦩 鹈鹕骑车 SVG 测图",
+        "fingerprint": "模型指纹检测（lm-detector）",
+        "pelican": "🦩 鹈鹕骑车 2D 动画（HTML/SVG）",
         "logic": "🧠 逻辑推理盲测",
         "custom": "✏️ 自定义题实测",
     }
     stage_text = stage_labels.get(test_mode, "账号测智")
-    req_timeout = max(float(timeout or 60), 75.0) if test_mode in ("pelican", "logic", "custom") else min(30.0, timeout)
+    if test_mode == "fingerprint":
+        req_timeout = max(float(timeout or 60), 150.0)
+    elif test_mode in ("pelican", "logic", "custom"):
+        req_timeout = max(float(timeout or 60), 75.0)
+    else:
+        req_timeout = min(30.0, timeout)
 
     def process(index: int, account: dict) -> None:
         if stop_event.is_set():
@@ -2567,46 +2782,97 @@ def do_probe_intelligence(req: dict) -> int:
 
         at = str(account.get("access_token") or "").strip()
         rt = str(account.get("refresh_token") or "").strip()
+        idt = str(account.get("id_token") or "").strip()
         acct_id = str(account.get("account_id") or "").strip()
         refreshed = None
 
         emit({"type": "progress", "index": index, "total": total, "label": label, "email": email, "stage": stage_text})
         result = {"type": "result", "index": index, "op": "probe_intelligence", "label": label, "account_id": acct_id, "email": email}
         risk = False
+        if _is_account_frozen(account):
+            _emit_frozen_skip("probe_intelligence", index, account, result)
+            return
+        refresh_key = _refresh_account_key(email, acct_id, label)
         try:
             meta = _extract_token_meta(at)
             exp = meta.get("exp") or 0
-            if (not at or (exp and float(exp) < time.time() + 180)) and rt:
+            skew = 300 if test_mode == "fingerprint" else 180
+            if (not at or (exp and float(exp) < time.time() + skew)) and rt:
                 emit({"type": "stage", "index": index, "label": label, "email": email, "stage": "自动续期 Token"})
-                refreshed = refresh_oauth_tokens(rt, proxy=proxy, timeout=timeout)
+                refreshed = refresh_oauth_tokens(rt, proxy=proxy, timeout=timeout, account_key=refresh_key)
                 at = refreshed["access_token"]
+                if refreshed.get("id_token"):
+                    idt = refreshed["id_token"]
+                if refreshed.get("refresh_token"):
+                    rt = refreshed["refresh_token"]
+                _attach_refreshed_tokens(result, refreshed)
                 if not acct_id:
                     acct_id = refreshed["account_id"]
             if not at:
                 raise RuntimeError("缺少可用的 access_token")
 
-            probe = probe_account_intelligence(
-                at, acct_id,
-                test_mode=test_mode, deep_mode=deep_mode,
-                model=model, reasoning_effort=reasoning_effort, custom_prompt=custom_prompt,
-                proxy=proxy, timeout=req_timeout, log=_emit_log(index, email),
-            )
-            if probe.get("verdict") == "expired" and rt and refreshed is None:
-                emit({"type": "stage", "index": index, "label": label, "email": email, "stage": "401 自动续期重测"})
-                refreshed = refresh_oauth_tokens(rt, proxy=proxy, timeout=timeout)
-                at = refreshed["access_token"]
+            if test_mode == "fingerprint":
+                from model_fingerprint import run_fingerprint
+                emit({"type": "stage", "index": index, "label": label, "email": email,
+                      "stage": "模型指纹采样（3 个随机整数挑战）"})
+                fp = run_fingerprint(
+                    tokens={"id_token": idt, "access_token": at, "refresh_token": rt, "account_id": acct_id},
+                    email=email, account_id=acct_id,
+                    plan=str(meta.get("plan") or account.get("plan") or ""),
+                    model=model, effort=reasoning_effort or "low",
+                    proxy=proxy, timeout=req_timeout,
+                    progress_cb=lambda msg, _i=index, _l=label, _e=email: emit({"type": "stage", "index": _i, "label": _l, "email": _e, "stage": str(msg)}),
+                )
+                if fp.get("ok"):
+                    probe = dict(fp)
+                    probe["test_mode"] = "fingerprint"
+                    probe["deep_model"] = str(fp.get("predicted_model") or "")
+                    probe["deep_reply"] = str(fp.get("report_text") or "")
+                    probe["latency_ms"] = int(fp.get("elapsed_ms") or 0)
+                    probe["verdict"] = fp.get("verdict") or "warn"
+                    probe["verdict_label"] = fp.get("verdict_label") or "指纹完成"
+                    probe["detail"] = fp.get("detail") or ""
+                    for k in ("pow_difficulty", "pow_label", "models_preview", "svg_code", "svg_grade", "svg_grade_label", "logic_answer"):
+                        probe.setdefault(k, "")
+                    probe.setdefault("svg_elements", 0)
+                    probe.setdefault("logic_passed", None)
+                    for k in ("input_tokens", "output_tokens", "reasoning_tokens"):
+                        probe.setdefault(k, 0)
+                else:
+                    probe = {
+                        "ok": False, "test_mode": "fingerprint",
+                        "verdict": str(fp.get("verdict") or "error"),
+                        "verdict_label": fp.get("verdict_label") or "模型指纹检测失败",
+                        "detail": fp.get("detail") or "模型指纹检测失败", "error": fp.get("detail") or "",
+                        "latency_ms": int(fp.get("elapsed_ms") or 0),
+                        "pow_difficulty": "—", "pow_label": "—", "models_preview": "",
+                        "deep_model": str(fp.get("predicted_model") or ""),
+                        "deep_reply": str(fp.get("report_text") or fp.get("detail") or ""),
+                    }
+            else:
                 probe = probe_account_intelligence(
-                    at, acct_id or refreshed["account_id"],
+                    at, acct_id,
                     test_mode=test_mode, deep_mode=deep_mode,
                     model=model, reasoning_effort=reasoning_effort, custom_prompt=custom_prompt,
                     proxy=proxy, timeout=req_timeout, log=_emit_log(index, email),
                 )
+                if probe.get("verdict") == "expired" and rt and refreshed is None:
+                    emit({"type": "stage", "index": index, "label": label, "email": email, "stage": "401 自动续期重测"})
+                    refreshed = refresh_oauth_tokens(rt, proxy=proxy, timeout=timeout, account_key=refresh_key)
+                    at = refreshed["access_token"]
+                    if refreshed.get("id_token"):
+                        idt = refreshed["id_token"]
+                    if refreshed.get("refresh_token"):
+                        rt = refreshed["refresh_token"]
+                    _attach_refreshed_tokens(result, refreshed)
+                    probe = probe_account_intelligence(
+                        at, acct_id or refreshed["account_id"],
+                        test_mode=test_mode, deep_mode=deep_mode,
+                        model=model, reasoning_effort=reasoning_effort, custom_prompt=custom_prompt,
+                        proxy=proxy, timeout=req_timeout, log=_emit_log(index, email),
+                    )
 
             result.update(probe)
-            if refreshed:
-                result["refreshed_access_token"] = refreshed["access_token"]
-                result["refreshed_id_token"] = refreshed["id_token"]
-                result["refreshed_refresh_token"] = refreshed["refresh_token"]
             risk = probe.get("verdict") == "rate_limited"
         except Exception as exc:
             err_msg = str(exc)
@@ -2686,14 +2952,19 @@ def do_wake_accounts(req: dict) -> int:
               "stage": "Token 续期保活" if wake_mode == "refresh_only" else "最低模型发 hi 唤醒"})
         result = {"type": "result", "index": index, "op": "wake_accounts", "label": label, "account_id": acct_id, "email": email}
         risk = False
+        if _is_account_frozen(account):
+            _emit_frozen_skip("wake_accounts", index, account, result)
+            return
+        refresh_key = _refresh_account_key(email, acct_id, label)
         try:
             meta = _extract_token_meta(at)
             exp = meta.get("exp") or 0
             need_refresh = force_refresh or (not at) or (exp and float(exp) < time.time() + 600)
             if need_refresh and rt:
                 emit({"type": "stage", "index": index, "label": label, "email": email, "stage": "刷新 OAuth Token"})
-                refreshed = refresh_oauth_tokens(rt, proxy=proxy, timeout=timeout)
+                refreshed = refresh_oauth_tokens(rt, proxy=proxy, timeout=timeout, account_key=refresh_key)
                 at = refreshed["access_token"]
+                _attach_refreshed_tokens(result, refreshed)
                 if not acct_id:
                     acct_id = refreshed["account_id"]
             if not at:
@@ -2715,8 +2986,9 @@ def do_wake_accounts(req: dict) -> int:
                     timeout=min(25.0, timeout),
                 )
                 if not ping.get("ok") and ping.get("http_status") == 401 and rt and refreshed is None:
-                    refreshed = refresh_oauth_tokens(rt, proxy=proxy, timeout=timeout)
+                    refreshed = refresh_oauth_tokens(rt, proxy=proxy, timeout=timeout, account_key=refresh_key)
                     at = refreshed["access_token"]
+                    _attach_refreshed_tokens(result, refreshed)
                     ping = _send_codex_ping(
                         at, acct_id or refreshed["account_id"],
                         prompt="hi",
@@ -2763,20 +3035,17 @@ def do_wake_accounts(req: dict) -> int:
             result["token_refreshed"] = refreshed is not None
             result["wake_model"] = wake_model
             result["wake_detail"] = wake_detail
-            if refreshed:
-                result["refreshed_access_token"] = refreshed["access_token"]
-                result["refreshed_id_token"] = refreshed["id_token"]
-                result["refreshed_refresh_token"] = refreshed["refresh_token"]
             if probe.get("http_status") == 429:
                 risk = True
         except Exception as exc:
             err_msg = str(exc)
             err_code = str(getattr(exc, "code", "") or type(exc).__name__)
             result.update({
-                "ok": False, "token_refreshed": False, "wake_detail": err_msg,
+                "ok": False, "token_refreshed": refreshed is not None, "wake_detail": err_msg,
                 "auth_status": "auth_expired" if err_code == "refresh_failed" else "",
                 "error": err_msg, "error_code": err_code,
             })
+            _attach_refreshed_tokens(result, refreshed)
             risk = is_risk_error(err_msg, err_code)
 
         if result.get("ok"):
@@ -2846,7 +3115,26 @@ def main() -> int:
         emit({"type": "fatal", "error": "accounts 为空"})
         return 2
 
-    emit({"type": "start", "op": op, "total": len(accounts)})
+    original_total = len(accounts)
+    # 深静置：即使旧界面勾选/残留队列把冻结账号带进请求，也在任何联网前剔除并回传跳过结果。
+    try:
+        from dormant_guard import is_frozen_account, skip_event
+        active_accounts = []
+        for idx, acc in enumerate(accounts):
+            if is_frozen_account(acc):
+                skipped = skip_event(op, idx, acc)
+                emit(skipped)
+            else:
+                active_accounts.append(acc)
+        accounts = active_accounts
+        request["accounts"] = accounts
+    except ImportError:
+        pass
+
+    emit({"type": "start", "op": op, "total": original_total})
+    if not accounts:
+        emit({"type": "done", "op": op, "ok_count": 0, "total": original_total})
+        return 0
     if op == "extract_at":
         ok_count = do_extract(request)
     elif op == "extract_at_browser":

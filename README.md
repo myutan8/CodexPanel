@@ -4,24 +4,55 @@
 
 **面向 Windows 的开源 Codex 本地多账号管理、安全切号与协议工具台**
 
-[![Release](https://img.shields.io/badge/release-v1.1.0-10b981?style=flat-square)](https://github.com/myutan8/CodexPanel/releases/latest)
-[![Download win-x64](https://img.shields.io/badge/开包即用-下载%20win--x64%20安装包-2563eb?style=flat-square&logo=windows)](https://github.com/myutan8/CodexPanel/releases/download/v1.1.0/CodexPanel-1.1.0-win-x64.zip)
+[![Release](https://img.shields.io/badge/release-v1.2.0-10b981?style=flat-square)](https://github.com/myutan8/CodexPanel/releases/latest)
+[![Download win-x64](https://img.shields.io/badge/开包即用-下载%20win--x64%20安装包-2563eb?style=flat-square&logo=windows)](https://github.com/myutan8/CodexPanel/releases/download/v1.2.0/CodexPanel-1.2.0-win-x64.zip)
 [![License: MIT](https://img.shields.io/badge/license-MIT-3b82f6?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0ea5e9?style=flat-square)](#环境要求)
 [![Build](https://img.shields.io/badge/.NET%20Framework-4.8%20(Zero--SDK)-6366f1?style=flat-square)](#方式三从源码零-sdk-构建)
 [![Python Helper](https://img.shields.io/badge/Python%20Helper-3.10%2B%20(Optional)-f59e0b?style=flat-square)](#可选配置-python-协议助手环境)
 
-纯原生直连官方 Codex · 不开常驻端口 · 不搭本地反代网关 · 不改写 `config.toml` 请求路由
+纯原生直连官方 Codex · 默认不开常驻端口 · 不搭本地反代网关 · 不改写 `config.toml` 请求路由（可选本地代理 hub 仅在显式启用时监听 127.0.0.1）
 
-**[⬇️ 开包即用：直接下载 win-x64 成品包](https://github.com/myutan8/CodexPanel/releases/download/v1.1.0/CodexPanel-1.1.0-win-x64.zip)** · [全部版本 (Releases)](https://github.com/myutan8/CodexPanel/releases/latest) · [核心功能](#核心功能) · [技术路线](#技术路线与参考来源) · [安装与部署](#安装与部署) · [快速上手](#快速上手与使用指南)
+**[⬇️ 开包即用：直接下载 win-x64 成品包](https://github.com/myutan8/CodexPanel/releases/download/v1.2.0/CodexPanel-1.2.0-win-x64.zip)** · [全部版本 (Releases)](https://github.com/myutan8/CodexPanel/releases/latest) · [核心功能](#核心功能) · [技术路线](#技术路线与参考来源) · [安装与部署](#安装与部署) · [快速上手](#快速上手与使用指南)
 
 </div>
 
 ---
 
+> ### ✨ v1.2.0 更新（相对 v1.1.0）
+>
+> - **一键体检**：主界面「一键体检」（原刷新状态）在查额度/授权的同时，零对话额度附加一次 Sentinel 轻量快筛；短标签 `正常 / 轻风控 / 风控高 / 疑似降智 / 限流 / 失效 / 未测 / 静置`，结果缓存 300 秒。Turnstile 仅记入详情；`满血` 不再由快筛给出。
+> - **模型指纹检测**：账号测智新增「模型指纹检测」（`helper/model_fingerprint.py`）。通过 `lmfpd`（npm，MIT）随机整数分布指纹判断实际路由模型，约 300 个 1~355 随机整数、3 样本串行，非智商/推理题，消耗少量额度；只有指纹一致才在列表标记 `满血`。
+> - **回收站深静置**：移入回收站即登记冻结身份，隔离匹配的官方/独立实例 `auth.json` 与 `_last.json` 并关闭在途 Codex 客户端；helper 与刷新互斥器全程跳过冻结账号，还原后解除静置。
+> - **Refresh Token 单飞互斥**：同账号多线程/多进程刷新加锁并复用已轮换的新 RT，刷新后立即原子回写本地快照；所有异常路径也回传新令牌。
+> - **代理池自动分配（可选）**：`helper/account_proxy_pool.py` 按「每节点 3 个账号」稳定分配并持久化；`helper/proxy_hub.py` 可从本机 FlClash 当前配置读取日本/美国非住宅 Trojan 节点并生成本地 HTTP 入口。
+> - **鹈鹕测智改版**：原创 HTML + SVG 2D 动画题目。
+> - 本仓库不包含任何个人账号快照、登录/2FA 数据、代理节点配置或本机运行数据。
+
+> ### 🔁 切号逻辑（v1.2.0 打包版）
+>
+> - **切换**（不启动 Codex）：目标账号已是当前账号时只提示；否则先查频控冷却/10 分钟次数限制。若 `auto_close_before_switch` 开启（默认开启）且检测到运行中的 `codex` / `Codex 桌面端` / `ChatGPT(Codex)` 客户端：**先自动优雅关闭**（发 WM_CLOSE，最多等约 3.5 秒，残留进程再结束；关闭失败则取消切号、不修改 `auth.json`）；随后回写旧账号最新 Token、备份 `_last.json`、原子替换 `~/.codex/auth.json`；**切完不启动 Codex**。只影响 Codex/ChatGPT 客户端，不会关闭 Antigravity、浏览器或 CodexPanel 自身。
+> - **切换并登录**：执行同样的关闭 → 回写/备份 → 原子切号流程，然后按 `launch_target_mode`（当前为 `desktop`）启动 Codex 桌面端。
+> - 如果关闭 `auto_close_before_switch`：检测到运行中客户端时会弹出「取消 / 重启 / 强制」确认框（“强制”不关闭直接切，可能造成旧进程 Token 冲突，不推荐）。
+> - 切号受 `switch_cooldown_seconds`（当前 60 秒）与 `max_switches_per_10min`（当前 10 分钟 3 次）保护；提示频控时请等待后再切。
+> - 当前账号额度/进程/切号记录保存在 `%LOCALAPPDATA%\CodexPanel\` 本机目录；本仓库与发布包均不包含这些本地数据。
+>
+> ### 🤝 与 Monitor 1.0 配合（可选，半自动联动）
+>
+> - Monitor 1.0 会只读 `%LOCALAPPDATA%\CodexPanel\panel\meta.json`、`switch_log.json`、`settings.json` 与 `~/.codex/auth.json` 的 `account_id/email`（不读取 Token、不写 `auth.json`）。
+> - Monitor 中 5h 剩余额度 ≤6% 时进入「计划切号」：暂停 Codex 自动重试并在页面提示；你在 CodexPanel 点普通 **「切换」** 即可（本优化版会自动关闭 Codex 再切号，且不启动 Codex）。
+> - Monitor 检测到 `auth.json` / `switch_log.json` 变化后，自动用当前账号的 CodexPanel 缓存额度刷新显示、恢复自动重试并提示“已切换账号”。
+> - 如果你只想用 Monitor 而不打开 Codex 桌面端：确保 Monitor 没有执行中的 Codex 任务后直接点「切换」即可，无需点「切换并登录」。
+>
+> ### 🧹 本发布包不包含本地记录
+>
+> - 源码包与便携包均不包含 `accs/`、`auth.json`、`panel/`、`trash/`、`instances/`、日志、代理节点配置或任何账号/Token/2FA 数据；
+> - 运行时由你首次启动 CodexPanel 后在本机生成 `%LOCALAPPDATA%\CodexPanel\` 数据目录；
+> - 备份、本机预览图与临时测试产物不会进入发布包。
+
 > ### 🚀 小白两步上手（开包即用 / AI 一键部署）
 >
-> - **方式 A · 开包即用（推荐）**：直接点击下载 👉 **[CodexPanel-1.1.0-win-x64.zip](https://github.com/myutan8/CodexPanel/releases/download/v1.1.0/CodexPanel-1.1.0-win-x64.zip)**（或访问 [最新 Release 页](https://github.com/myutan8/CodexPanel/releases/latest)）→ 解压后**优先直接双击便携版 `CodexPanel.exe` 运行**（免安装、不写注册表、免管理员；如需自动建桌面/开始菜单快捷方式再运行 `CodexPanel-Setup.exe`）。
+> - **方式 A · 开包即用（推荐）**：直接点击下载 👉 **[CodexPanel-1.2.0-win-x64.zip](https://github.com/myutan8/CodexPanel/releases/download/v1.2.0/CodexPanel-1.2.0-win-x64.zip)**（或访问 [最新 Release 页](https://github.com/myutan8/CodexPanel/releases/latest)）→ 解压后**优先直接双击便携版 `CodexPanel.exe` 运行**（免安装、不写注册表、免管理员；如需自动建桌面/开始菜单快捷方式再运行 `CodexPanel-Setup.exe`）。
 > - **方式 B · 交给 AI 一键部署**：如果不想自己折腾下载或 Python 环境，直接复制本仓库链接发给你的 AI 助手（Antigravity / Codex / Cursor / Claude Code 等）：
 >   ```text
 >   帮我把 https://github.com/myutan8/CodexPanel 这个项目下载并一键安装部署好（顺便帮我配好 curl_cffi 和 pyotp 依赖）
@@ -33,7 +64,7 @@
 
 针对多账号使用过程中常见的 **Refresh Token 并发刷新碰撞**、**本地中转代理改动配置**、**账号配额与订阅到期不透明** 以及 **2FA / Access Token 维护繁琐** 等痛点，CodexPanel 坚持 **「纯本地原子快照切换 + 按需一次性短进程协议助手」** 的极简架构：
 
-- **原生直连与凭据保护设计**：不搭建本地代理网关，不监听常驻端口，不修改 Codex 官方直连链路；切号前自动检测运行中的 Codex 进程、优雅退出并回写最新 Refresh Token，保留 `_last.json` 一键回滚点。
+- **原生直连与凭据保护设计**：默认不搭建本地代理网关、不监听常驻端口（可选代理池 hub 仅在显式启用时监听本机回环地址），不修改 Codex 官方直连链路；切号前自动检测运行中的 Codex 进程、优雅退出并回写最新 Refresh Token，保留 `_last.json` 一键回滚点。
 - **零重型依赖与极小体积**：主程序使用 Windows 自带 `.NET Framework 4.8` 编译为单个原生 WinForms 可执行文件（`CodexPanel.exe` 约 440 KB，`CodexPanel-Setup.exe` GZip 压缩安装包约 309 KB），无需 Electron、无需 WebView2 运行时、无需管理员权限；实测运行内存仅约 38~45 MB。
 - **开箱即用的现代化体验**：提供深色（Dark）/ 浅色（Light）双主题热切换、高 DPI（100%~250%）与小屏自适应、Windows Store Python 假别名自动跳过、隐私脱敏模式、回收站防误删、一键关闭本地 Codex/GPT 进程与多格式导入导出中心。
 
@@ -190,10 +221,10 @@ codex-panel/
 
 ### 方式一：便携免安装版（推荐，解压即用）
 
-1. 从 [Releases](https://github.com/myutan8/CodexPanel/releases) 页面下载 `CodexPanel-1.1.0-win-x64.zip` 与 `SHA256SUMS.txt` 并解压到任意可写目录（如 `D:\Tools\CodexPanel\`）。
+1. 从 [Releases](https://github.com/myutan8/CodexPanel/releases) 页面下载 `CodexPanel-1.2.0-win-x64.zip` 与 `SHA256SUMS.txt` 并解压到任意可写目录（如 `D:\Tools\CodexPanel\`）。
 2. （推荐）在 PowerShell 中校验压缩包完整性：
    ```powershell
-   Get-FileHash .\CodexPanel-1.1.0-win-x64.zip -Algorithm SHA256
+   Get-FileHash .\CodexPanel-1.2.0-win-x64.zip -Algorithm SHA256
    Get-Content .\SHA256SUMS.txt
    ```
 3. 保留 **`CodexPanel.exe`** 与同级 **`helper\`** 目录，**直接双击 `CodexPanel.exe` 即可运行**，免安装、不写注册表、无需管理员权限。
@@ -223,8 +254,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
 构建完成后自动生成：
-- `dist\CodexPanel-1.1.0-win-x64\`：含 `CodexPanel-Setup.exe`、`CodexPanel.exe`、`Uninstall.exe`、`helper\`、`LICENSE`、`README.md`、`INSTALL.md`、`SHA256SUMS.txt`
-- `release\CodexPanel-1.1.0-win-x64.zip`、`release\CodexPanel-1.1.0-source.zip`、`release\SHA256SUMS.txt`
+- `dist\CodexPanel-1.2.0-win-x64\`：含 `CodexPanel-Setup.exe`、`CodexPanel.exe`、`Uninstall.exe`、`helper\`、`LICENSE`、`README.md`、`INSTALL.md`、`SHA256SUMS.txt`
+- `release\CodexPanel-1.2.0-win-x64.zip`、`release\CodexPanel-1.2.0-source.zip`、`release\SHA256SUMS.txt`
 
 ### 可选：配置 Python 协议助手环境
 

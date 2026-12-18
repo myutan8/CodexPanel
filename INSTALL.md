@@ -96,9 +96,11 @@ Get-Content .\SHA256SUMS.txt
 ### 5. 切换与验证
 
 1. 选中目标账号行，点「切换」或「切换并登录」（或双击该行）。
-2. 如果 Codex 客户端仍在运行，面板会提示；推荐选择「自动关闭并切号重启」。
-3. 切换后重启 Codex 客户端（选「切换并登录」时会自动启动），登录态变成目标账号。
-4. 点左侧「自检」检查当前登录、客户端进程、config 劫持、cockpit 残留、重复身份、过期 token。
+2. 当前 `auto_close_before_switch` 默认开启：检测到运行中的 Codex/ChatGPT 客户端时会先优雅关闭（最多约 3.5 秒，残留进程再结束；关闭失败则取消切号、不改 `auth.json`），只关 Codex/ChatGPT 客户端，不关 Antigravity/浏览器/CodexPanel。
+3. **「切换」**：关闭（如有需要）→ 回写旧 Token/备份 `_last.json` → 原子替换 `auth.json` → **不启动 Codex**；适合只用 Monitor、不打开 Codex 桌面端的场景。
+4. **「切换并登录」**：同样的关闭/切号流程后，再按 `launch_target_mode`（默认 desktop）启动 Codex 桌面端。
+5. 若关闭了 `auto_close_before_switch`，运行中的客户端会触发「取消 / 重启 / 强制」弹框；不推荐选“强制”（旧客户端可能持有旧账号 Token）。
+6. 点左侧「自检」检查当前登录、客户端进程、config 劫持、cockpit 残留、重复身份、过期 token。
 
 ### 6. 升级
 
@@ -141,7 +143,7 @@ Get-Content .\SHA256SUMS.txt
 本程序由 .NET Framework `csc.exe` 本地编译，未加壳；若杀毒软件误报，请检查其隔离区并加入信任，或使用源码自行编译。
 
 **切换时提示 Codex 客户端正在运行**
-先退出 Codex 桌面应用、VS Code 里的 Codex 和所有 CLI。
+默认 `auto_close_before_switch=true` 时，「切换」/「切换并登录」会自动先关闭 Codex/ChatGPT 客户端再切号（「切换」切完不启动 Codex，「切换并登录」会启动桌面端）。如果已关闭该设置，请先退出 Codex 桌面应用、VS Code 里的 Codex 和所有 CLI，或在弹框中选择取消/重启；「强制」可能造成旧客户端 Token 冲突。
 
 **提示 auth.json 不存在**
 先在官方 Codex 客户端登录一个账号；本工具不负责登录流程。
@@ -188,7 +190,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
 构建会编译 `CodexPanel.exe`、`Uninstall.exe`、`CodexPanel-Setup.exe`（内嵌前两者与 `helper\`），并生成
-`dist\CodexPanel-1.1.0-win-x64\` 与对应 zip。
+`dist\CodexPanel-1.2.0-win-x64\` 与对应 zip。
 
 发布前建议检查：
 

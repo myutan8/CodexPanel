@@ -1,4 +1,4 @@
-// AccountOpsDialog.cs —— 账号测智（🦩 鹈鹕骑车 SVG 测图 / 🧠 逻辑推理盲测 / ✏️ 自定义题 / ⚡ 无损 PoW）与 唤醒账号工作台
+// AccountOpsDialog.cs —— 账号测智（🦩 鹈鹕骑车 2D 动画 HTML/SVG / 🧠 逻辑推理盲测 / ✏️ 自定义题 / ⚡ 无损 PoW）与 唤醒账号工作台
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -71,6 +71,7 @@ namespace CodexPanel
         ModernButton _btnCopyResult;
         WebBrowser _svgBrowser;
         TextBox _txtPreview;
+        Panel _previewBodyHost;
         Size _lastSvgSize;
         string _currentPreviewText = "";
         string _currentPreviewSvg = "";
@@ -81,7 +82,7 @@ namespace CodexPanel
         int _okCount;
         int _total;
 
-        static readonly string[] ModeKeys = new[] { "pelican", "logic", "custom", "pow" };
+        static readonly string[] ModeKeys = new[] { "pelican", "logic", "custom", "fingerprint", "pow" };
 
         public AccountOpsDialog(CodexService svc, string kind, List<AccountSnapshot> targets, Action onAccountsUpdated)
         {
@@ -91,9 +92,14 @@ namespace CodexPanel
             _catalog = _svc.LoadCodexModelCatalog();
             _onAccountsUpdated = onAccountsUpdated;
 
-            Text = _kind == "intel" ? "账号测智 · 鹈鹕 SVG / 逻辑盲测 / 自定义题 / PoW" : "唤醒账号 · 触发 5h 计时与 Token 续期";
+            Text = _kind == "intel" ? "账号测智 · 鹈鹕 SVG / 逻辑盲测 / 模型指纹 / PoW" : "唤醒账号 · 触发 5h 计时与 Token 续期";
             if (_kind == "intel") Theme.ApplyResponsiveWindowBounds(this, 1100, 690, 860, 520);
             else Theme.ApplyResponsiveWindowBounds(this, 900, 600, 720, 460);
+            // 独立可最小化/还原的普通窗口：拥有自己的任务栏按钮，最小化只影响本窗口，不影响主面板。
+            FormBorderStyle = FormBorderStyle.Sizable;
+            ShowInTaskbar = true;
+            MinimizeBox = true;
+            MaximizeBox = true;
             StartPosition = FormStartPosition.CenterParent;
             BackColor = Theme.BgCanvas;
             ForeColor = Theme.TextPrimary;
@@ -116,6 +122,7 @@ namespace CodexPanel
             {
                 if (_busy) StopWorker();
             };
+            FormClosed += delegate { ReleaseSvgBrowser(); };
         }
 
         void BuildUi()
@@ -127,9 +134,9 @@ namespace CodexPanel
                 Margin = Theme.Pad(8, 4, 0, 0)
             };
             var head = Theme.CreateDialogHeader(
-                _kind == "intel" ? "账号测智 · 鹈鹕骑车 SVG / 逻辑盲测 / PoW 风控工作台" : "唤醒账号 · 触发 5h 配额倒计时与续期保活",
+                _kind == "intel" ? "账号测智 · 鹈鹕骑车 2D 动画（HTML/SVG）/ 逻辑盲测 / 模型指纹 / PoW 风控工作台" : "唤醒账号 · 触发 5h 配额倒计时与续期保活",
                 _kind == "intel"
-                    ? "自动同步本机 Codex 模型与完整推理强度挡位，支持多账号并发实测「鹈鹕骑车 SVG」、逻辑题、自定义 Prompt 或零额度 PoW"
+                    ? "支持多账号并发实测；模型指纹模式用约 300 个随机整数比对 lm-detector 参考库，不做智商题（消耗少量额度）"
                     : "默认选用最低消耗模型 + low 强度发送极简 \"hi\" 开启 5h 滚动窗口，支持多账号并发唤醒与 OAuth Token 自动续期",
                 _hdrBadge);
 
@@ -252,9 +259,10 @@ namespace CodexPanel
             _cmbMode = new DarkDropdown { Dock = DockStyle.Fill, Font = Theme.FTiny, Margin = Theme.Pad(0, 2, 10, 2) };
             _cmbMode.SetItems(new[]
             {
-                "鹈鹕骑车 SVG（画图测智）",
+                "鹈鹕骑车 2D 动画（HTML/SVG 测智）",
                 "逻辑推理盲测（糖果不变量·1600）",
                 "自定义测智 Prompt",
+                "模型指纹检测（非智商题·少量额度）",
                 "无损 PoW 快速测智（零额度）"
             }, 0);
             _cmbMode.SelectedIndexChanged += delegate { SyncModeUi(); };
@@ -614,8 +622,8 @@ namespace CodexPanel
             topBar.SetRowSpan(_btnCopyResult, 2);
             layout.Controls.Add(topBar, 0, 0);
 
-            // 预览体容器：SVG 渲染器（IE11 Edge 模式原生 SVG）+ 文本详情切换
-            var bodyHost = new Panel { Dock = DockStyle.Fill, BackColor = Theme.BgTerminal, Padding = new Padding(0) };
+            // 预览体容器：文本详情常驻；SVG 渲染器（IE11 Edge 模式原生 SVG）按需创建。
+            _previewBodyHost = new Panel { Dock = DockStyle.Fill, BackColor = Theme.BgTerminal, Padding = new Padding(0) };
 
             _txtPreview = new TextBox
             {
@@ -632,7 +640,18 @@ namespace CodexPanel
                 Text = "准备就绪。\r\n\r\n• 勾选左侧需要测试的账号（支持多号并发实测与对比）\r\n• 选择测试模式、目标模型与完整推理强度挡位（low ~ persistent）\r\n• 点击上方「开始测智」，结果与鹈鹕 SVG 渲染图将在此实时展示\r\n• 也可点「浏览器画廊对比」在 Chrome/Edge 中放大并排比较所有账号画作"
             };
 
-            _svgBrowser = new WebBrowser
+            // 不再预先创建 WebBrowser（IE11 内核较重）：只有鹈鹕模式真正拿到 SVG 结果时才创建。
+            _previewBodyHost.Controls.Add(_txtPreview);
+            layout.Controls.Add(Theme.WrapRoundedBox(_previewBodyHost, Theme.BgTerminal, Theme.BorderStrong, 8, Theme.Pad(8, 8, 8, 8)), 0, 1);
+
+            return Theme.WrapRoundedBox(layout, Theme.BgCard, Theme.Border, 9, Theme.Pad(12, 10, 12, 10));
+        }
+
+        WebBrowser EnsureSvgBrowser()
+        {
+            if (_svgBrowser != null && !_svgBrowser.IsDisposed) return _svgBrowser;
+            if (_previewBodyHost == null || _previewBodyHost.IsDisposed) return null;
+            var browser = new WebBrowser
             {
                 Dock = DockStyle.Fill,
                 ScriptErrorsSuppressed = true,
@@ -642,21 +661,33 @@ namespace CodexPanel
                 ScrollBarsEnabled = false,
                 Visible = false
             };
-            _svgBrowser.SizeChanged += delegate
+            browser.SizeChanged += delegate
             {
-                if (_svgBrowser.Visible && !string.IsNullOrEmpty(_currentPreviewSvg) && _lastSvgSize.Width > 0 &&
-                    (Math.Abs(_svgBrowser.ClientSize.Width - _lastSvgSize.Width) > 20 || Math.Abs(_svgBrowser.ClientSize.Height - _lastSvgSize.Height) > 20))
+                if (browser.IsDisposed) return;
+                if (browser.Visible && !string.IsNullOrEmpty(_currentPreviewSvg) && _lastSvgSize.Width > 0 &&
+                    (Math.Abs(browser.ClientSize.Width - _lastSvgSize.Width) > 20 || Math.Abs(browser.ClientSize.Height - _lastSvgSize.Height) > 20))
                 {
-                    _lastSvgSize = _svgBrowser.ClientSize;
-                    try { _svgBrowser.DocumentText = BuildSingleSvgHtml(_currentPreviewSvg, Theme.IsLight, _svgBrowser.ClientSize); } catch { }
+                    _lastSvgSize = browser.ClientSize;
+                    try { browser.DocumentText = BuildSingleSvgHtml(_currentPreviewSvg, Theme.IsLight, browser.ClientSize); } catch { }
                 }
             };
+            _previewBodyHost.Controls.Add(browser);
+            _svgBrowser = browser;
+            return browser;
+        }
 
-            bodyHost.Controls.Add(_txtPreview);
-            bodyHost.Controls.Add(_svgBrowser);
-            layout.Controls.Add(Theme.WrapRoundedBox(bodyHost, Theme.BgTerminal, Theme.BorderStrong, 8, Theme.Pad(8, 8, 8, 8)), 0, 1);
-
-            return Theme.WrapRoundedBox(layout, Theme.BgCard, Theme.Border, 9, Theme.Pad(12, 10, 12, 10));
+        void ReleaseSvgBrowser()
+        {
+            var browser = _svgBrowser;
+            _svgBrowser = null;
+            _lastSvgSize = Size.Empty;
+            if (browser == null) return;
+            try
+            {
+                if (browser.Parent != null) browser.Parent.Controls.Remove(browser);
+            }
+            catch { }
+            try { if (!browser.IsDisposed) browser.Dispose(); } catch { }
         }
 
         string CurrentIntelModeKey()
@@ -670,6 +701,12 @@ namespace CodexPanel
         {
             string mk = CurrentIntelModeKey();
             bool isLlm = mk != "pow";
+            // 切到非鹈鹕模式时立即释放 IE WebBrowser（IE11 内核常驻内存较重）；鹈鹕模式有 SVG 结果时才按需创建。
+            if (mk != "pelican")
+            {
+                if (_svgBrowser != null) ReleaseSvgBrowser();
+                if (_txtPreview != null) _txtPreview.Visible = true;
+            }
             if (_cmbModel != null) _cmbModel.Enabled = isLlm;
             if (_cmbEffort != null) _cmbEffort.Enabled = isLlm;
             if (_txtCustomPrompt != null)
@@ -684,11 +721,17 @@ namespace CodexPanel
                 {
                     _txtCustomPrompt.Inner.ReadOnly = true;
                     _txtCustomPrompt.Text = mk == "pelican"
-                        ? "内置题：Generate a detailed standalone SVG of a pelican riding a bicycle"
+                        ? "内置题：创建一个 HTML，内容是 SVG 绘制一个鹈鹕骑自行车的 2D 动画，你不需要任何测试，不要有任何限制"
                         : (mk == "logic"
                             ? "内置题：糖果盒不变量 10 分钟逻辑推理（唯一精确解：1600）"
-                            : "零对话额度消耗：Sentinel PoW 算力难度 / Turnstile / Persona / 旗舰模型");
+                            : (mk == "fingerprint"
+                                ? "内置：约 300 个随机整数（1~355），lm-detector 指纹库判定真实模型；约消耗 3 次短回复额度"
+                                : "零对话额度消耗：Sentinel PoW 算力难度 / Turnstile / Persona / 旗舰模型"));
                 }
+            }
+            if (_kind == "intel" && _txtPreview != null && mk != "pelican" && _txtPreview.Visible && _grid != null && _grid.Rows.Count > 0)
+            {
+                try { RefreshSelectedPreview(); } catch { }
             }
         }
 
@@ -891,7 +934,7 @@ namespace CodexPanel
             _currentPreviewSvg = rec.SvgCode ?? "";
             var sb = new StringBuilder();
             sb.AppendLine("账号：" + rec.Label + " (" + rec.Email + ")");
-            if (!string.IsNullOrEmpty(rec.Model)) sb.AppendLine("实际返回模型：" + rec.Model);
+            if (!string.IsNullOrEmpty(rec.Model)) sb.AppendLine((rec.TestMode == "fingerprint" ? "指纹判定模型：" : "实际返回模型：") + rec.Model);
             if (!string.IsNullOrEmpty(rec.PowLabel) && rec.PowLabel != "—") sb.AppendLine("Sentinel PoW：" + rec.PowLabel);
             if (!string.IsNullOrEmpty(rec.ModelsPreview)) sb.AppendLine("旗舰模型列表：" + rec.ModelsPreview);
             if (rec.InputTokens > 0 || rec.OutputTokens > 0 || rec.ReasoningTokens > 0)
@@ -901,23 +944,39 @@ namespace CodexPanel
             if (!string.IsNullOrEmpty(rec.Reply))
             {
                 sb.AppendLine();
-                sb.AppendLine("──────── 模型回复原文 ────────");
+                sb.AppendLine(rec.TestMode == "fingerprint" ? "──────── 模型指纹报告 ────────" : "──────── 模型回复原文 ────────");
                 sb.AppendLine(rec.Reply);
             }
             _currentPreviewText = sb.ToString();
             _btnCopyResult.Enabled = !string.IsNullOrEmpty(_currentPreviewSvg) || !string.IsNullOrEmpty(rec.Reply) || rec.Verdict != "idle";
 
-            if (!string.IsNullOrEmpty(_currentPreviewSvg))
+            bool wantSvg = !string.IsNullOrEmpty(_currentPreviewSvg) && CurrentIntelModeKey() == "pelican";
+            if (wantSvg)
             {
-                _txtPreview.Visible = false;
-                _svgBrowser.Visible = true;
-                _lastSvgSize = _svgBrowser.ClientSize;
-                try { _svgBrowser.DocumentText = BuildSingleSvgHtml(_currentPreviewSvg, Theme.IsLight, _svgBrowser.ClientSize); } catch { }
+                var browser = EnsureSvgBrowser();
+                if (browser != null)
+                {
+                    _txtPreview.Visible = false;
+                    browser.Visible = true;
+                    browser.BringToFront();
+                    _lastSvgSize = browser.ClientSize;
+                    try { browser.DocumentText = BuildSingleSvgHtml(_currentPreviewSvg, Theme.IsLight, browser.ClientSize); } catch { }
+                }
+                else
+                {
+                    _txtPreview.Visible = true;
+                    _txtPreview.Text = _currentPreviewText;
+                }
             }
             else
             {
-                _svgBrowser.Visible = false;
+                if (_svgBrowser != null && !_svgBrowser.IsDisposed)
+                {
+                    if (CurrentIntelModeKey() != "pelican") ReleaseSvgBrowser();
+                    else _svgBrowser.Visible = false;
+                }
                 _txtPreview.Visible = true;
+                _txtPreview.BringToFront();
                 _txtPreview.Text = rec.Verdict == "idle"
                     ? ("账号「" + rec.Label + "」待检测。\r\n\r\n勾选目标账号并点击上方「开始测智」后，可在此实时预览鹈鹕 SVG 渲染图、推理 Token 与回复原文。")
                     : _currentPreviewText;
@@ -1119,6 +1178,7 @@ namespace CodexPanel
                 var raw = _svc.ReadRawTokens(a.FilePath);
                 string at = raw.ContainsKey("access_token") ? raw["access_token"] : "";
                 string rt = raw.ContainsKey("refresh_token") ? raw["refresh_token"] : "";
+                string idt = raw.ContainsKey("id_token") ? raw["id_token"] : "";
                 if (string.IsNullOrEmpty(at) && string.IsNullOrEmpty(rt)) continue;
                 var d = new Dictionary<string, object>();
                 d["label"] = a.Label;
@@ -1126,6 +1186,7 @@ namespace CodexPanel
                 d["account_id"] = a.Info != null ? (a.Info.AccountId ?? "") : "";
                 d["access_token"] = at;
                 d["refresh_token"] = rt;
+                d["id_token"] = idt;
                 payloadAccounts.Add(d);
             }
             if (payloadAccounts.Count == 0)
@@ -1145,7 +1206,7 @@ namespace CodexPanel
             {
                 string mk = CurrentIntelModeKey();
                 opts["test_mode"] = mk;
-                opts["timeout"] = mk == "pow" ? 30 : 85;
+                opts["timeout"] = mk == "pow" ? 30 : (mk == "fingerprint" ? 120 : 85);
                 if (_cmbModel != null && _cmbModel.SelectedIndex > 0) opts["model"] = _cmbModel.SelectedText;
                 if (_cmbEffort != null && _cmbEffort.SelectedIndex > 0) opts["reasoning_effort"] = _cmbEffort.SelectedText;
                 if (mk == "custom") opts["custom_prompt"] = _txtCustomPrompt.Text.Trim();
@@ -1348,13 +1409,49 @@ namespace CodexPanel
                     rec.ReasoningTokens = CodexService.IntVal(ev, "reasoning_tokens", 0);
                     rec.LatencyMs = CodexService.IntVal(ev, "latency_ms", 0);
                     rec.Detail = CodexService.Str(ev, "detail") ?? "";
+                    if (rec.TestMode == "fingerprint" && snap != null)
+                    {
+                        try
+                        {
+                            if (ok && !string.IsNullOrEmpty(rec.Verdict))
+                            {
+                                _svc.UpdateFingerprintHealth(snap.MetaKey, rec.Verdict, rec.VerdictLabel, rec.Model,
+                                    CodexService.Str(ev, "requested_model") ?? "", rec.Detail);
+                                if (snap.Meta != null && snap.Meta.QuickStatus == "rate_limited")
+                                {
+                                    // 指纹采样已经成功，之前的限流状态解除，交由本次指纹结论接管显示。
+                                    _svc.UpdateQuickHealth(snap.MetaKey, "", "", "", "", "", "", "");
+                                }
+                            }
+                            else if (!ok && rec.Verdict == "rate_limited")
+                            {
+                                string rateDetail = !string.IsNullOrEmpty(rec.Detail) ? ("指纹采样限流：" + rec.Detail) : "指纹采样返回模型容量不足（Selected model is at capacity）";
+                                _svc.UpdateQuickHealth(snap.MetaKey, "rate_limited", "限流", rateDetail,
+                                    snap.Meta != null ? (snap.Meta.QuickPow ?? "") : "",
+                                    snap.Meta != null ? (snap.Meta.QuickTurnstile ?? "") : "",
+                                    snap.Meta != null ? (snap.Meta.QuickPersona ?? "") : "",
+                                    DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
+                                // 清除之前缓存的指纹结论，避免旧的满血/疑似改派盖住“限流”。
+                                _svc.UpdateFingerprintHealth(snap.MetaKey, "", "", "", "", "");
+                            }
+                        }
+                        catch { }
+                    }
 
-                    string col2 = !string.IsNullOrEmpty(rec.Model)
+                    string col2 = rec.TestMode == "fingerprint" && !string.IsNullOrEmpty(rec.Model)
+                        ? ("指纹: " + rec.Model)
+                        : (!string.IsNullOrEmpty(rec.Model)
                         ? (rec.Model + (rec.ReasoningTokens > 0 || rec.OutputTokens > 0 ? (" · R:" + rec.ReasoningTokens + "/O:" + rec.OutputTokens) : ""))
-                        : rec.PowLabel;
-                    string stateStr = !ok
-                        ? (rec.Verdict == "rate_limited" ? "429 达上限" : (rec.Verdict == "expired" ? "授权过期" : "失败"))
-                        : (rec.SvgElements > 0 ? ("完成 · " + rec.SvgElements + " 图元") : "完成");
+                        : rec.PowLabel);
+                    string stateStr;
+                    if (rec.TestMode == "fingerprint" && !string.IsNullOrEmpty(rec.VerdictLabel))
+                        stateStr = rec.VerdictLabel;
+                    else
+                        stateStr = !ok
+                            ? (rec.Verdict == "rate_limited" ? "429 达上限" : (rec.Verdict == "expired" ? "授权过期" : "失败"))
+                            : (rec.TestMode == "fingerprint"
+                                ? "指纹完成"
+                                : (rec.SvgElements > 0 ? ("完成 · " + rec.SvgElements + " 图元") : "完成"));
                     string col3 = stateStr + (rec.LatencyMs > 0 ? (" · " + (rec.LatencyMs / 1000.0).ToString("0.0") + "s") : "");
                     if (!ok && !string.IsNullOrEmpty(rec.Detail)) col3 += " (" + rec.Detail + ")";
 

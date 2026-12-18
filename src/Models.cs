@@ -32,6 +32,19 @@ namespace CodexPanel
         public string SubscriptionUntil = ""; // YYYY-MM-DD (Plus / Pro / Team 订阅到期日)
         public string AuthStatus = "";        // ok | rate_limited | auth_expired | at_only
         public string AuthStatusDetail = "";
+        public string QuickStatus = "";       // full | light_risk | suspect_degraded | rate_limited | auth_expired | unknown | frozen
+        public string QuickLabel = "";        // 满血 / 轻风控 / 疑似降智 / 限流 / 失效 / 未测 / 静置
+        public string QuickDetail = "";
+        public string QuickCheckedAt = "";
+        public string QuickPow = "";
+        public string QuickTurnstile = "";
+        public string QuickPersona = "";
+        public string FingerprintVerdict = "";  // clean | warn | degraded | error
+        public string FingerprintLabel = "";
+        public string FingerprintPredicted = "";
+        public string FingerprintRequested = "";
+        public string FingerprintCheckedAt = "";
+        public string FingerprintDetail = "";
 
         public static List<string> ParseTags(string raw)
         {

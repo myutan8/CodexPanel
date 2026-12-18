@@ -25,6 +25,7 @@ namespace CodexPanel
         readonly List<AccountSnapshot> _filteredAccounts = new List<AccountSnapshot>();
         readonly HashSet<string> _checkedLabels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         readonly List<string> _tagFilterValues = new List<string>();
+        readonly Dictionary<string, AccountOpsDialog> _modelessOps = new Dictionary<string, AccountOpsDialog>(StringComparer.OrdinalIgnoreCase);
         bool _suppressTagFilterEvent;
 
         AccountSnapshot _recommended;
@@ -175,7 +176,7 @@ namespace CodexPanel
             _btnExport = new ModernButton("导出", ButtonVariant.Secondary, 56) { Margin = Theme.Pad(0, 0, 6, 0) };
             _btnExport.Click += delegate { OpenExportDialog(0); };
 
-            _btnQuotaSync = new ModernButton("刷新状态", ButtonVariant.Secondary, 80) { Margin = Theme.Pad(0, 0, 6, 0) };
+            _btnQuotaSync = new ModernButton("一键体检", ButtonVariant.Secondary, 92) { Margin = Theme.Pad(0, 0, 6, 0) };
             _btnQuotaSync.Click += delegate { SyncAccountsQuotaAsync(BatchTargets()); };
 
             _btnReauth = new ModernButton("重新授权", ButtonVariant.Amber, 82) { Margin = Theme.Pad(0, 0, 6, 0) };
@@ -757,6 +758,33 @@ namespace CodexPanel
                 int idx = _grid.Rows.Add("", a.Label, "", sortExp, a.EffectiveStatusCode);
                 _grid.Rows[idx].Tag = a;
                 _grid.Rows[idx].Height = Theme.S(64);
+                try
+                {
+                    string quickLabel = a.Meta != null ? (a.Meta.QuickLabel ?? "") : "";
+                    string fpLabel = a.Meta != null ? (a.Meta.FingerprintLabel ?? "") : "";
+                    if (!string.IsNullOrEmpty(quickLabel) || !string.IsNullOrEmpty(fpLabel))
+                    {
+                        var tipLines = new List<string>();
+                        if (a.Meta != null && !string.IsNullOrEmpty(quickLabel))
+                        {
+                            tipLines.Add("轻量快筛：" + quickLabel + "（不代表模型指纹）");
+                            if (!string.IsNullOrEmpty(a.Meta.QuickDetail)) tipLines.Add(a.Meta.QuickDetail);
+                            if (!string.IsNullOrEmpty(a.Meta.QuickPow)) tipLines.Add("PoW：" + a.Meta.QuickPow);
+                            if (!string.IsNullOrEmpty(a.Meta.QuickTurnstile)) tipLines.Add("Turnstile：" + a.Meta.QuickTurnstile);
+                            if (!string.IsNullOrEmpty(a.Meta.QuickPersona)) tipLines.Add("Persona：" + a.Meta.QuickPersona);
+                            if (!string.IsNullOrEmpty(a.Meta.QuickCheckedAt)) tipLines.Add("快筛时间：" + a.Meta.QuickCheckedAt);
+                        }
+                        if (a.Meta != null && !string.IsNullOrEmpty(fpLabel))
+                        {
+                            tipLines.Add("模型指纹：" + fpLabel + (string.IsNullOrEmpty(a.Meta.FingerprintPredicted) ? "" : (" · 判定 " + a.Meta.FingerprintPredicted)));
+                            if (!string.IsNullOrEmpty(a.Meta.FingerprintRequested)) tipLines.Add("请求模型：" + a.Meta.FingerprintRequested);
+                            if (!string.IsNullOrEmpty(a.Meta.FingerprintDetail)) tipLines.Add(a.Meta.FingerprintDetail);
+                            if (!string.IsNullOrEmpty(a.Meta.FingerprintCheckedAt)) tipLines.Add("指纹检测时间：" + a.Meta.FingerprintCheckedAt);
+                        }
+                        _grid.Rows[idx].Cells[4].ToolTipText = string.Join("\n", tipLines.ToArray());
+                    }
+                }
+                catch { }
             }
             _grid.ResumeLayout();
             _grid.InvalidateCell(0, -1);
@@ -968,8 +996,28 @@ namespace CodexPanel
                 float x = b.Left + Theme.Sf(10f);
                 float cy = b.Top + b.Height / 2f;
                 string st = a.EffectiveStatusCode;
+                string qLabel = a.Meta != null ? (a.Meta.QuickLabel ?? "") : "";
+                string qStatus = a.Meta != null ? (a.Meta.QuickStatus ?? "") : "";
+                string fpVerdict = a.Meta != null ? (a.Meta.FingerprintVerdict ?? "") : "";
+                if (a.Meta != null && !string.IsNullOrEmpty(fpVerdict))
+                {
+                    if (fpVerdict == "clean") { qLabel = "满血"; qStatus = "fingerprint_clean"; }
+                    else if (fpVerdict == "degraded") { qLabel = "已改派"; qStatus = "fingerprint_degraded"; }
+                    else if (fpVerdict == "warn") { qLabel = "疑似改派"; qStatus = "fingerprint_warn"; }
+                }
 
-                if (st == "rate_limited")
+                if (!string.IsNullOrEmpty(qLabel))
+                {
+                    Color qbg, qfg, qbd;
+                    if (qStatus == "normal" || qStatus == "fingerprint_clean") { qbg = Theme.EmeraldBg; qfg = Theme.Emerald; qbd = Theme.EmeraldBorder; }
+                    else if (qStatus == "light_risk" || qStatus == "rate_limited") { qbg = Theme.AmberBg; qfg = Theme.Amber; qbd = Theme.AmberBorder; }
+                    else if (qStatus == "high_risk" || qStatus == "suspect_degraded" || qStatus == "auth_expired" || qStatus == "fingerprint_degraded") { qbg = Theme.RedBg; qfg = Theme.Red; qbd = Theme.RedBorder; }
+                    else if (qStatus == "fingerprint_warn") { qbg = Theme.AmberBg; qfg = Theme.Amber; qbd = Theme.AmberBorder; }
+                    else if (qStatus == "frozen") { qbg = Theme.SkyBg; qfg = Theme.Sky; qbd = Theme.SkyBorder; }
+                    else { qbg = Theme.BgInput; qfg = Theme.TextSecondary; qbd = Theme.BorderStrong; }
+                    DrawSquarePill(g, x, cy - Theme.Sf(11f), Theme.Sf(22f), qLabel, qbg, qfg, qbd);
+                }
+                else if (st == "rate_limited")
                 {
                     DrawSquarePill(g, x, cy - Theme.Sf(11f), Theme.Sf(22f), "429 达上限", Theme.AmberBg, Theme.Amber, Theme.AmberBorder);
                 }
@@ -1118,17 +1166,30 @@ namespace CodexPanel
 
         public void OpenOpsDialog(string kind)
         {
+            string kindKey = string.Equals(kind, "wake", StringComparison.OrdinalIgnoreCase) ? "wake" : "intel";
+            AccountOpsDialog existing;
+            if (_modelessOps.TryGetValue(kindKey, out existing) && existing != null && !existing.IsDisposed)
+            {
+                if (existing.WindowState == FormWindowState.Minimized) existing.WindowState = FormWindowState.Normal;
+                existing.Activate();
+                return;
+            }
             var targets = OpsTargets();
             if (targets.Count == 0)
             {
                 _toast("当前号池为空，请先导入或保存账号存档", Theme.Amber);
                 return;
             }
-            using (var dlg = new AccountOpsDialog(_svc, kind, targets, delegate { _notifyGlobalRefresh(); }))
+            // 测智/唤醒使用独立的非模态窗口：测试期间可以单独最小化、还原和缩放，不会阻塞或带着主面板一起最小化。
+            var dlg = new AccountOpsDialog(_svc, kindKey, targets, delegate { _notifyGlobalRefresh(); });
+            dlg.FormClosed += delegate
             {
-                dlg.ShowDialog(FindForm());
-            }
-            _notifyGlobalRefresh();
+                AccountOpsDialog cur;
+                if (_modelessOps.TryGetValue(kindKey, out cur) && ReferenceEquals(cur, dlg)) _modelessOps.Remove(kindKey);
+                try { _notifyGlobalRefresh(); } catch { }
+            };
+            _modelessOps[kindKey] = dlg;
+            dlg.Show(FindForm());
         }
 
         List<AccountSnapshot> BatchTargets()
@@ -1196,8 +1257,8 @@ namespace CodexPanel
 
             _syncingQuota = true;
             _btnQuotaSync.Enabled = false;
-            _btnQuotaSync.Text = "刷新中…";
-            _toast("正在检查 " + payloadList.Count + " 个账号的可用状态与配额…", Theme.Sky);
+            _btnQuotaSync.Text = "体检中…";
+            _toast("正在检查 " + payloadList.Count + " 个账号的额度与轻量满血快筛…", Theme.Sky);
 
             var req = new Dictionary<string, object>();
             req["op"] = "fetch_quota";
@@ -1210,6 +1271,8 @@ namespace CodexPanel
             opts["timeout"] = 25;
             opts["circuit_breaker_limit"] = _svc.Settings.CircuitBreakerLimit;
             opts["workers"] = Math.Max(1, Math.Min(8, _svc.Settings.Workers <= 1 ? 3 : _svc.Settings.Workers));
+            opts["light_probe"] = true;
+            opts["quick_max_age_seconds"] = 300;
             var qPool = ParseSettingsProxyPool();
             if (qPool.Count > 0) opts["proxy_pool"] = qPool;
             req["options"] = opts;
@@ -1279,6 +1342,25 @@ namespace CodexPanel
                                             CodexService.Str(ev, "subscription_until") ?? "",
                                             CodexService.Str(ev, "auth_status") ?? "",
                                             authDet);
+                                        string qStatus = CodexService.Str(ev, "quick_status") ?? "";
+                                        string qLabel = CodexService.Str(ev, "quick_label") ?? "";
+                                        string qDetail = CodexService.Str(ev, "quick_detail") ?? "";
+                                        string qPow = CodexService.Str(ev, "quick_pow") ?? "";
+                                        string qTurn = CodexService.Str(ev, "quick_turnstile") ?? "";
+                                        string qPersona = CodexService.Str(ev, "quick_persona") ?? "";
+                                        string qAt = CodexService.Str(ev, "quick_checked_at") ?? "";
+                                        string evAuthStatus = CodexService.Str(ev, "auth_status") ?? "";
+                                        string evErrCode = CodexService.Str(ev, "error_code") ?? "";
+                                        if (string.IsNullOrEmpty(qStatus))
+                                        {
+                                            if (evErrCode == "account_frozen") { qStatus = "frozen"; qLabel = "静置"; qDetail = "回收站静置，已跳过联网操作"; }
+                                            else if (evAuthStatus == "rate_limited") { qStatus = "rate_limited"; qLabel = "限流"; qDetail = !string.IsNullOrEmpty(authDet) ? authDet : resErr; }
+                                            else if (evAuthStatus == "auth_expired") { qStatus = "auth_expired"; qLabel = "失效"; qDetail = !string.IsNullOrEmpty(authDet) ? authDet : resErr; }
+                                            else if (!CodexService.BoolVal(ev, "ok", false)) { qStatus = "unknown"; qLabel = "未测"; qDetail = !string.IsNullOrEmpty(authDet) ? authDet : resErr; }
+                                            else { qStatus = "unknown"; qLabel = "未测"; qDetail = "未返回轻量快筛结果"; }
+                                        }
+                                        if (string.IsNullOrEmpty(qAt)) qAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+                                        _svc.UpdateQuickHealth(metaKey, qStatus, qLabel, qDetail, qPow, qTurn, qPersona, qAt);
                                         if (CodexService.BoolVal(ev, "ok", false)) ok++;
                                         else if (string.IsNullOrEmpty(firstFailDetail))
                                             firstFailDetail = !string.IsNullOrEmpty(authDet) ? authDet : resErr;
@@ -1302,7 +1384,7 @@ namespace CodexPanel
                         {
                             _syncingQuota = false;
                             _btnQuotaSync.Enabled = true;
-                            _btnQuotaSync.Text = "刷新状态";
+                            _btnQuotaSync.Text = "一键体检";
                             _notifyGlobalRefresh();
                             if (!string.IsNullOrEmpty(errMsg)) _toast("状态刷新失败：" + errMsg, Theme.Red);
                             else if (ok == 0 && !string.IsNullOrEmpty(firstFailDetail))
@@ -1738,18 +1820,20 @@ namespace CodexPanel
             }
 
             bool needClose = false;
+            bool allowRunning = false;
             var running = _svc.GetRunningClients();
             if (running.Count > 0)
             {
-                if (_svc.Settings.AutoCloseBeforeSwitch && launchAfter) needClose = true;
+                if (_svc.Settings.AutoCloseBeforeSwitch) needClose = true;
                 else
                 {
                     string choice = DarkDialogs.ConfirmRunningClients(FindForm(), running);
                     if (choice == "cancel") { _toast("已取消切换（客户端仍在运行）", Theme.Amber); return; }
                     if (choice == "restart") { needClose = true; launchAfter = true; }
+                    else if (choice == "force") allowRunning = true;
                 }
             }
-            RunSwitchWorker(false, label, needClose, launchAfter);
+            RunSwitchWorker(false, label, needClose, launchAfter, allowRunning);
         }
 
         void SwitchSelected(bool launchAfter)
@@ -1795,21 +1879,23 @@ namespace CodexPanel
 
             bool launchAfter = _svc.Settings.AutoLaunchAfterSwitch;
             bool needClose = false;
+            bool allowRunning = false;
             var running = _svc.GetRunningClients();
             if (running.Count > 0)
             {
-                if (_svc.Settings.AutoCloseBeforeSwitch && launchAfter) needClose = true;
+                if (_svc.Settings.AutoCloseBeforeSwitch) needClose = true;
                 else
                 {
                     string choice = DarkDialogs.ConfirmRunningClients(FindForm(), running);
                     if (choice == "cancel") return;
                     if (choice == "restart") { needClose = true; launchAfter = true; }
+                    else if (choice == "force") allowRunning = true;
                 }
             }
-            RunSwitchWorker(true, null, needClose, launchAfter);
+            RunSwitchWorker(true, null, needClose, launchAfter, allowRunning);
         }
 
-        void RunSwitchWorker(bool isRevert, string label, bool closeRunning, bool launchAfter)
+        void RunSwitchWorker(bool isRevert, string label, bool closeRunning, bool launchAfter, bool allowRunningClients)
         {
             _switching = true;
             if (_btnSwitchOnly != null) _btnSwitchOnly.Enabled = false;
@@ -1823,22 +1909,29 @@ namespace CodexPanel
                 try
                 {
                     int closed;
-                    if (closeRunning) _svc.CloseRunningClientsGracefully(3500, out closed);
-
-                    string swapMsg;
-                    ok = isRevert ? _svc.RevertLast(out swapMsg) : _svc.SwitchToSnapshot(label, out swapMsg);
-                    finalMsg = swapMsg;
-
-                    if (ok && launchAfter)
+                    bool closeOk = true;
+                    if (closeRunning) closeOk = _svc.CloseRunningClientsGracefully(3500, out closed);
+                    if (!closeOk)
                     {
-                        string mode = _svc.Settings.LaunchTargetMode;
-                        if (string.Equals(mode, "none", StringComparison.OrdinalIgnoreCase)) mode = "desktop";
-                        string launchMsg;
-                        bool lok = _svc.LaunchCodexClient(mode, out launchMsg);
-                        if (lok && !string.IsNullOrEmpty(launchMsg))
-                            finalMsg = (isRevert ? "已回滚账号" : ("已切换到「" + label + "」")) + " · " + launchMsg;
-                        else if (!string.IsNullOrEmpty(launchMsg))
-                            finalMsg += "（" + launchMsg + "）";
+                        finalMsg = "无法关闭 Codex 客户端，已取消切号，未修改 auth.json";
+                    }
+                    else
+                    {
+                        string swapMsg;
+                        ok = isRevert ? _svc.RevertLast(allowRunningClients, out swapMsg) : _svc.SwitchToSnapshot(label, allowRunningClients, out swapMsg);
+                        finalMsg = swapMsg;
+
+                        if (ok && launchAfter)
+                        {
+                            string mode = _svc.Settings.LaunchTargetMode;
+                            if (string.Equals(mode, "none", StringComparison.OrdinalIgnoreCase)) mode = "desktop";
+                            string launchMsg;
+                            bool lok = _svc.LaunchCodexClient(mode, out launchMsg);
+                            if (lok && !string.IsNullOrEmpty(launchMsg))
+                                finalMsg = (isRevert ? "已回滚账号" : ("已切换到「" + label + "」")) + " · " + launchMsg;
+                            else if (!string.IsNullOrEmpty(launchMsg))
+                                finalMsg += "（" + launchMsg + "）";
+                        }
                     }
                 }
                 catch (Exception ex) { ok = false; finalMsg = "操作失败：" + ex.Message; }

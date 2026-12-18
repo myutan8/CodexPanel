@@ -1,4 +1,4 @@
-# build.ps1 - 构建 CodexPanel 发布包（零 SDK，使用 Windows 自带 .NET Framework 4.8 csc.exe）
+﻿# build.ps1 - 构建 CodexPanel 发布包（零 SDK，使用 Windows 自带 .NET Framework 4.8 csc.exe）
 # 用法： powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 #
 # 产物：
@@ -12,7 +12,7 @@
 #   dist\CodexPanel-<Version>-win-x64.zip
 
 param(
-    [string]$Version = '1.1.0'
+    [string]$Version = '1.2.0'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -40,7 +40,11 @@ foreach ($need in @('Uninstall.cs', 'Setup.cs', 'README.md', 'INSTALL.md', 'LICE
                     'helper\gpt2fa\rebind.py', 'helper\gpt2fa\chatgpt_ops.py',
                     'helper\gpt2fa\sentinel.py', 'helper\gpt2fa\fingerprint.py',
                     'helper\gpt2fa\totp.py', 'helper\gpt2fa\__init__.py',
-                    'helper\gpt2fa\LICENSE')) {
+                    'helper\gpt2fa\LICENSE',
+                    'helper\local_state.py', 'helper\refresh_guard.py',
+                    'helper\account_proxy_pool.py', 'helper\dormant_guard.py',
+                    'helper\model_fingerprint.py', 'helper\fingerprint_accounts.py',
+                    'helper\quick_health.py', 'helper\proxy_hub.py')) {
     if (-not (Test-Path -LiteralPath (Join-Path $root $need))) { throw "缺少构建输入：$need" }
 }
 
@@ -97,7 +101,16 @@ try {
         (Compress-Payload (Join-Path $root 'helper\gpt2fa\protocol_login.py') 'helper_gpt2fa_protocol_login'),
         (Compress-Payload (Join-Path $root 'helper\gpt2fa\chatgpt_ops.py') 'helper_gpt2fa_chatgpt_ops'),
         (Compress-Payload (Join-Path $root 'helper\gpt2fa\rebind.py') 'helper_gpt2fa_rebind'),
-        (Compress-Payload (Join-Path $root 'helper\gpt2fa\LICENSE') 'helper_gpt2fa_license')
+        (Compress-Payload (Join-Path $root 'helper\gpt2fa\LICENSE') 'helper_gpt2fa_license'),
+        (Compress-Payload (Join-Path $root 'helper\local_state.py') 'helper_local_state'),
+        (Compress-Payload (Join-Path $root 'helper\refresh_guard.py') 'helper_refresh_guard'),
+        (Compress-Payload (Join-Path $root 'helper\account_proxy_pool.py') 'helper_account_proxy_pool'),
+        (Compress-Payload (Join-Path $root 'helper\dormant_guard.py') 'helper_dormant_guard'),
+        (Compress-Payload (Join-Path $root 'helper\model_fingerprint.py') 'helper_model_fingerprint'),
+        (Compress-Payload (Join-Path $root 'helper\fingerprint_accounts.py') 'helper_fingerprint_accounts'),
+        (Compress-Payload (Join-Path $root 'helper\quick_health.py') 'helper_quick_health'),
+        (Compress-Payload (Join-Path $root 'helper\proxy_hub.py') 'helper_proxy_hub'),
+        (Compress-Payload (Join-Path $root 'helper\install_fingerprint.ps1') 'helper_install_fingerprint')
     )
     & $csc /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /out:"$setupExe" /win32icon:"$icon" `
         /r:"$fx\System.Windows.Forms.dll" /r:"$fx\System.Drawing.dll" `
@@ -162,15 +175,27 @@ $srcTmpRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('codexpanel-src-' + [
 $srcPkg = Join-Path $srcTmpRoot ("CodexPanel-$Version-source")
 try {
     New-Item -ItemType Directory -Force -Path $srcPkg | Out-Null
-    foreach ($rf in @('.gitignore', 'app.ico', 'build.ps1', 'INSTALL.md', 'install.ps1', 'LICENSE', 'README.md', 'setup.cmd', 'Setup.cs', 'Uninstall.cs', 'uninstall.ps1')) {
+    foreach ($rf in @('.gitignore', 'app.ico', 'build.ps1', 'CHANGELOG.md', 'INSTALL.md', 'install.ps1', 'LICENSE', 'README.md', 'setup.cmd', 'Setup.cs', 'Uninstall.cs', 'uninstall.ps1')) {
         $fp = Join-Path $root $rf
         if (Test-Path -LiteralPath $fp) { Copy-Item -LiteralPath $fp -Destination (Join-Path $srcPkg $rf) -Force }
     }
     Copy-Item -LiteralPath (Join-Path $root 'src') -Destination (Join-Path $srcPkg 'src') -Recurse -Force
     Copy-Item -LiteralPath (Join-Path $root 'helper') -Destination (Join-Path $srcPkg 'helper') -Recurse -Force
+    $helperTest = Join-Path $srcPkg 'helper\test_helper.py'
+    if (Test-Path -LiteralPath $helperTest) { Remove-Item -LiteralPath $helperTest -Force }
+    $testsSource = Join-Path $root 'tests'
+    if (-not (Test-Path -LiteralPath $testsSource)) {
+        $testsSource = Join-Path (Split-Path -Parent $root) 'tests'
+    }
+    if (Test-Path -LiteralPath $testsSource) {
+        Copy-Item -LiteralPath $testsSource -Destination (Join-Path $srcPkg 'tests') -Recurse -Force
+    }
     Get-ChildItem -LiteralPath $srcPkg -Recurse -Directory -Filter '__pycache__' -ErrorAction SilentlyContinue |
         Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
     Get-ChildItem -LiteralPath $srcPkg -Recurse -File -Filter '*.pyc' -ErrorAction SilentlyContinue |
+        Remove-Item -Force -ErrorAction SilentlyContinue
+    Get-ChildItem -LiteralPath $srcPkg -Recurse -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -like '*.bak*' -or $_.Name -like '*.pyo' -or $_.Name -eq 'CodexPanel.new.exe' } |
         Remove-Item -Force -ErrorAction SilentlyContinue
     Compress-Archive -Path $srcPkg -DestinationPath $relSrcZip -Force
 } finally {

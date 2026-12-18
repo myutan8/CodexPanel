@@ -189,6 +189,8 @@ namespace CodexPanel
         public string SwitchLogPath { get { return Path.Combine(PanelDir, "switch_log.json"); } }
         public string TrashDir { get { return Path.Combine(DataDir, "trash"); } }
         public string TrashManifestPath { get { return Path.Combine(TrashDir, "manifest.json"); } }
+        public string FrozenPath { get { return Path.Combine(PanelDir, "frozen_accounts.json"); } }
+        public string QuarantineDir { get { return Path.Combine(DataDir, "quarantine"); } }
 
         readonly List<SwitchRecord> _switchLog = new List<SwitchRecord>();
 
@@ -373,15 +375,24 @@ namespace CodexPanel
                     Thread.Sleep(60 * (attempt + 1));
                 }
             }
+            // 加固兜底：绝不做覆盖式 File.Copy(dest, overwrite=true)。先备份旧文件，再
+            // 删除旧文件并把临时文件移入；失败立即从备份恢复，避免半写/损坏 auth.json。
             try
             {
-                File.Copy(tmp, dest, true);
-                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                if (File.Exists(dest)) File.Copy(dest, bak, true);
+                if (File.Exists(dest)) File.Delete(dest);
+                File.Move(tmp, dest);
                 try { if (File.Exists(bak)) File.Delete(bak); } catch { }
                 return;
             }
             catch
             {
+                try
+                {
+                    if (File.Exists(dest)) File.Delete(dest);
+                    if (File.Exists(bak)) File.Copy(bak, dest, true);
+                }
+                catch { }
                 try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
                 try { if (File.Exists(bak)) File.Delete(bak); } catch { }
                 throw lastEx;
@@ -499,6 +510,19 @@ namespace CodexPanel
                         m.SubscriptionUntil = Str(d, "subscription_until") ?? "";
                         m.AuthStatus = Str(d, "auth_status") ?? "";
                         m.AuthStatusDetail = Str(d, "auth_status_detail") ?? "";
+                        m.QuickStatus = Str(d, "quick_status") ?? "";
+                        m.QuickLabel = Str(d, "quick_label") ?? "";
+                        m.QuickDetail = Str(d, "quick_detail") ?? "";
+                        m.QuickCheckedAt = Str(d, "quick_checked_at") ?? "";
+                        m.QuickPow = Str(d, "quick_pow") ?? "";
+                        m.QuickTurnstile = Str(d, "quick_turnstile") ?? "";
+                        m.QuickPersona = Str(d, "quick_persona") ?? "";
+                        m.FingerprintVerdict = Str(d, "fingerprint_verdict") ?? "";
+                        m.FingerprintLabel = Str(d, "fingerprint_label") ?? "";
+                        m.FingerprintPredicted = Str(d, "fingerprint_predicted") ?? "";
+                        m.FingerprintRequested = Str(d, "fingerprint_requested") ?? "";
+                        m.FingerprintCheckedAt = Str(d, "fingerprint_checked_at") ?? "";
+                        m.FingerprintDetail = Str(d, "fingerprint_detail") ?? "";
                         _metaByAccountId[kv.Key] = m;
                     }
                 }
@@ -528,6 +552,19 @@ namespace CodexPanel
                         if (!string.IsNullOrEmpty(m.SubscriptionUntil)) d["subscription_until"] = m.SubscriptionUntil;
                         if (!string.IsNullOrEmpty(m.AuthStatus)) d["auth_status"] = m.AuthStatus;
                         if (!string.IsNullOrEmpty(m.AuthStatusDetail)) d["auth_status_detail"] = m.AuthStatusDetail;
+                        if (!string.IsNullOrEmpty(m.QuickStatus)) d["quick_status"] = m.QuickStatus;
+                        if (!string.IsNullOrEmpty(m.QuickLabel)) d["quick_label"] = m.QuickLabel;
+                        if (!string.IsNullOrEmpty(m.QuickDetail)) d["quick_detail"] = m.QuickDetail;
+                        if (!string.IsNullOrEmpty(m.QuickCheckedAt)) d["quick_checked_at"] = m.QuickCheckedAt;
+                        if (!string.IsNullOrEmpty(m.QuickPow)) d["quick_pow"] = m.QuickPow;
+                        if (!string.IsNullOrEmpty(m.QuickTurnstile)) d["quick_turnstile"] = m.QuickTurnstile;
+                        if (!string.IsNullOrEmpty(m.QuickPersona)) d["quick_persona"] = m.QuickPersona;
+                        if (!string.IsNullOrEmpty(m.FingerprintVerdict)) d["fingerprint_verdict"] = m.FingerprintVerdict;
+                        if (!string.IsNullOrEmpty(m.FingerprintLabel)) d["fingerprint_label"] = m.FingerprintLabel;
+                        if (!string.IsNullOrEmpty(m.FingerprintPredicted)) d["fingerprint_predicted"] = m.FingerprintPredicted;
+                        if (!string.IsNullOrEmpty(m.FingerprintRequested)) d["fingerprint_requested"] = m.FingerprintRequested;
+                        if (!string.IsNullOrEmpty(m.FingerprintCheckedAt)) d["fingerprint_checked_at"] = m.FingerprintCheckedAt;
+                        if (!string.IsNullOrEmpty(m.FingerprintDetail)) d["fingerprint_detail"] = m.FingerprintDetail;
                         map[kv.Key] = d;
                     }
                     var root = new Dictionary<string, object>();
@@ -691,6 +728,47 @@ namespace CodexPanel
             SaveMeta();
         }
 
+        public void UpdateQuickHealth(string accountId, string status, string label, string detail, string pow,
+            string turnstile, string persona, string checkedAt)
+        {
+            if (string.IsNullOrEmpty(accountId)) return;
+            var m = GetOrCreateMeta(accountId);
+            m.QuickStatus = status ?? "";
+            m.QuickLabel = label ?? "";
+            m.QuickDetail = detail ?? "";
+            m.QuickPow = pow ?? "";
+            m.QuickTurnstile = turnstile ?? "";
+            m.QuickPersona = persona ?? "";
+            m.QuickCheckedAt = checkedAt ?? "";
+            SaveMeta();
+        }
+
+        public void UpdateFingerprintHealth(string accountId, string verdict, string label, string predicted,
+            string requested, string detail)
+        {
+            if (string.IsNullOrEmpty(accountId)) return;
+            var m = GetOrCreateMeta(accountId);
+            if (string.IsNullOrEmpty(verdict))
+            {
+                // 清空旧的指纹结论（例如本次指纹采样遇到限流，之前缓存的满血/改派结论不能再显示）。
+                m.FingerprintVerdict = "";
+                m.FingerprintLabel = "";
+                m.FingerprintPredicted = "";
+                m.FingerprintRequested = "";
+                m.FingerprintDetail = "";
+                m.FingerprintCheckedAt = "";
+                SaveMeta();
+                return;
+            }
+            m.FingerprintVerdict = verdict ?? "";
+            m.FingerprintLabel = label ?? "";
+            m.FingerprintPredicted = predicted ?? "";
+            m.FingerprintRequested = requested ?? "";
+            m.FingerprintDetail = detail ?? "";
+            m.FingerprintCheckedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+            SaveMeta();
+        }
+
         public bool SaveImportedTokens(string preferredLabel, string idToken, string accessToken, string refreshToken,
             string accountId, string emailHint, string planHint, bool allowOverwriteSameAccount,
             out string finalLabel, out string finalAccountId, out string error)
@@ -763,6 +841,8 @@ namespace CodexPanel
             if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath) || string.IsNullOrEmpty(accessToken)) return false;
             try
             {
+                var guardInfo = ReadAuthInfo(filePath);
+                if (IsAccountFrozen(guardInfo.Email, guardInfo.AccountId)) return false;
                 var root = ReadJson(filePath) ?? new Dictionary<string, object>();
                 var tok = GetChildDict(root, "tokens") ?? new Dictionary<string, object>();
                 tok["access_token"] = accessToken;
@@ -1096,6 +1176,7 @@ namespace CodexPanel
         {
             if (!File.Exists(AuthPath)) return null;
             var cur = ReadAuthInfo(AuthPath);
+            if (IsAccountFrozen(cur.Email, cur.AccountId)) return null;
             if (string.IsNullOrEmpty(cur.AccountId) || !cur.Valid) return null;
 
             string label = FindLabelByAccountId(cur.AccountId);
@@ -1187,6 +1268,11 @@ namespace CodexPanel
 
         public bool SwitchToSnapshot(string label, out string message)
         {
+            return SwitchToSnapshot(label, false, out message);
+        }
+
+        public bool SwitchToSnapshot(string label, bool allowRunningClients, out string message)
+        {
             string src = Path.Combine(AccDir, label + ".json");
             if (!File.Exists(src)) { message = "存档不存在：" + label; return false; }
             var target = ReadAuthInfo(src);
@@ -1195,15 +1281,29 @@ namespace CodexPanel
                 message = "「" + label + "」缺少 account_id 或 refresh_token，已拒绝写入";
                 return false;
             }
+            if (IsAccountFrozen(target.Email, target.AccountId))
+            {
+                message = "「" + label + "」处于回收站静置状态，已禁止切换；请先从回收站还原";
+                return false;
+            }
             if (string.Equals((target.Plan ?? "").Trim(), "free", StringComparison.OrdinalIgnoreCase))
             {
                 message = "「" + label + "」是 Free 套餐，可留在号池查看额度，但不能切换到 Codex（需要 Plus/Pro/Team/Business 等套餐）";
+                return false;
+            }
+            // 服务层进程锁：即使绕过界面的预检/旧入口，也绝不在 Codex 客户端运行时静默覆盖 auth.json。
+            var runningNow = allowRunningClients ? new List<ClientProcessInfo>() : GetRunningClients();
+            if (runningNow.Count > 0)
+            {
+                message = "检测到 Codex 客户端仍在运行（" + string.Join("、", runningNow.Take(3).Select(x => x.Display).ToArray()) +
+                          "），已拒绝切号。请先关闭客户端或选择「自动关闭并切号重启」，避免 Refresh Token 并发冲突。";
                 return false;
             }
             EnsureDirs();
             SyncCurrentSnapshot();
 
             string fromLabel = null;
+            bool hadOldAuth = false;
             if (File.Exists(AuthPath))
             {
                 var cur = ReadAuthInfo(AuthPath);
@@ -1214,20 +1314,58 @@ namespace CodexPanel
                 }
                 fromLabel = FindLabelByAccountId(cur.AccountId) ?? cur.Email ?? "";
                 AtomicCopy(AuthPath, LastPath);
+                hadOldAuth = true;
             }
-            AtomicCopy(src, AuthPath);
+            try
+            {
+                AtomicCopy(src, AuthPath);
+            }
+            catch (Exception ex)
+            {
+                message = "替换 auth.json 失败，原登录态未变更：" + ex.Message;
+                return false;
+            }
+            var verify = ReadAuthInfo(AuthPath);
+            if (!verify.Valid || !string.Equals(verify.AccountId ?? "", target.AccountId ?? "", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    if (hadOldAuth && File.Exists(LastPath)) AtomicCopy(LastPath, AuthPath);
+                    else if (!hadOldAuth && File.Exists(AuthPath)) File.Delete(AuthPath);
+                }
+                catch { }
+                message = "切号后校验失败（目标身份不一致），已恢复原登录态";
+                return false;
+            }
             RecordSwitch(fromLabel ?? "", label, target.AccountId ?? "");
-            message = "已安全切换到「" + label + "」（已回写旧凭据并留存回滚点）—— 请重启 Codex 客户端生效";
+            message = "已安全切换到「" + label + "」（已回写旧凭据、校验目标身份并留存回滚点）" +
+                      (allowRunningClients ? " —— 注意：本次为强制切号，客户端仍在运行，存在 Token 冲突风险" : " —— 请重启 Codex 客户端生效");
             return true;
         }
 
         public bool RevertLast(out string message)
+        {
+            return RevertLast(false, out message);
+        }
+
+        public bool RevertLast(bool allowRunningClients, out string message)
         {
             if (!File.Exists(LastPath)) { message = "没有可回滚的备份（_last.json 不存在）"; return false; }
             var target = ReadAuthInfo(LastPath);
             if (!target.Valid)
             {
                 message = "回滚备份 _last.json 已损坏或不完整，已拒绝写入";
+                return false;
+            }
+            if (IsAccountFrozen(target.Email, target.AccountId))
+            {
+                message = "回滚目标「" + (target.Email ?? target.AccountId) + "」处于回收站静置状态，已拒绝回滚";
+                return false;
+            }
+            var runningNow = allowRunningClients ? new List<ClientProcessInfo>() : GetRunningClients();
+            if (runningNow.Count > 0)
+            {
+                message = "检测到 Codex 客户端仍在运行，已拒绝回滚；请先关闭客户端后再试，避免 Refresh Token 并发冲突。";
                 return false;
             }
             string fromLabel = "";
@@ -1237,10 +1375,45 @@ namespace CodexPanel
                 fromLabel = FindLabelByAccountId(cur.AccountId) ?? cur.Email ?? "";
             }
             SyncCurrentSnapshot();
-            AtomicCopy(LastPath, AuthPath);
+            string preRevertBackup = null;
+            if (File.Exists(AuthPath))
+            {
+                try
+                {
+                    preRevertBackup = Path.Combine(PanelDir, "revert_backup_" + Guid.NewGuid().ToString("N") + ".json");
+                    AtomicCopy(AuthPath, preRevertBackup);
+                }
+                catch { preRevertBackup = null; }
+            }
+            try
+            {
+                AtomicCopy(LastPath, AuthPath);
+            }
+            catch (Exception ex)
+            {
+                try { if (preRevertBackup != null && File.Exists(preRevertBackup)) AtomicCopy(preRevertBackup, AuthPath); } catch { }
+                try { if (preRevertBackup != null && File.Exists(preRevertBackup)) File.Delete(preRevertBackup); } catch { }
+                message = "回滚替换 auth.json 失败，原登录态未变更：" + ex.Message;
+                return false;
+            }
+            var verify = ReadAuthInfo(AuthPath);
+            if (!verify.Valid || !string.Equals(verify.AccountId ?? "", target.AccountId ?? "", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    if (preRevertBackup != null && File.Exists(preRevertBackup)) AtomicCopy(preRevertBackup, AuthPath);
+                    else if (File.Exists(AuthPath)) File.Delete(AuthPath);
+                }
+                catch { }
+                try { if (preRevertBackup != null && File.Exists(preRevertBackup)) File.Delete(preRevertBackup); } catch { }
+                message = "回滚后校验失败（目标身份不一致），已恢复回滚前登录态";
+                return false;
+            }
+            try { if (preRevertBackup != null && File.Exists(preRevertBackup)) File.Delete(preRevertBackup); } catch { }
             string toLabel = FindLabelByAccountId(target.AccountId) ?? target.Email ?? "_last";
             RecordSwitch(fromLabel, toLabel, target.AccountId ?? "");
-            message = "已安全回滚到上一次切换前的账号（" + toLabel + "）";
+            message = "已安全回滚到上一次切换前的账号（" + toLabel + "，已校验目标身份）" +
+                      (allowRunningClients ? " —— 注意：本次为强制回滚，客户端仍在运行，存在 Token 冲突风险" : "");
             return true;
         }
 
@@ -2480,6 +2653,197 @@ namespace CodexPanel
             AtomicWriteText(TrashManifestPath, NewJson().Serialize(root));
         }
 
+        // ────────────────────────────── 回收站深静置 / 防二次风控 ──────────────────────────────
+
+        static string Sha256Hex(string text)
+        {
+            string s = (text ?? "").Trim();
+            if (s.Length == 0) return "";
+            try
+            {
+                using (var sha = SHA256.Create())
+                {
+                    byte[] bytes = sha.ComputeHash(Encoding.UTF8.GetBytes(s));
+                    var sb = new StringBuilder(bytes.Length * 2);
+                    for (int i = 0; i < bytes.Length; i++) sb.Append(bytes[i].ToString("x2"));
+                    return sb.ToString();
+                }
+            }
+            catch { return ""; }
+        }
+
+        List<Dictionary<string, object>> ReadFrozenRaw()
+        {
+            try
+            {
+                if (!File.Exists(FrozenPath)) return new List<Dictionary<string, object>>();
+                var parsed = DeserializeAny(File.ReadAllText(FrozenPath, Encoding.UTF8));
+                var root = parsed as Dictionary<string, object>;
+                if (root != null && root.ContainsKey("accounts")) return ToDictList(root["accounts"]);
+                return ToDictList(parsed);
+            }
+            catch { return new List<Dictionary<string, object>>(); }
+        }
+
+        void WriteFrozenRaw(List<Dictionary<string, object>> items)
+        {
+            Directory.CreateDirectory(PanelDir);
+            var root = new Dictionary<string, object>();
+            root["version"] = 1;
+            root["accounts"] = items ?? new List<Dictionary<string, object>>();
+            AtomicWriteText(FrozenPath, NewJson().Serialize(root));
+        }
+
+        static bool SameIdentityText(string a, string b)
+        {
+            return !string.IsNullOrEmpty(a) && !string.IsNullOrEmpty(b) &&
+                   string.Equals(a.Trim(), b.Trim(), StringComparison.OrdinalIgnoreCase);
+        }
+
+        public bool IsAccountFrozen(string email, string accountId)
+        {
+            string em = (email ?? "").Trim();
+            string id = (accountId ?? "").Trim();
+            if (em.Length == 0 && id.Length == 0) return false;
+            foreach (var e in ReadFrozenRaw())
+            {
+                if (SameIdentityText(em, Str(e, "email"))) return true;
+                if (SameIdentityText(id, Str(e, "account_id"))) return true;
+            }
+            return false;
+        }
+
+        public bool IsSnapshotFrozen(AccountSnapshot a)
+        {
+            return a != null && a.Info != null && IsAccountFrozen(a.Info.Email, a.Info.AccountId);
+        }
+
+        public void AddFrozenIdentity(string email, string accountId, string label, string refreshToken, string accessToken)
+        {
+            try
+            {
+                string em = (email ?? "").Trim();
+                string id = (accountId ?? "").Trim();
+                if (em.Length == 0 && id.Length == 0) return;
+                var items = ReadFrozenRaw();
+                Dictionary<string, object> hit = null;
+                foreach (var e in items)
+                {
+                    if ((em.Length > 0 && SameIdentityText(em, Str(e, "email"))) ||
+                        (id.Length > 0 && SameIdentityText(id, Str(e, "account_id"))))
+                    { hit = e; break; }
+                }
+                if (hit == null)
+                {
+                    hit = new Dictionary<string, object>();
+                    hit["frozen_at"] = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+                    items.Add(hit);
+                }
+                if (em.Length > 0) hit["email"] = em;
+                if (id.Length > 0) hit["account_id"] = id;
+                if (!string.IsNullOrEmpty(label)) hit["label"] = label;
+                if (!string.IsNullOrEmpty(refreshToken)) hit["rt_hash"] = Sha256Hex(refreshToken);
+                if (!string.IsNullOrEmpty(accessToken)) hit["at_hash"] = Sha256Hex(accessToken);
+                WriteFrozenRaw(items);
+            }
+            catch { }
+        }
+
+        public void RemoveFrozenIdentity(string email, string accountId)
+        {
+            try
+            {
+                string em = (email ?? "").Trim();
+                string id = (accountId ?? "").Trim();
+                if (em.Length == 0 && id.Length == 0) return;
+                var items = ReadFrozenRaw();
+                int removed = items.RemoveAll(delegate(Dictionary<string, object> e)
+                {
+                    return (em.Length > 0 && SameIdentityText(em, Str(e, "email"))) ||
+                           (id.Length > 0 && SameIdentityText(id, Str(e, "account_id")));
+                });
+                if (removed > 0) WriteFrozenRaw(items);
+            }
+            catch { }
+        }
+
+        bool AuthFileMatchesIdentity(string path, string email, string accountId, string refreshToken, string accessToken)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(path) || !File.Exists(path)) return false;
+                var info = ReadAuthInfo(path);
+                if (SameIdentityText(info.Email, email)) return true;
+                if (SameIdentityText(info.AccountId, accountId)) return true;
+                var raw = ReadRawTokens(path);
+                string rt = raw.ContainsKey("refresh_token") ? raw["refresh_token"] : "";
+                string at = raw.ContainsKey("access_token") ? raw["access_token"] : "";
+                if (!string.IsNullOrEmpty(refreshToken) && rt == refreshToken) return true;
+                if (!string.IsNullOrEmpty(accessToken) && at == accessToken) return true;
+            }
+            catch { }
+            return false;
+        }
+
+        // 深静置：登记冻结身份 -> 若官方/独立实例正在使用该账号则先关闭客户端 ->
+        // 隔离（复制到 quarantine 后移除）匹配的 auth.json / _last.json，绝不调用任何服务器接口。
+        public string FreezeIdentity(string email, string accountId, string label, string refreshToken, string accessToken)
+        {
+            var notes = new List<string>();
+            try
+            {
+                AddFrozenIdentity(email, accountId, label, refreshToken, accessToken);
+                var targets = new List<string>();
+                if (AuthFileMatchesIdentity(AuthPath, email, accountId, refreshToken, accessToken)) targets.Add(AuthPath);
+                if (AuthFileMatchesIdentity(LastPath, email, accountId, refreshToken, accessToken)) targets.Add(LastPath);
+                try
+                {
+                    if (Directory.Exists(InstDir))
+                    {
+                        foreach (var d in Directory.GetDirectories(InstDir))
+                        {
+                            string instAuth = Path.Combine(d, "auth.json");
+                            if (AuthFileMatchesIdentity(instAuth, email, accountId, refreshToken, accessToken))
+                                targets.Add(instAuth);
+                        }
+                    }
+                }
+                catch { }
+                if (targets.Count > 0)
+                {
+                    int closed = 0;
+                    try { CloseAllLocalCodexAndGptGracefully(1200, out closed); } catch { }
+                    if (closed > 0) notes.Add("已关闭 " + closed + " 个 Codex 客户端进程");
+                    try { Directory.CreateDirectory(QuarantineDir); } catch { }
+                    string stamp = DateTime.Now.ToString("yyyyMMddHHmmss");
+                    int isolated = 0;
+                    foreach (var p in targets)
+                    {
+                        try
+                        {
+                            if (!File.Exists(p)) continue;
+                            string tag = "auth.json";
+                            if (string.Equals(p, AuthPath, StringComparison.OrdinalIgnoreCase)) tag = "official_auth.json";
+                            else if (string.Equals(p, LastPath, StringComparison.OrdinalIgnoreCase)) tag = "last.json";
+                            else tag = "instance_" + Path.GetFileName(Path.GetDirectoryName(p)) + "_auth.json";
+                            string safe = Regex.Replace(tag, @"[^\w.\-]+", "_");
+                            string dst = Path.Combine(QuarantineDir, stamp + "_" + safe);
+                            int seq = 1;
+                            while (File.Exists(dst)) { dst = Path.Combine(QuarantineDir, stamp + "_" + seq + "_" + safe); seq++; }
+                            File.Copy(p, dst, true);
+                            File.Delete(p);
+                            if (!File.Exists(p)) isolated++;
+                        }
+                        catch { }
+                    }
+                    if (isolated > 0) notes.Add("已隔离 " + isolated + " 份登录凭据（官方/实例）");
+                    else notes.Add("登录凭据占用中，未能隔离，请手动关闭相关客户端");
+                }
+            }
+            catch { }
+            return notes.Count > 0 ? string.Join("；", notes.ToArray()) : "已登记静置（无活动登录态需要隔离）";
+        }
+
         public List<TrashItem> LoadTrashItems()
         {
             var result = new List<TrashItem>();
@@ -2510,6 +2874,11 @@ namespace CodexPanel
             {
                 Directory.CreateDirectory(TrashDir);
                 var info = ReadAuthInfo(src);
+                var rawTokens = ReadRawTokens(src);
+                string freezeNote = FreezeIdentity(
+                    info.Email, info.AccountId, label,
+                    rawTokens.ContainsKey("refresh_token") ? rawTokens["refresh_token"] : "",
+                    rawTokens.ContainsKey("access_token") ? rawTokens["access_token"] : "");
                 string id = "snap_" + DateTime.Now.ToString("yyyyMMddHHmmss") + "_" + Guid.NewGuid().ToString("N").Substring(0, 6);
                 string payloadName = id + ".json";
                 AtomicCopy(src, Path.Combine(TrashDir, payloadName));
@@ -2543,7 +2912,7 @@ namespace CodexPanel
                 var items = ReadTrashManifestRaw();
                 items.Add(entry);
                 WriteTrashManifestRaw(items);
-                message = "已将「" + label + "」移入回收站（可随时还原）";
+                message = "已将「" + label + "」移入回收站并深静置（" + freezeNote + "；可随时还原）";
                 return true;
             }
             catch (Exception ex) { message = "移入回收站失败：" + ex.Message; return false; }
@@ -2572,6 +2941,7 @@ namespace CodexPanel
                 payload["last_rebind_at"] = acc.LastRebindAt;
                 payload["note"] = acc.Note;
                 AtomicWriteText(Path.Combine(TrashDir, payloadName), NewJson().Serialize(payload));
+                FreezeIdentity(acc.Email, "", acc.Email, "", acc.AccessToken);
 
                 var entry = new Dictionary<string, object>();
                 entry["id"] = id;
@@ -2601,6 +2971,8 @@ namespace CodexPanel
             if (found == null) { message = "回收站中未找到该记录"; return false; }
 
             string kind = Str(found, "kind") ?? "snapshot";
+            string foundEmail = Str(found, "email") ?? "";
+            string foundAccountId = Str(found, "account_id") ?? "";
             string payloadPath = Path.Combine(TrashDir, Str(found, "payload_file") ?? "");
             if (!File.Exists(payloadPath)) { message = "备份凭据文件已丢失"; return false; }
 
@@ -2624,7 +2996,8 @@ namespace CodexPanel
                         if (!string.IsNullOrEmpty(Str(md, "subscription_until"))) m.SubscriptionUntil = Str(md, "subscription_until");
                         SaveMeta();
                     }
-                    message = "已还原切号存档「" + destLabel + "」";
+                    RemoveFrozenIdentity(foundEmail, acctId);
+                    message = "已还原切号存档「" + destLabel + "」并解除静置（官方客户端需重新切换/登录）";
                 }
                 else
                 {
@@ -2649,7 +3022,8 @@ namespace CodexPanel
                     all.RemoveAll(x => string.Equals(x.Email, restored.Email, StringComparison.OrdinalIgnoreCase));
                     all.Add(restored);
                     SaveLoginAccounts(all);
-                    message = "已还原登录/2FA 账号「" + restored.Email + "」";
+                    RemoveFrozenIdentity(restored.Email, "");
+                    message = "已还原登录/2FA 账号「" + restored.Email + "」并解除静置";
                 }
 
                 items.Remove(found);
@@ -2670,6 +3044,7 @@ namespace CodexPanel
             try { if (File.Exists(payloadPath)) File.Delete(payloadPath); } catch { }
             items.Remove(found);
             WriteTrashManifestRaw(items);
+            try { RemoveFrozenIdentity(Str(found, "email") ?? "", Str(found, "account_id") ?? ""); } catch { }
             return true;
         }
 
@@ -2681,6 +3056,7 @@ namespace CodexPanel
             {
                 string p = Path.Combine(TrashDir, Str(d, "payload_file") ?? "");
                 try { if (File.Exists(p)) File.Delete(p); } catch { }
+                try { RemoveFrozenIdentity(Str(d, "email") ?? "", Str(d, "account_id") ?? ""); } catch { }
             }
             WriteTrashManifestRaw(new List<Dictionary<string, object>>());
             return n;
@@ -3289,6 +3665,7 @@ namespace CodexPanel
             if (!File.Exists(snapPath)) { message = "存档不存在：" + label; return false; }
             var snap = ReadAuthInfo(snapPath);
             if (!snap.Valid) { message = "存档不完整：" + (snap.Error ?? "未知"); return false; }
+            if (IsAccountFrozen(snap.Email, snap.AccountId)) { message = "账号处于回收站静置状态，请先还原后再同步实例"; return false; }
             string homeDir = Path.Combine(InstDir, label);
             Directory.CreateDirectory(homeDir);
             AtomicCopy(snapPath, Path.Combine(homeDir, "auth.json"));
@@ -3315,6 +3692,7 @@ namespace CodexPanel
             if (!File.Exists(snapPath)) { message = "存档不存在：" + label; return false; }
             var snap = ReadAuthInfo(snapPath);
             if (!snap.Valid) { message = "存档「" + label + "」不完整，无法启动"; return false; }
+            if (IsAccountFrozen(snap.Email, snap.AccountId)) { message = "账号「" + label + "」处于回收站静置状态，已禁止启动独立实例；请先还原"; return false; }
 
             string exe = FindCodexExe();
             if (string.IsNullOrEmpty(exe))
