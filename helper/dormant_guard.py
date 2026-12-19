@@ -42,7 +42,11 @@ def is_frozen_email_or_id(email: str = "", account_id: str = "") -> bool:
     acct_l = str(account_id or "").strip().lower()
     if not email_l and not acct_l:
         return False
-    for entry in _load_entries():
+    return _matches_identity(_load_entries(), email_l, acct_l)
+
+
+def _matches_identity(entries: list[dict], email_l: str, acct_l: str) -> bool:
+    for entry in entries:
         e_email = str(entry.get("email") or "").strip().lower()
         e_acct = str(entry.get("account_id") or "").strip().lower()
         # Team 工作区成员可能共用 account_id；有邮箱时只按邮箱精确匹配，避免误伤同工作区的其它成员账号。
@@ -61,13 +65,14 @@ def is_frozen_email_or_id(email: str = "", account_id: str = "") -> bool:
 def is_frozen_account(account: dict[str, Any] | None) -> bool:
     if not isinstance(account, dict):
         return False
-    email = str(account.get("email") or "").strip()
-    account_id = str(account.get("account_id") or account.get("accountId") or "").strip()
-    if is_frozen_email_or_id(email, account_id):
-        return True
+    email = str(account.get("email") or "").strip().lower()
+    account_id = str(account.get("account_id") or account.get("accountId") or "").strip().lower()
+    # Only share this snapshot within one check. The next call must see any freeze or restore.
     entries = _load_entries()
     if not entries:
         return False
+    if (email or account_id) and _matches_identity(entries, email, account_id):
+        return True
     hashes = set()
     for field in ("refresh_token", "access_token", "id_token", "session_token"):
         value = str(account.get(field) or "").strip()

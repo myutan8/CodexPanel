@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -23,6 +24,7 @@ if HELPER_DIR not in sys.path:
 
 import codexpanel_helper as helper  # noqa: E402
 import account_proxy_pool  # noqa: E402
+import dormant_guard  # noqa: E402
 import refresh_guard  # noqa: E402
 
 
@@ -45,6 +47,29 @@ def make_id(email: str, account_id: str = "acct-test-1") -> str:
         _b64({"email": email, "https://api.openai.com/auth": {"chatgpt_account_id": account_id, "chatgpt_plan_type": "plus"}}),
         "sig",
     ])
+
+
+class DormantGuardTests(unittest.TestCase):
+    def test_one_read_per_check_without_cross_call_cache(self):
+        team = [{"email": "member-a", "account_id": "team"}]
+        account = {"email": " MEMBER-B ", "accountId": "Team"}
+        with patch.object(dormant_guard, "_load_entries", side_effect=[team, [{"account_id": "TEAM"}], []]) as load:
+            self.assertFalse(dormant_guard.is_frozen_account(account))
+            self.assertEqual(load.call_count, 1)
+            self.assertTrue(dormant_guard.is_frozen_account(account))
+            self.assertFalse(dormant_guard.is_frozen_account(account))
+            self.assertEqual(load.call_count, 3)
+
+    def test_identity_and_digest_fallback_use_the_same_entries(self):
+        entries = [{"email": "member-a", "account_id": "team", "rt_hash": dormant_guard._sha256_hex("fixture")}]
+        with patch.object(dormant_guard, "_load_entries", return_value=entries) as load:
+            self.assertFalse(dormant_guard.is_frozen_email_or_id())
+            self.assertFalse(dormant_guard.is_frozen_account(None))
+            load.assert_not_called()
+            self.assertTrue(dormant_guard.is_frozen_email_or_id(" Member-A "))
+            self.assertTrue(dormant_guard.is_frozen_account({"account_id": "team"}))
+            self.assertTrue(dormant_guard.is_frozen_account({"email": "other", "refresh_token": "fixture"}))
+            self.assertEqual(load.call_count, 3)
 
 
 class HelperExtensionTests(unittest.TestCase):
