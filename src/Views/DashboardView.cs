@@ -509,9 +509,10 @@ namespace CodexPanel
                 var activeSnap = _allAccounts.FirstOrDefault(x => x.IsActive);
                 if (activeSnap != null)
                 {
-                    if (activeSnap.SubscriptionExpiryDate.HasValue)
+                    var expiry = activeSnap.SubscriptionExpiryDate;
+                    if (expiry.HasValue)
                     {
-                        int days = (int)Math.Ceiling((activeSnap.SubscriptionExpiryDate.Value - DateTime.Now).TotalDays);
+                        int days = (int)Math.Ceiling((expiry.Value - DateTime.Now).TotalDays);
                         expText = days < 0 ? "会员已过期" : (days == 0 ? "会员今日到期" : "会员剩 " + days + " 天");
                     }
                     else expText = "会员 --";
@@ -724,20 +725,33 @@ namespace CodexPanel
             if (_txtSearch != null) _txtSearch.Focus();
         }
 
-        double? QuotaRemainingForSort(AccountSnapshot a, string key)
+        static double? QuotaRemainingForSort(AccountSnapshot a, string key)
         {
             if (a == null || a.Meta == null) return null;
-            if (key == "5h")
+            double? used;
+            if (key == "5h" && a.HasFiveHourQuota) used = a.EffectiveCached5hUsed;
+            else if (key == "7d") used = a.EffectiveCachedWeekUsed;
+            else return null;
+            if (!used.HasValue) return null;
+            return Math.Max(0.0, Math.Min(100.0, 100.0 - used.Value));
+        }
+
+        internal static void SortByQuota(List<AccountSnapshot> accounts, string key, bool descending)
+        {
+            if (string.IsNullOrEmpty(key) || accounts.Count < 2) return;
+            // 重置时间只在本次排序中解析一次，下一次筛选仍会重新判断是否已经重置。
+            var ranked = new KeyValuePair<AccountSnapshot, double?>[accounts.Count];
+            for (int i = 0; i < accounts.Count; i++)
+                ranked[i] = new KeyValuePair<AccountSnapshot, double?>(accounts[i], QuotaRemainingForSort(accounts[i], key));
+            Array.Sort(ranked, delegate(KeyValuePair<AccountSnapshot, double?> x, KeyValuePair<AccountSnapshot, double?> y)
             {
-                if (!a.HasFiveHourQuota || !a.EffectiveCached5hUsed.HasValue) return null;
-                return Math.Max(0.0, Math.Min(100.0, 100.0 - a.EffectiveCached5hUsed.Value));
-            }
-            if (key == "7d")
-            {
-                if (!a.EffectiveCachedWeekUsed.HasValue) return null;
-                return Math.Max(0.0, Math.Min(100.0, 100.0 - a.EffectiveCachedWeekUsed.Value));
-            }
-            return null;
+                // 任一方向均将缺少该窗口数据的账号排在最后，同额按标签升序。
+                if (x.Value.HasValue != y.Value.HasValue) return x.Value.HasValue ? -1 : 1;
+                int cmp = Nullable.Compare(x.Value, y.Value);
+                if (cmp == 0) return string.Compare(x.Key.Label ?? "", y.Key.Label ?? "", StringComparison.OrdinalIgnoreCase);
+                return descending ? -cmp : cmp;
+            });
+            for (int i = 0; i < ranked.Length; i++) accounts[i] = ranked[i].Key;
         }
 
         void SetQuotaSort(string key, bool descending)
@@ -780,7 +794,7 @@ namespace CodexPanel
 
             foreach (var a in _allAccounts)
             {
-                string st = a.EffectiveStatusCode;
+                string st = mode == 1 || (mode >= 4 && mode <= 6) ? a.EffectiveStatusCode : null;
                 if (mode == 1 && st != "ok") continue;
                 if (mode == 2)
                 {
@@ -797,8 +811,9 @@ namespace CodexPanel
                 if (mode == 6 && st != "auth_expired" && st != "at_only") continue;
                 if (mode == 7)
                 {
-                    if (!a.SubscriptionExpiryDate.HasValue) continue;
-                    double days = (a.SubscriptionExpiryDate.Value - DateTime.Now).TotalDays;
+                    var expiry = a.SubscriptionExpiryDate;
+                    if (!expiry.HasValue) continue;
+                    double days = (expiry.Value - DateTime.Now).TotalDays;
                     if (days < 0 || days > 7) continue;
                 }
                 if (mode == 8)
@@ -830,27 +845,14 @@ namespace CodexPanel
                 _filteredAccounts.Add(a);
             }
 
-            if (!string.IsNullOrEmpty(_quotaSortKey) && _filteredAccounts.Count > 1)
-            {
-                bool desc = _quotaSortDescending;
-                _filteredAccounts.Sort(delegate(AccountSnapshot x, AccountSnapshot y)
-                {
-                    double? rx = QuotaRemainingForSort(x, _quotaSortKey);
-                    double? ry = QuotaRemainingForSort(y, _quotaSortKey);
-                    if (!rx.HasValue && !ry.HasValue) return string.Compare(x.Label ?? "", y.Label ?? "", StringComparison.OrdinalIgnoreCase);
-                    if (!rx.HasValue) return 1;   // 没有该窗口数据（如 Free/Pro 无 5h）始终排在末尾
-                    if (!ry.HasValue) return -1;
-                    int cmp = rx.Value.CompareTo(ry.Value);
-                    if (cmp == 0) return string.Compare(x.Label ?? "", y.Label ?? "", StringComparison.OrdinalIgnoreCase);
-                    return desc ? -cmp : cmp;
-                });
-            }
+            SortByQuota(_filteredAccounts, _quotaSortKey, _quotaSortDescending);
 
             _grid.SuspendLayout();
             _grid.Rows.Clear();
             foreach (var a in _filteredAccounts)
             {
-                string sortExp = a.SubscriptionExpiryDate.HasValue ? a.SubscriptionExpiryDate.Value.ToString("yyyy-MM-dd") : "9999-99-99";
+                var expiry = a.SubscriptionExpiryDate;
+                string sortExp = expiry.HasValue ? expiry.Value.ToString("yyyy-MM-dd") : "9999-99-99";
                 int idx = _grid.Rows.Add("", a.Label, "", sortExp, a.EffectiveStatusCode);
                 _grid.Rows[idx].Tag = a;
                 _grid.Rows[idx].Height = Theme.S(64);
@@ -1071,9 +1073,10 @@ namespace CodexPanel
             else if (e.ColumnIndex == 2)
             {
                 // Col 2: 配额进度条（有 5h 额度时双行 5h · 7d；Free/Pro 只有一条剩余额度）
-                bool has5h = a.Meta != null && a.Meta.Cached5hUsed.HasValue && a.HasFiveHourQuota;
-                bool has7d = a.Meta != null && a.Meta.CachedWeekUsed.HasValue;
-                if (!has5h && !has7d)
+                bool show5h = a.HasFiveHourQuota;
+                double? used5h = show5h ? a.EffectiveCached5hUsed : null;
+                double? used7d = a.EffectiveCachedWeekUsed;
+                if (!used5h.HasValue && !used7d.HasValue)
                 {
                     using (var bm = new SolidBrush(Theme.TextMuted))
                         g.DrawString("— 未采样", Theme.FTiny, bm, new RectangleF(b.Left + Theme.Sf(10f), b.Top, b.Width - Theme.Sf(16f), b.Height), Theme.SfLeftCenter);
@@ -1081,15 +1084,15 @@ namespace CodexPanel
                     return;
                 }
 
-                if (a.HasFiveHourQuota)
+                if (show5h)
                 {
-                    DrawQuotaMiniRow(g, b, Theme.Sf(6f), has5h && a.EffectiveCached5hUsed.HasValue ? a.EffectiveCached5hUsed.Value : -1, a.Meta != null ? a.Meta.Cached5hResetsAt : "");
-                    DrawQuotaMiniRow(g, b, Theme.Sf(34f), has7d && a.EffectiveCachedWeekUsed.HasValue ? a.EffectiveCachedWeekUsed.Value : -1, a.Meta != null ? a.Meta.CachedWeekResetsAt : "");
+                    DrawQuotaMiniRow(g, b, Theme.Sf(6f), used5h ?? -1, a.Meta.Cached5hResetsAt);
+                    DrawQuotaMiniRow(g, b, Theme.Sf(34f), used7d ?? -1, a.Meta.CachedWeekResetsAt);
                 }
                 else
                 {
                     // Free / Pro 没有 5h 额度，只显示一条剩余额度进度条
-                    DrawQuotaMiniRow(g, b, Theme.Sf(18f), has7d && a.EffectiveCachedWeekUsed.HasValue ? a.EffectiveCachedWeekUsed.Value : -1, a.Meta != null ? a.Meta.CachedWeekResetsAt : "");
+                    DrawQuotaMiniRow(g, b, Theme.Sf(18f), used7d ?? -1, a.Meta.CachedWeekResetsAt);
                 }
                 e.Handled = true;
             }

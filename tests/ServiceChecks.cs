@@ -40,6 +40,7 @@ namespace CodexPanel
                 case "save-import": ImportWriteFailure(); break;
                 case "callback": CallbackState(); break;
                 case "instances": InstanceSummary(); break;
+                case "quota-sort": QuotaSort(); break;
                 default: throw new ArgumentException("Unknown test");
             }
         }
@@ -345,6 +346,32 @@ namespace CodexPanel
             File.WriteAllBytes(path, new byte[17]);
             Directory.Delete(Path.Combine(svc.InstDir, "beta"));
             Check(svc.CountInstances() == 1 && svc.ListInstances()[0].SizeBytes == 19, "stale badge or size");
+        }
+
+        static void QuotaSort()
+        {
+            var a = new AccountSnapshot { Label = "a", Info = new AuthInfo { Plan = "plus" },
+                Meta = new AccountMeta { Cached5hUsed = 75, CachedWeekUsed = 80 } };
+            var b = new AccountSnapshot { Label = "B", Meta = new AccountMeta { Cached5hUsed = 75 } };
+            var c = new AccountSnapshot { Label = "c", Meta = new AccountMeta { Cached5hUsed = 20 } };
+            var d = new AccountSnapshot { Label = "D", Info = new AuthInfo { Plan = "Free" },
+                Meta = new AccountMeta { Cached5hUsed = 0, CachedWeekUsed = 25 } };
+            var e = new AccountSnapshot { Label = "e", Info = new AuthInfo { Plan = "pro" },
+                Meta = new AccountMeta { Cached5hUsed = 100, CachedWeekUsed = 105 } };
+            var f = new AccountSnapshot { Label = "f" };
+            var rows = new List<AccountSnapshot> { f, e, d, c, b, a };
+            Func<string> labels = delegate { return string.Concat(rows.ConvertAll(r => r.Label)); };
+            DashboardView.SortByQuota(rows, "", true);
+            Check(labels() == "feDcBa", "empty sort must preserve input");
+            DashboardView.SortByQuota(rows, "5h", false);
+            Check(labels() == "aBcDef", "5h ascending or tie order");
+            DashboardView.SortByQuota(rows, "5h", true);
+            Check(labels() == "caBDef", "5h missing window must sort last");
+            DashboardView.SortByQuota(rows, "7d", true);
+            Check(labels() == "DaeBcf", "7d includes all plans");
+            a.Meta.CachedWeekResetsAt = "2000-01-01T00:00:00Z";
+            DashboardView.SortByQuota(rows, "7d", true);
+            Check(labels() == "aDeBcf", "reset must be reevaluated on each sort");
         }
 
         static void HelperRoot()

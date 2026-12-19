@@ -67,6 +67,9 @@ class WindowsServiceTests(unittest.TestCase):
     def test_instance_badge_and_nested_sizes(self):
         self.run_check("instances")
 
+    def test_quota_sort_windows_missing_ties_and_reset(self):
+        self.run_check("quota-sort")
+
     def test_helper_uses_panel_data_root(self):
         (self.work / "root_check.py").write_text(
             "import sys, os\n"
