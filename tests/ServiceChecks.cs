@@ -43,6 +43,8 @@ namespace CodexPanel
                 case "quota-sort": QuotaSort(); break;
                 case "gallery-write": GalleryWrite(); break;
                 case "preview": Preview(); break;
+                case "history-merge": HistoryMerge(); break;
+                case "history-failure": HistoryFailure(); break;
                 default: throw new ArgumentException("Unknown test");
             }
         }
@@ -427,10 +429,59 @@ namespace CodexPanel
             rec.Reply = "<HtML>" + new string('a', 65536) + "</html>";
             text = AccountOpsDialog.BuildPreviewText(rec);
             Check(text.Contains("实际返回模型：demo") && text.EndsWith(rec.Reply + Environment.NewLine), "full reply fallback");
-            Check(AccountOpsDialog.HasAnimationMarkup(rec.Reply) && AccountOpsDialog.HasAnimationMarkup("x <SvG/>") &&
-                AccountOpsDialog.HasAnimationMarkup("<!DOCTYPE html>"), "supported animation formats");
-            Check(!AccountOpsDialog.HasAnimationMarkup(null) && !AccountOpsDialog.HasAnimationMarkup("text only"),
+            Check(IntelHistoryResult.HasAnimationMarkup(rec.Reply) && IntelHistoryResult.HasAnimationMarkup("x <SvG/>") &&
+                IntelHistoryResult.HasAnimationMarkup("<!DOCTYPE html>"), "supported animation formats");
+            Check(!IntelHistoryResult.HasAnimationMarkup(null) && !IntelHistoryResult.HasAnimationMarkup("text only"),
                 "plain text must remain plain");
+        }
+
+        static void HistoryMerge()
+        {
+            var svc = new CodexService();
+            string path = IntelHistoryStore.PathFor(svc);
+            var first = new IntelHistoryBatch { Id = "first", Time = "2026-01-01", CreatedTicks = 1 };
+            var latest = new IntelHistoryBatch { Id = "latest", Time = "2026-01-02", CreatedTicks = 2,
+                Results = new List<IntelHistoryResult> {
+                    new IntelHistoryResult { Email = "discard-me", Reply = "<HTML><svg/></HTML>", SvgCode = "duplicate" },
+                    new IntelHistoryResult { Reply = "plain", SvgCode = "<svg/>" } } };
+            Check(IntelHistoryStore.Load(svc).Count == 0, "missing file");
+            Check(IntelHistoryStore.SaveBatch(svc, latest) && IntelHistoryStore.SaveBatch(svc, first) &&
+                IntelHistoryStore.SaveBatch(svc, latest), "out-of-order and repeated save");
+            var rows = IntelHistoryStore.Load(svc);
+            Check(rows.Count == 2 && rows[0].Id == "latest" && rows[1].Id == "first", "retry evicted an older batch");
+            string raw = File.ReadAllText(path);
+            Check(!raw.Contains("discard-me") && !raw.Contains("duplicate") && rows[0].Results[1].SvgCode == "<svg/>",
+                "history privacy and compact SVG");
+            Check(IntelHistoryStore.SaveBatch(svc, new IntelHistoryBatch { Id = "mid", Time = latest.Time, CreatedTicks = 1 }),
+                "third batch");
+            rows = IntelHistoryStore.Load(svc);
+            Check(rows.Count == 2 && rows[0].Id == "latest" && rows[1].Id == "mid", "keep newest two by time and ticks");
+            File.WriteAllText(path, "[null,{\"Time\":\"2\",\"Results\":[{\"Email\":\"old\",\"Reply\":\"<svg/>\",\"SvgCode\":\"old\"}]},{\"Time\":\"1\"}]");
+            rows = IntelHistoryStore.Load(svc);
+            Check(rows.Count == 2 && rows[0].Results[0].Email == "" && rows[0].Results[0].SvgCode == "" &&
+                rows[1].Results.Count == 0, "legacy rows without IDs must survive");
+        }
+
+        static void HistoryFailure()
+        {
+            var svc = new CodexService();
+            string path = IntelHistoryStore.PathFor(svc);
+            var pending = new IntelHistoryBatch { Time = "2", Id = "new" };
+            Directory.CreateDirectory(svc.PanelDir);
+            const string original = "[{\"Time\":\"1\",\"Id\":\"old\"}]";
+            File.WriteAllText(path, original);
+            foreach (FileShare share in new[] { FileShare.Write | FileShare.Delete, FileShare.Read })
+            {
+                using (var held = new FileStream(path, FileMode.Open, FileAccess.Read, share))
+                    Check(!IntelHistoryStore.SaveBatch(svc, pending), "locked history accepted a write");
+                Check(File.ReadAllText(path) == original, "locked history changed");
+                Check(Directory.GetFiles(svc.PanelDir, "intel_history.json.tmp-*").Length == 0 &&
+                    Directory.GetFiles(svc.PanelDir, "intel_history.json.bak-*").Length == 0, "staged file leaked");
+            }
+            Check(IntelHistoryStore.SaveBatch(svc, pending) && IntelHistoryStore.Load(svc).Count == 2, "retry after unlock");
+            const string malformed = "[{\"Time\":";
+            File.WriteAllText(path, malformed);
+            Check(!IntelHistoryStore.SaveBatch(svc, pending) && File.ReadAllText(path) == malformed, "damaged file overwritten");
         }
 
         static void HelperRoot()

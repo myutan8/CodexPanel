@@ -77,6 +77,12 @@ class WindowsServiceTests(unittest.TestCase):
     def test_preview_text_and_animation_recognition(self):
         self.run_check("preview")
 
+    def test_history_two_batches_retry_legacy_and_compaction(self):
+        self.run_check("history-merge")
+
+    def test_history_read_and_replace_failures_preserve_original(self):
+        self.run_check("history-failure")
+
     def test_helper_uses_panel_data_root(self):
         (self.work / "root_check.py").write_text(
             "import sys, os\n"

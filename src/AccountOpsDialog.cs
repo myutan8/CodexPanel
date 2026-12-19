@@ -1013,7 +1013,7 @@ namespace CodexPanel
             if (!string.IsNullOrEmpty(rec.PowLabel) && rec.PowLabel != "—") metaParts.Add("PoW " + rec.PowLabel);
             if (rec.LatencyMs > 0) metaParts.Add((rec.LatencyMs / 1000.0).ToString("0.0") + "s");
             string reply = rec.Reply ?? "";
-            bool richAnimation = IsHtmlReply(reply);
+            bool richAnimation = IntelHistoryResult.IsHtmlReply(reply);
             if (richAnimation) metaParts.Add("静态封面 · 点「▶ 播放动画」查看完整动效");
             _lblPreviewMeta.Text = metaParts.Count > 0 ? string.Join(" · ", metaParts.ToArray()) : rec.Email;
 
@@ -1069,18 +1069,6 @@ namespace CodexPanel
                 sb.AppendLine(rec.Reply);
             }
             return sb.ToString();
-        }
-
-        static bool IsHtmlReply(string text)
-        {
-            return text.IndexOf("<html", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                text.IndexOf("<!doctype", StringComparison.OrdinalIgnoreCase) >= 0;
-        }
-
-        internal static bool HasAnimationMarkup(string text)
-        {
-            return !string.IsNullOrEmpty(text) &&
-                (text.IndexOf("<svg", StringComparison.OrdinalIgnoreCase) >= 0 || IsHtmlReply(text));
         }
 
         static string SanitizeSvg(string svg)
@@ -1167,7 +1155,7 @@ namespace CodexPanel
                     Model = rec.Model ?? "",
                     ModelsPreview = rec.ModelsPreview ?? "",
                     Reply = rec.Reply ?? "",
-                    SvgCode = CompactSvgForHistory(rec.Reply, rec.SvgCode),
+                    SvgCode = rec.SvgCode ?? "", // 后台保存时统一移除重复的 SVG。
                     SvgElements = rec.SvgElements,
                     SvgGradeLabel = rec.SvgGradeLabel ?? "",
                     InputTokens = rec.InputTokens,
@@ -1189,20 +1177,22 @@ namespace CodexPanel
                 for (int attempt = 0; attempt < 3; attempt++)
                 {
                     try { if (IntelHistoryStore.SaveBatch(svcForSave, batch)) return; } catch { }
-                    try { Thread.Sleep(120); } catch { }
+                    if (attempt < 2) Thread.Sleep(120);
                 }
             });
         }
 
-        static string CompactSvgForHistory(string reply, string svgCode)
-        {
-            return string.IsNullOrEmpty(svgCode) || HasAnimationMarkup(reply) ? "" : svgCode;
-        }
-
         void OpenHistoryDialog()
         {
-            var batches = IntelHistoryStore.Load(_svc);
-            if (batches == null || batches.Count == 0)
+            List<IntelHistoryBatch> batches;
+            try { batches = IntelHistoryStore.Load(_svc); }
+            catch
+            {
+                MessageBox.Show(this, "暂时无法读取测智历史，请检查文件占用或格式后重试。", "测智历史记录",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            if (batches.Count == 0)
             {
                 MessageBox.Show(this, "暂无测智历史记录。\n完成一次测智（或手动停止并产生部分结果）后会自动保存最近 2 个批次。",
                     "测智历史记录", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -1245,7 +1235,7 @@ namespace CodexPanel
                     Model = rec.Model ?? "",
                     ModelsPreview = rec.ModelsPreview ?? "",
                     Reply = rec.Reply ?? "",
-                    SvgCode = CompactSvgForHistory(rec.Reply, rec.SvgCode),
+                    SvgCode = string.IsNullOrEmpty(rec.SvgCode) || IntelHistoryResult.HasAnimationMarkup(rec.Reply) ? "" : rec.SvgCode,
                     SvgElements = rec.SvgElements,
                     SvgGradeLabel = rec.SvgGradeLabel ?? "",
                     InputTokens = rec.InputTokens,
@@ -1274,7 +1264,7 @@ namespace CodexPanel
                 MessageBox.Show(this, "当前行没有可播放的结果。", "播放动画", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
-            if (!HasAnimationMarkup(rec.Reply) && !HasAnimationMarkup(rec.SvgCode))
+            if (!IntelHistoryResult.HasAnimationMarkup(rec.Reply) && !IntelHistoryResult.HasAnimationMarkup(rec.SvgCode))
             {
                 MessageBox.Show(this, "当前结果没有可渲染的 HTML/SVG 动画。", "播放动画", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;

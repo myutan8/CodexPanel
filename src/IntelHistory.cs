@@ -31,6 +31,19 @@ namespace CodexPanel
         public string Detail { get; set; }
         public bool? LogicPassed { get; set; }
         public string LogicAnswer { get; set; }
+
+        internal static bool IsHtmlReply(string text)
+        {
+            return !string.IsNullOrEmpty(text) &&
+                (text.IndexOf("<html", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                 text.IndexOf("<!doctype", StringComparison.OrdinalIgnoreCase) >= 0);
+        }
+
+        internal static bool HasAnimationMarkup(string text)
+        {
+            return !string.IsNullOrEmpty(text) &&
+                (text.IndexOf("<svg", StringComparison.OrdinalIgnoreCase) >= 0 || IsHtmlReply(text));
+        }
     }
 
     internal sealed class IntelHistoryBatch
@@ -61,39 +74,44 @@ namespace CodexPanel
             return new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
         }
 
+        static void CompactBatch(IntelHistoryBatch batch)
+        {
+            if (batch.Results == null) batch.Results = new List<IntelHistoryResult>();
+            foreach (var r in batch.Results)
+            {
+                if (r == null) continue;
+                r.Email = "";
+                if (!string.IsNullOrEmpty(r.SvgCode) && IntelHistoryResult.HasAnimationMarkup(r.Reply))
+                    r.SvgCode = "";
+            }
+        }
+
+        // 仅缺失文件视为首次保存。占用或解析失败时保留原文件，让上层决定是否重试。
+        static List<IntelHistoryBatch> ReadBatches(string path)
+        {
+            string text;
+            try { text = File.ReadAllText(path, Encoding.UTF8); }
+            catch (FileNotFoundException) { return new List<IntelHistoryBatch>(); }
+            catch (DirectoryNotFoundException) { return new List<IntelHistoryBatch>(); }
+
+            var batches = new List<IntelHistoryBatch>(MaxBatches);
+            if (string.IsNullOrWhiteSpace(text)) return batches;
+            var stored = NewJson().Deserialize<List<IntelHistoryBatch>>(text);
+            if (stored == null) return batches;
+            foreach (var batch in stored)
+            {
+                if (batch == null) continue;
+                if (!string.IsNullOrEmpty(batch.Id) && batches.Any(b => b.Id == batch.Id)) continue;
+                CompactBatch(batch);
+                batches.Add(batch);
+                if (batches.Count == MaxBatches) break;
+            }
+            return batches;
+        }
+
         public static List<IntelHistoryBatch> Load(CodexService svc)
         {
-            lock (_writeLock)
-            {
-                try
-                {
-                    string path = PathFor(svc);
-                    if (!File.Exists(path)) return new List<IntelHistoryBatch>();
-                    string txt = File.ReadAllText(path, Encoding.UTF8);
-                    if (string.IsNullOrWhiteSpace(txt)) return new List<IntelHistoryBatch>();
-                    var list = NewJson().Deserialize<List<IntelHistoryBatch>>(txt) ?? new List<IntelHistoryBatch>();
-                    foreach (var b in list)
-                    {
-                        if (b == null) continue;
-                        if (b.Results == null) b.Results = new List<IntelHistoryResult>();
-                        foreach (var r in b.Results)
-                        {
-                            if (r == null) continue;
-                            // 邮箱不参与历史画廊展示，也不应持久化到历史文件。
-                            r.Email = "";
-                            if (string.IsNullOrEmpty(r.SvgCode)) continue;
-                            string rep = r.Reply ?? "";
-                            // 完整 HTML 回复已经包含 SVG 时不再重复保留 SvgCode，旧历史读入时同步归一化。
-                            if (rep.IndexOf("<svg", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                rep.IndexOf("<html", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                rep.IndexOf("<!doctype", StringComparison.OrdinalIgnoreCase) >= 0)
-                                r.SvgCode = "";
-                        }
-                    }
-                    return list.Take(MaxBatches).ToList();
-                }
-                catch { return new List<IntelHistoryBatch>(); }
-            }
+            lock (_writeLock) return ReadBatches(PathFor(svc));
         }
 
         public static bool SaveBatch(CodexService svc, IntelHistoryBatch batch)
@@ -101,38 +119,23 @@ namespace CodexPanel
             if (svc == null || batch == null) return false;
             lock (_writeLock)
             {
-                string tmp = "";
                 try
                 {
-                    Directory.CreateDirectory(svc.PanelDir);
                     string path = PathFor(svc);
-                    var list = Load(svc);
+                    var list = ReadBatches(path);
+                    // 仅按非空批次 ID 合并重试，兼容没有 ID 的旧批次。
+                    if (!string.IsNullOrEmpty(batch.Id)) list.RemoveAll(b => b.Id == batch.Id);
+                    CompactBatch(batch);
                     list.Insert(0, batch);
                     // 后台写入可能乱序完成；按批次时间倒序归并并只保留最近 2 批。
-                    list = list.Where(b => b != null)
-                        .OrderByDescending(b => b.Time ?? "")
+                    list = list.OrderByDescending(b => b.Time ?? "")
                         .ThenByDescending(b => b.CreatedTicks)
                         .ThenByDescending(b => b.Id ?? "")
                         .Take(MaxBatches).ToList();
-                    string json = NewJson().Serialize(list);
-                    tmp = path + ".tmp." + Guid.NewGuid().ToString("N").Substring(0, 8);
-                    File.WriteAllText(tmp, json, new UTF8Encoding(false));
-                    if (File.Exists(path))
-                    {
-                        try { File.Replace(tmp, path, null); }
-                        catch { File.Copy(tmp, path, true); try { File.Delete(tmp); } catch { } }
-                    }
-                    else
-                    {
-                        File.Move(tmp, path);
-                    }
+                    svc.AtomicWriteText(path, NewJson().Serialize(list));
                     return true;
                 }
-                catch
-                {
-                    try { if (!string.IsNullOrEmpty(tmp) && File.Exists(tmp)) File.Delete(tmp); } catch { }
-                    return false;
-                }
+                catch { return false; }
             }
         }
     }
