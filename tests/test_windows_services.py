@@ -95,6 +95,9 @@ class WindowsServiceTests(unittest.TestCase):
     def test_snapshot_refresh_keeps_first_match_warnings_and_metadata(self):
         self.run_check("snapshot-index")
 
+    def test_trash_summary_count_tracks_details_and_bad_input(self):
+        self.run_check("trash-count")
+
     def test_helper_uses_panel_data_root(self):
         (self.work / "root_check.py").write_text(
             "import sys, os\n"

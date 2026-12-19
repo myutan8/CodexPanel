@@ -446,7 +446,7 @@ namespace CodexPanel
 
         // ────────────────────────────── 数据刷新 ──────────────────────────────
 
-        public void RefreshData(bool syncSession = true)
+        public void RefreshData(bool syncSession = true, int? trashCount = null)
         {
             AuthInfo curAuth;
             string activeLabel;
@@ -488,7 +488,7 @@ namespace CodexPanel
                 }
             }
             _checkedLabels.RemoveWhere(l => !validLabels.Contains(l));
-            _trashCount = _svc.LoadTrashItems().Count;
+            _trashCount = trashCount ?? _svc.CountTrashItems();
             RebuildTagFilter();
 
             _lastAntiBan = _svc.EvaluateAntiBan(_allAccounts, _lastQuota);

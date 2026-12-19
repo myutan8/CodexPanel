@@ -204,9 +204,8 @@ namespace CodexPanel
             _dashView = new DashboardView(_svc, ShowToast, SwitchPage, RefreshAll);
             _loginView = new Login2FaView(_svc, ShowToast, delegate
             {
-                if (_trashView != null) _trashView.RefreshData();
+                RefreshDashboardAndTrash();
                 UpdateNavBadges();
-                if (_dashView != null) _dashView.RefreshData();
             });
             _instView = new InstancesView(_svc, ShowToast, RefreshAll);
             _trashView = new TrashView(_svc, ShowToast, RefreshAll);
@@ -296,17 +295,27 @@ namespace CodexPanel
                 _instView.RefreshData(_dashView.Accounts);
                 UpdateNavBadges();
             }
-            else if (page == "trash") _trashView.RefreshData();
+            else if (page == "trash")
+            {
+                _trashView.RefreshData();
+                UpdateNavBadges();
+            }
+        }
+
+        void RefreshDashboardAndTrash()
+        {
+            if (_currentPage == "trash") _trashView.RefreshData();
+            else _trashView.RefreshCount();
+            _dashView.RefreshData(trashCount: _trashView.ItemCount);
         }
 
         public void RefreshAll()
         {
-            _dashView.RefreshData();
+            RefreshDashboardAndTrash();
             if (_loginView != null && !_loginView.IsBusy) _loginView.ReloadFromStore();
             // 隐藏页仅需导航计数，打开实例页时再读凭据并统计目录大小。
             if (_currentPage == "instances") _instView.RefreshData(_dashView.Accounts);
             else _instView.RefreshCount();
-            if (_trashView != null) _trashView.RefreshData();
             _doctorView.RunFullScan(false, _dashView.Accounts, _dashView.LastQuota, _dashView.LastAntiBan);
             _runningClients = _dashView.LastAntiBan != null ? _dashView.LastAntiBan.RunningClientCount : 0;
             _clientPill.Invalidate();
@@ -349,12 +358,11 @@ namespace CodexPanel
             Theme.SwitchThemeLive(this, mode);
             UpdateThemeButton();
             if (_doctorView != null) _doctorView.OnThemeChanged();
+            RefreshDashboardAndTrash();
             UpdateNavBadges();
-            _dashView.RefreshData();
             _loginView.RefreshPrivacyMask();
             if (_doctorView != null) _doctorView.RefreshPrivacyMask();
             if (_settingsView != null) _settingsView.RefreshPrivacyMask();
-            if (_trashView != null) _trashView.RefreshData();
             if (_trayMenu != null)
             {
                 _trayMenu.BackColor = Theme.BgCard;
@@ -400,12 +408,11 @@ namespace CodexPanel
                 if (sec <= 0) _refreshTimer.Stop();
                 else { _refreshTimer.Interval = sec * 1000; _refreshTimer.Start(); }
             }
-            _dashView.RefreshData();
+            RefreshDashboardAndTrash();
             _loginView.RefreshPrivacyMask();
             if (_currentPage == "instances") _instView.RefreshData(_dashView.Accounts);
             if (_doctorView != null) _doctorView.RefreshPrivacyMask();
             if (_settingsView != null) _settingsView.RefreshPrivacyMask();
-            if (_trashView != null) _trashView.RefreshData();
             RebuildTrayMenu();
         }
 

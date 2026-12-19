@@ -50,6 +50,7 @@ namespace CodexPanel
                 case "history-async": HistoryAsync(); break;
                 case "totp-cell": TotpCell(); break;
                 case "snapshot-index": SnapshotIndex(); break;
+                case "trash-count": TrashCount(); break;
                 default: throw new ArgumentException("Unknown test");
             }
         }
@@ -578,6 +579,23 @@ namespace CodexPanel
             File.Delete(svc.AuthPath);
             rows = svc.LoadSnapshots(out cur, out label);
             Check(label == null && cur == null && rows.All(x => !x.IsActive), "stale active label");
+        }
+
+        static void TrashCount()
+        {
+            var svc = new CodexService();
+            Check(svc.CountTrashItems() == 0, "empty trash count");
+            Directory.CreateDirectory(svc.TrashDir);
+            foreach (string json in new[] {
+                "{\"items\":[{\"kind\":\"snapshot\",\"id\":\"a\"},{\"kind\":\"login\",\"id\":\"b\"}]}",
+                "{\"items\":[]}", "{\"items\":[null]}", "[", "[]" })
+            {
+                File.WriteAllText(svc.TrashManifestPath, json);
+                int count = svc.CountTrashItems();
+                Check(count == svc.LoadTrashItems().Count, "badge and detail counts differ");
+                if (json.Contains("snapshot")) Check(count == 2, "mixed trash");
+                Check(File.ReadAllText(svc.TrashManifestPath) == json, "summary changed the manifest");
+            }
         }
 
         static void HelperRoot()

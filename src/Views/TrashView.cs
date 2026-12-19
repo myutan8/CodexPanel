@@ -23,7 +23,7 @@ namespace CodexPanel
         DataGridView _grid;
         Label _lblFoot;
 
-        public int ItemCount { get { return _allItems.Count; } }
+        public int ItemCount { get; private set; }
 
         public TrashView(CodexService svc, Action<string, Color> toast, Action notifyGlobalRefresh)
         {
@@ -181,10 +181,19 @@ namespace CodexPanel
             if (_txtSearch != null) _txtSearch.Focus();
         }
 
+        public void RefreshCount()
+        {
+            // 切回回收站时由 SwitchPage 重新加载明细并核对勾选项。
+            ItemCount = _svc.CountTrashItems();
+            _allItems.Clear();
+            if (_grid.Rows.Count > 0) _grid.Rows.Clear();
+        }
+
         public void RefreshData()
         {
             _allItems.Clear();
             _allItems.AddRange(_svc.LoadTrashItems());
+            ItemCount = _allItems.Count;
             var validIds = new HashSet<string>(_allItems.Select(x => x.Id), StringComparer.OrdinalIgnoreCase);
             _checkedIds.RemoveWhere(id => !validIds.Contains(id));
             ApplyFilter();

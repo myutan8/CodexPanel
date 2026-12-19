@@ -3159,6 +3159,11 @@ namespace CodexPanel
             return notes.Count > 0 ? string.Join("；", notes.ToArray()) : "已登记静置（无活动登录态需要隔离）";
         }
 
+        public int CountTrashItems()
+        {
+            return ReadTrashManifestRaw().Count;
+        }
+
         public List<TrashItem> LoadTrashItems()
         {
             var result = new List<TrashItem>();
