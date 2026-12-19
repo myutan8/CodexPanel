@@ -101,6 +101,9 @@ class WindowsServiceTests(unittest.TestCase):
     def test_drop_summary_counts_failures_and_deferred_items(self):
         self.run_check("drag-summary")
 
+    def test_gallery_cleanup_before_first_open_is_scoped(self):
+        self.run_check("gallery-legacy")
+
     def test_helper_uses_panel_data_root(self):
         (self.work / "root_check.py").write_text(
             "import sys, os\n"

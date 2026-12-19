@@ -161,33 +161,29 @@ namespace CodexPanel
 
         static void CleanupTempFiles(string dir)
         {
+            DateTime cutoff = DateTime.UtcNow.AddHours(-24);
             try
             {
-                var files = new DirectoryInfo(dir).GetFiles("CodexPanel-intel-*.html")
-                    .OrderByDescending(f => f.LastWriteTimeUtc).ToList();
-                DateTime cutoff = DateTime.UtcNow.AddHours(-24);
-                for (int i = 0; i < files.Count; i++)
+                var gallery = new DirectoryInfo(dir);
+                if (gallery.Exists)
                 {
-                    if (i >= 8 || files[i].LastWriteTimeUtc < cutoff)
+                    int kept = 0;
+                    foreach (var file in gallery.EnumerateFiles("CodexPanel-intel-*.html").OrderByDescending(f => f.LastWriteTimeUtc))
                     {
-                        try { files[i].Delete(); } catch { }
+                        if (kept++ < 8 && file.LastWriteTimeUtc >= cutoff) continue;
+                        try { file.Delete(); } catch { }
                     }
                 }
-                // 清理旧版本直接写在系统 %TEMP% 下的同名前缀文件（只清超过 24 小时的）。
-                try
+            }
+            catch { }
+            // 升级后新目录可能尚未创建。独立清理旧版在 %TEMP% 内超过 24 小时的画廊。
+            try
+            {
+                var oldTemp = new DirectoryInfo(Path.GetTempPath());
+                foreach (var file in oldTemp.EnumerateFiles("CodexPanel-intel-*.html"))
                 {
-                    string oldTemp = Path.GetTempPath();
-                    foreach (var f in Directory.GetFiles(oldTemp, "CodexPanel-intel-*.html"))
-                    {
-                        try
-                        {
-                            var fi = new FileInfo(f);
-                            if (fi.LastWriteTimeUtc < cutoff) fi.Delete();
-                        }
-                        catch { }
-                    }
+                    try { if (file.LastWriteTimeUtc < cutoff) file.Delete(); } catch { }
                 }
-                catch { }
             }
             catch { }
         }

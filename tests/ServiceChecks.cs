@@ -52,6 +52,7 @@ namespace CodexPanel
                 case "snapshot-index": SnapshotIndex(); break;
                 case "trash-count": TrashCount(); break;
                 case "drag-summary": DragSummary(); break;
+                case "gallery-legacy": GalleryLegacy(); break;
                 default: throw new ArgumentException("Unknown test");
             }
         }
@@ -610,6 +611,33 @@ namespace CodexPanel
             Check(!msg.Contains("simulated") && !msg.Contains("drop-fixture") && !msg.Contains("unrecognized"),
                 "drop summary must not copy private data");
             Check(Directory.GetFiles(svc.AccDir).Length == 0, "deferred data should not create a snapshot");
+        }
+
+        static void GalleryLegacy()
+        {
+            string temp = Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar);
+            Check(temp == Environment.CurrentDirectory, "requires isolated TEMP");
+            string root = Path.Combine(temp, "new-root");
+            string old = Path.Combine(temp, "CodexPanel-intel-history-old.html");
+            string recent = Path.Combine(temp, "CodexPanel-intel-preview-new.html");
+            string other = Path.Combine(temp, "CodexPanel-other.html");
+            foreach (string path in new[] { old, recent, other }) File.WriteAllText(path, "fixture");
+            File.SetLastWriteTimeUtc(old, DateTime.UtcNow.AddDays(-2));
+            File.SetLastWriteTimeUtc(other, DateTime.UtcNow.AddDays(-2));
+            IntelGalleryHtml.CleanupOldTempFiles(root);
+            Check(!Directory.Exists(root) && !File.Exists(old) && File.Exists(recent) && File.Exists(other),
+                "legacy cleanup should not require a new gallery");
+            string dir = Path.Combine(root, "temp_gallery");
+            Directory.CreateDirectory(dir);
+            for (int i = 0; i < 10; i++)
+            {
+                string path = Path.Combine(dir, "CodexPanel-intel-preview-" + i + ".html");
+                File.WriteAllText(path, "fixture");
+                File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddHours(-i));
+            }
+            IntelGalleryHtml.CleanupOldTempFiles(root);
+            Check(Directory.GetFiles(dir).Length == 8 && File.Exists(Path.Combine(dir, "CodexPanel-intel-preview-7.html")) &&
+                !File.Exists(Path.Combine(dir, "CodexPanel-intel-preview-8.html")), "gallery retention order");
         }
 
         static void HelperRoot()
