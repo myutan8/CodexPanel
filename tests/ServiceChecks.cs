@@ -47,6 +47,7 @@ namespace CodexPanel
                 case "history-merge": HistoryMerge(); break;
                 case "history-failure": HistoryFailure(); break;
                 case "history-json": HistoryJson(); break;
+                case "history-async": HistoryAsync(); break;
                 default: throw new ArgumentException("Unknown test");
             }
         }
@@ -511,6 +512,23 @@ namespace CodexPanel
                     Check(writer.ToString() == serializer.Serialize(batch).Replace("<", "\\u003c"), "escaped script data changed");
                 }
             }
+        }
+
+        static void HistoryAsync()
+        {
+            var svc = new CodexService();
+            string dir = Path.Combine(svc.DataDir, "temp_gallery");
+            var empty = IntelGalleryHtml.PrepareHistoryAsync(svc, null);
+            Check(empty.Wait(5000) && empty.Result == null && !Directory.Exists(dir), "empty history should create no page");
+            var gate = new System.Threading.Tasks.TaskCompletionSource<bool>();
+            var preparing = IntelGalleryHtml.PrepareHistoryAsync(svc, gate.Task);
+            Check(!preparing.IsCompleted && !Directory.Exists(dir), "preparation must wait for the pending save");
+            var batch = new IntelHistoryBatch { Id = "just-finished", Time = "2026-01-01" };
+            Check(IntelHistoryStore.SaveBatch(svc, batch), "history fixture");
+            gate.SetResult(true);
+            Check(preparing.Wait(5000) && Path.GetDirectoryName(preparing.Result) == dir &&
+                File.ReadAllText(preparing.Result).Contains("just-finished"), "newly saved batch must be visible");
+            Check(Directory.GetFiles(dir).Length == 1, "one history action should produce one file");
         }
 
         static void HelperRoot()

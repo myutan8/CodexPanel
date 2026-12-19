@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading.Tasks;
 
 namespace CodexPanel
 {
@@ -126,32 +127,36 @@ namespace CodexPanel
             }
         }
 
-        public static bool OpenInAppWindow(IList<IntelHistoryBatch> batches, string prefix, string dataRoot, out string error)
+        // 仅在点击历史按钮后调用，准备文件的线程不接触窗口，也不启动浏览器。
+        internal static async Task<string> PrepareHistoryAsync(CodexService svc, Task pendingSave)
         {
-            error = "";
-            try
+            if (pendingSave != null) await pendingSave.ConfigureAwait(false);
+            return await Task.Run(delegate
             {
-                string path = WriteTempFile(batches, prefix, dataRoot);
-                string exe = FindChromiumAppExe();
-                ProcessStartInfo psi;
-                if (!string.IsNullOrEmpty(exe))
+                var batches = IntelHistoryStore.Load(svc);
+                return batches.Count == 0 ? null : WriteTempFile(batches, "CodexPanel-intel-history-", svc.DataDir);
+            }).ConfigureAwait(false);
+        }
+
+        public static void OpenInAppWindow(string path)
+        {
+            string exe = FindChromiumAppExe();
+            ProcessStartInfo psi;
+            if (!string.IsNullOrEmpty(exe))
+            {
+                string uri = new Uri(path).AbsoluteUri;
+                psi = new ProcessStartInfo
                 {
-                    string uri = new Uri(path).AbsoluteUri;
-                    psi = new ProcessStartInfo
-                    {
-                        FileName = exe,
-                        Arguments = "--app=\"" + uri + "\" --window-size=1320,900",
-                        UseShellExecute = false
-                    };
-                }
-                else
-                {
-                    psi = new ProcessStartInfo { FileName = path, UseShellExecute = true };
-                }
-                using (Process.Start(psi)) { }
-                return true;
+                    FileName = exe,
+                    Arguments = "--app=\"" + uri + "\" --window-size=1320,900",
+                    UseShellExecute = false
+                };
             }
-            catch (Exception ex) { error = ex.Message; return false; }
+            else
+            {
+                psi = new ProcessStartInfo { FileName = path, UseShellExecute = true };
+            }
+            using (Process.Start(psi)) { }
         }
 
         static void CleanupTempFiles(string dir)

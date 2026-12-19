@@ -349,7 +349,7 @@ namespace CodexPanel
                 Font = Theme.FTiny,
                 Margin = new Padding(0)
             };
-            _btnHistory.Click += delegate { OpenHistoryDialog(); };
+            _btnHistory.Click += async delegate { await OpenHistoryDialogAsync(); };
             r1Right.Controls.Add(_btnStart);
             r1Right.Controls.Add(_btnStop);
             r1Right.Controls.Add(_btnHistory);
@@ -1182,26 +1182,40 @@ namespace CodexPanel
             });
         }
 
-        void OpenHistoryDialog()
+        async Task OpenHistoryDialogAsync()
         {
-            List<IntelHistoryBatch> batches;
-            try { batches = IntelHistoryStore.Load(_svc); }
-            catch
+            if (!_btnHistory.Enabled) return;
+            _btnHistory.Enabled = false;
+            string caption = _btnHistory.Text;
+            _btnHistory.Text = "读取中…";
+            string path = null;
+            try
             {
-                MessageBox.Show(this, "暂时无法读取测智历史，请检查文件占用或格式后重试。", "测智历史记录",
-                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
+                path = await IntelGalleryHtml.PrepareHistoryAsync(_svc, _historySaveTask);
+                if (IsDisposed || Disposing || !IsHandleCreated || !Visible) return;
+                if (path == null)
+                {
+                    MessageBox.Show(this, "暂无测智历史记录。\n完成一次测智（或手动停止并产生部分结果）后会自动保存最近 2 个批次。",
+                        "测智历史记录", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+                IntelGalleryHtml.OpenInAppWindow(path);
+                path = null;
             }
-            if (batches.Count == 0)
+            catch (Exception ex)
             {
-                MessageBox.Show(this, "暂无测智历史记录。\n完成一次测智（或手动停止并产生部分结果）后会自动保存最近 2 个批次。",
-                    "测智历史记录", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
+                if (!IsDisposed && !Disposing && IsHandleCreated && Visible)
+                    MessageBox.Show(this, "打开历史画廊失败，请检查文件占用、格式或默认浏览器。（" + ex.GetType().Name + "）",
+                        "测智历史记录", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
-            string err;
-            if (!IntelGalleryHtml.OpenInAppWindow(batches, "CodexPanel-intel-history-", _svc.DataDir, out err))
+            finally
             {
-                MessageBox.Show(this, "打开历史画廊失败：" + err, "测智历史记录", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                if (path != null) { try { File.Delete(path); } catch { } }
+                if (!_btnHistory.IsDisposed)
+                {
+                    _btnHistory.Text = caption;
+                    _btnHistory.Enabled = true;
+                }
             }
         }
 
@@ -1270,9 +1284,15 @@ namespace CodexPanel
                 return;
             }
             var batch = BuildGalleryBatch(new List<IntelResultRecord> { rec }, true);
-            string err;
-            if (!IntelGalleryHtml.OpenInAppWindow(new[] { batch }, "CodexPanel-intel-preview-", _svc.DataDir, out err))
-                MessageBox.Show(this, "打开动画预览失败：" + err, "播放动画", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            try
+            {
+                string path = IntelGalleryHtml.WriteTempFile(new[] { batch }, "CodexPanel-intel-preview-", _svc.DataDir);
+                IntelGalleryHtml.OpenInAppWindow(path);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "打开动画预览失败：" + ex.Message, "播放动画", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
         }
 
         void EditSelectedAccountTags()
