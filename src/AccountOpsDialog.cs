@@ -1211,9 +1211,8 @@ namespace CodexPanel
                     "测智历史记录", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
-            string html = IntelGalleryHtml.Build(batches);
             string err;
-            if (!IntelGalleryHtml.OpenInAppWindow(html, "CodexPanel-intel-history-", _svc.DataDir, out err))
+            if (!IntelGalleryHtml.OpenInAppWindow(batches, "CodexPanel-intel-history-", _svc.DataDir, out err))
             {
                 MessageBox.Show(this, "打开历史画廊失败：" + err, "测智历史记录", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
@@ -1287,9 +1286,8 @@ namespace CodexPanel
                 return;
             }
             var batch = BuildGalleryBatch(new List<IntelResultRecord> { rec }, true);
-            string html = IntelGalleryHtml.Build(new List<IntelHistoryBatch> { batch });
             string err;
-            if (!IntelGalleryHtml.OpenInAppWindow(html, "CodexPanel-intel-preview-", _svc.DataDir, out err))
+            if (!IntelGalleryHtml.OpenInAppWindow(new[] { batch }, "CodexPanel-intel-preview-", _svc.DataDir, out err))
                 MessageBox.Show(this, "打开动画预览失败：" + err, "播放动画", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
 

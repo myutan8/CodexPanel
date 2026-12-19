@@ -33,6 +33,7 @@ class WindowsServiceTests(unittest.TestCase):
     def run_check(self, name):
         with tempfile.TemporaryDirectory(dir=self.work) as root:
             env = dict(os.environ, CODEX_HOME=os.path.join(root, "模拟目录"), LOCALAPPDATA=root,
+                       TMP=root, TEMP=root, TMPDIR=root,
                        CODEXPANEL_PYTHON=sys.executable, PYTHONDONTWRITEBYTECODE="1")
             env.pop("CODEXPANEL_DATA_DIR", None)
             subprocess.run([str(self.runner), name], cwd=root, env=env, check=True, timeout=30)
@@ -69,6 +70,9 @@ class WindowsServiceTests(unittest.TestCase):
 
     def test_quota_sort_windows_missing_ties_and_reset(self):
         self.run_check("quota-sort")
+
+    def test_gallery_temp_path_cleanup_utf8_and_batch_roundtrip(self):
+        self.run_check("gallery-write")
 
     def test_helper_uses_panel_data_root(self):
         (self.work / "root_check.py").write_text(

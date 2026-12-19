@@ -41,6 +41,7 @@ namespace CodexPanel
                 case "callback": CallbackState(); break;
                 case "instances": InstanceSummary(); break;
                 case "quota-sort": QuotaSort(); break;
+                case "gallery-write": GalleryWrite(); break;
                 default: throw new ArgumentException("Unknown test");
             }
         }
@@ -372,6 +373,46 @@ namespace CodexPanel
             a.Meta.CachedWeekResetsAt = "2000-01-01T00:00:00Z";
             DashboardView.SortByQuota(rows, "7d", true);
             Check(labels() == "aDeBcf", "reset must be reevaluated on each sort");
+        }
+
+        static void GalleryWrite()
+        {
+            string root = Path.Combine(Environment.CurrentDirectory, "gallery-test");
+            string dir = Path.Combine(root, "temp_gallery");
+            Directory.CreateDirectory(dir);
+            string old = Path.Combine(dir, "CodexPanel-intel-preview-old.html");
+            string unrelated = Path.Combine(dir, "unrelated.html");
+            foreach (string file in new[] { old, unrelated })
+            {
+                File.WriteAllText(file, "old");
+                File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddDays(-2));
+            }
+            const string reply = "<html></script>中文 & \"quoted\" " + "\r\n" + "<svg></svg></html>";
+            var batches = new[] {
+                new IntelHistoryBatch { Id = "one", ModeLabel = "<A&B>", Results = new List<IntelHistoryResult> {
+                    new IntelHistoryResult { Label = "case", Reply = reply + new string('x', 65536) } } },
+                new IntelHistoryBatch { Id = "two", Results = new List<IntelHistoryResult>() }
+            };
+            string path = IntelGalleryHtml.WriteTempFile(batches, "CodexPanel-intel-history-", root);
+            Check(Path.GetDirectoryName(path) == dir && !File.Exists(old) && File.Exists(unrelated), "gallery cleanup scope");
+            byte[] bytes = File.ReadAllBytes(path);
+            Check(bytes[0] == '<', "gallery should be UTF-8 without BOM");
+            string html = new System.Text.UTF8Encoding(false, true).GetString(bytes);
+            Check(html.Contains("&lt;A&amp;B&gt;") && html.Contains("sandbox") && html.Contains("Content-Security-Policy"),
+                "gallery escaping and isolation");
+            var json = new System.Web.Script.Serialization.JavaScriptSerializer();
+            for (int i = 0; i < batches.Length; i++)
+            {
+                string marker = "type=\"application/json\" data-index=\"" + i + "\">";
+                int start = html.IndexOf(marker, StringComparison.Ordinal);
+                Check(start >= 0, "missing gallery batch");
+                start += marker.Length;
+                int end = html.IndexOf("</script>", start, StringComparison.Ordinal);
+                var batch = json.Deserialize<IntelHistoryBatch>(html.Substring(start, end - start));
+                Check(batch.Id == batches[i].Id && batch.Results.Count == batches[i].Results.Count, "batch mismatch");
+                if (i == 0) Check(batch.Results[0].Reply == batches[0].Results[0].Reply, "reply truncated");
+            }
+            File.Delete(path);
         }
 
         static void HelperRoot()
