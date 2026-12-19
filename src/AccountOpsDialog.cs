@@ -64,7 +64,6 @@ namespace CodexPanel
         ModernButton _btnStart;
         ModernButton _btnStop;
         ModernButton _btnHistory;
-        ModernButton _btnGallery;
         ModernButton _btnPlayAnim;
         ModernButton _btnAddTag;
         StatusPill _hdrBadge;
@@ -358,13 +357,12 @@ namespace CodexPanel
             row1.Controls.Add(r1Right, 10, 0);
             inner.Controls.Add(row1, 0, 0);
 
-            // Row 2: Proxy + Prompt input + Browser Gallery button
-            var row2 = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 5, RowCount = 1, BackColor = Theme.BgCard, Margin = Theme.Pad(0, 6, 0, 0), Padding = new Padding(0) };
+            // Row 2: Proxy + Prompt input
+            var row2 = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 1, BackColor = Theme.BgCard, Margin = Theme.Pad(0, 6, 0, 0), Padding = new Padding(0) };
             row2.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             row2.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, Theme.S(162)));
             row2.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             row2.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            row2.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             row2.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
             row2.Controls.Add(new Label { Text = "代理", ForeColor = Theme.TextSecondary, Font = Theme.FTiny, AutoSize = true, Margin = Theme.Pad(0, 8, 5, 0) }, 0, 0);
@@ -374,16 +372,6 @@ namespace CodexPanel
             row2.Controls.Add(new Label { Text = "题目", ForeColor = Theme.TextSecondary, Font = Theme.FTiny, AutoSize = true, Margin = Theme.Pad(0, 8, 5, 0) }, 2, 0);
             _txtCustomPrompt = new ModernInputBox { Placeholder = "输入自定义测智 Prompt…", Dock = DockStyle.Fill, Margin = Theme.Pad(0, 2, 12, 2) };
             row2.Controls.Add(_txtCustomPrompt, 3, 0);
-
-            _btnGallery = new ModernButton("浏览器画廊对比", ButtonVariant.Indigo, 118)
-            {
-                CornerRadius = 8,
-                Height = Theme.S(30),
-                Font = Theme.FTiny,
-                Margin = Theme.Pad(0, 2, 0, 2)
-            };
-            _btnGallery.Click += delegate { OpenBrowserGallery(); };
-            row2.Controls.Add(_btnGallery, 4, 0);
 
             inner.Controls.Add(row2, 0, 1);
 
@@ -718,7 +706,7 @@ namespace CodexPanel
                 ForeColor = Theme.TextPrimary,
                 BorderStyle = BorderStyle.None,
                 Font = Theme.FMonoSmall,
-                Text = "准备就绪。\r\n\r\n• 勾选左侧需要测试的账号（支持多号并发实测与对比）\r\n• 选择测试模式、目标模型与完整推理强度挡位（low ~ persistent）\r\n• 点击上方「开始测智」，结果与鹈鹕 SVG 渲染图将在此实时展示\r\n• 也可点「浏览器画廊对比」在 Chrome/Edge 中放大并排比较所有账号画作"
+                Text = "准备就绪。\r\n\r\n• 勾选左侧需要测试的账号（支持多号并发实测与对比）\r\n• 选择测试模式、目标模型与完整推理强度挡位（low ~ persistent）\r\n• 点击上方「开始测智」，结果与鹈鹕 SVG 静态预览将在此实时展示\r\n• 测智完成后可选中账号点「▶ 播放动画」，或用「历史记录」查看最近 2 批动图（按需打开独立窗口，不占后台内存）"
             };
 
             // 不再预先创建 WebBrowser（IE11 内核较重）：只有鹈鹕模式真正拿到 SVG 结果时才创建。
@@ -1332,22 +1320,6 @@ namespace CodexPanel
             }
         }
 
-        void OpenBrowserGallery()
-        {
-            var doneList = _records.Values.Where(r => r.Verdict != "idle" && r.Verdict != "running" && !string.IsNullOrEmpty(r.Verdict)).ToList();
-            if (doneList.Count == 0)
-            {
-                MessageBox.Show(this, "当前暂无已完成的测智结果。\n请先勾选账号并点击「开始测智」，完成后即可在独立窗口中并排查看所有画作与推理结果。",
-                    "浏览器画廊对比", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
-            var batch = BuildGalleryBatch(doneList, false);
-            string html = IntelGalleryHtml.Build(new List<IntelHistoryBatch> { batch });
-            string err;
-            if (!IntelGalleryHtml.OpenInAppWindow(html, "CodexPanel-intel-gallery-", _svc.DataDir, out err))
-                MessageBox.Show(this, "打开画廊失败：" + err, "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-        }
-
         // 仅用于自动化截图自检：注入一份高质量鹈鹕 SVG 演示样本，确保画布与预览零遮挡
         public void SeedDemoIntelResults()
         {
@@ -1619,6 +1591,18 @@ namespace CodexPanel
                     else
                         _progress.SetProgress(_total, Math.Max(1, _total),
                             (_kind == "intel" ? "测智完成" : "唤醒完成") + " · 成功 " + _okCount + " / " + _total, _okCount < _total);
+                    if (!IsDisposed && !Disposing)
+                    {
+                        string taskName = _kind == "intel" ? "测智" : "唤醒";
+                        if (!string.IsNullOrEmpty(fatalErr))
+                            ScreenToast.Show(taskName + "失败：" + fatalErr, Theme.Red, 3200);
+                        else
+                        {
+                            string doneMsg = taskName + "完成 · 成功 " + _okCount + " / " + _total +
+                                (_okCount < _total ? (" · 失败 " + (_total - _okCount)) : "");
+                            ScreenToast.Show(doneMsg, _okCount > 0 ? Theme.Emerald : Theme.Amber, 2600);
+                        }
+                    }
                     if (_onAccountsUpdated != null) _onAccountsUpdated();
                 });
             }
