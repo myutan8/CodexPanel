@@ -2855,18 +2855,26 @@ namespace CodexPanel
 
         // ────────────────────────────── 回收站（软删除 / 随时还原 / 彻底清理） ──────────────────────────────
 
+        // 兼容旧版裸数组和带版本号的对象。只有不存在才可当作空清单写回。
+        List<Dictionary<string, object>> ReadStoredList(string path, string key)
+        {
+            string text;
+            try { text = File.ReadAllText(path, Encoding.UTF8); }
+            catch (FileNotFoundException) { return new List<Dictionary<string, object>>(); }
+            catch (DirectoryNotFoundException) { return new List<Dictionary<string, object>>(); }
+            var parsed = DeserializeAny(text);
+            var root = parsed as Dictionary<string, object>;
+            var rows = (root == null ? parsed : DictVal(root, key)) as IList;
+            if (rows == null) throw new InvalidDataException("本地清单格式错误，已取消写入");
+            var items = ToDictList(rows);
+            if (items.Count != rows.Count) throw new InvalidDataException("本地清单包含无效记录，已取消写入");
+            return items;
+        }
+
         List<Dictionary<string, object>> ReadTrashManifestRaw()
         {
-            var list = new List<Dictionary<string, object>>();
-            try
-            {
-                if (!File.Exists(TrashManifestPath)) return list;
-                var parsed = DeserializeAny(File.ReadAllText(TrashManifestPath, Encoding.UTF8));
-                var root = parsed as Dictionary<string, object>;
-                if (root != null && root.ContainsKey("items")) return ToDictList(root["items"]);
-                return ToDictList(parsed);
-            }
-            catch { return list; }
+            try { return ReadStoredList(TrashManifestPath, "items"); }
+            catch { return new List<Dictionary<string, object>>(); }
         }
 
         void WriteTrashManifestRaw(List<Dictionary<string, object>> items)
@@ -2876,6 +2884,21 @@ namespace CodexPanel
             root["version"] = 1;
             root["items"] = items;
             AtomicWriteText(TrashManifestPath, NewJson().Serialize(root));
+        }
+
+        void AppendTrashItem(Dictionary<string, object> entry, Action<string> writePayload)
+        {
+            var items = ReadStoredList(TrashManifestPath, "items");
+            string payload = Path.Combine(TrashDir, (string)entry["payload_file"]);
+            if (File.Exists(payload)) throw new IOException("回收站文件名冲突，请重试");
+            items.Add(entry);
+            writePayload(payload);
+            try { WriteTrashManifestRaw(items); }
+            catch
+            {
+                DeleteStagedFile(payload);
+                throw;
+            }
         }
 
         // ────────────────────────────── 回收站深静置 / 防二次风控 ──────────────────────────────
@@ -3129,14 +3152,8 @@ namespace CodexPanel
                 Directory.CreateDirectory(TrashDir);
                 var info = ReadAuthInfo(src);
                 var rawTokens = ReadRawTokens(src);
-                string freezeNote = FreezeIdentity(
-                    info.Email, info.AccountId, label,
-                    rawTokens.ContainsKey("refresh_token") ? rawTokens["refresh_token"] : "",
-                    rawTokens.ContainsKey("access_token") ? rawTokens["access_token"] : "");
                 string id = "snap_" + DateTime.Now.ToString("yyyyMMddHHmmss") + "_" + Guid.NewGuid().ToString("N").Substring(0, 6);
                 string payloadName = id + ".json";
-                AtomicCopy(src, Path.Combine(TrashDir, payloadName));
-                File.Delete(src);
 
                 var entry = new Dictionary<string, object>();
                 entry["id"] = id;
@@ -3163,9 +3180,13 @@ namespace CodexPanel
                     entry["meta"] = md;
                 }
 
-                var items = ReadTrashManifestRaw();
-                items.Add(entry);
-                WriteTrashManifestRaw(items);
+                // 先提交可还原的副本和索引，再执行隔离及删除原件。
+                AppendTrashItem(entry, path => AtomicCopy(src, path));
+                string freezeNote = FreezeIdentity(
+                    info.Email, info.AccountId, label,
+                    rawTokens.ContainsKey("refresh_token") ? rawTokens["refresh_token"] : "",
+                    rawTokens.ContainsKey("access_token") ? rawTokens["access_token"] : "");
+                File.Delete(src);
                 message = "已将「" + label + "」移入回收站并深静置（" + freezeNote + "；可随时还原）";
                 return true;
             }
@@ -3194,8 +3215,6 @@ namespace CodexPanel
                 payload["updated_at"] = acc.UpdatedAt;
                 payload["last_rebind_at"] = acc.LastRebindAt;
                 payload["note"] = acc.Note;
-                AtomicWriteText(Path.Combine(TrashDir, payloadName), NewJson().Serialize(payload));
-                FreezeIdentity(acc.Email, "", acc.Email, "", acc.AccessToken);
 
                 var entry = new Dictionary<string, object>();
                 entry["id"] = id;
@@ -3209,12 +3228,23 @@ namespace CodexPanel
                 entry["detail"] = (!string.IsNullOrEmpty(acc.TotpSecret) ? "含密码+2FA" : "登录账号") +
                                   (!string.IsNullOrEmpty(acc.AccessToken) ? " + AT" : "") +
                                   (!string.IsNullOrEmpty(acc.Note) ? (" · " + acc.Note) : "");
-                var items = ReadTrashManifestRaw();
-                items.Add(entry);
-                WriteTrashManifestRaw(items);
+                AppendTrashItem(entry, path => AtomicWriteText(path, NewJson().Serialize(payload)));
+                FreezeIdentity(acc.Email, "", acc.Email, "", acc.AccessToken);
                 return true;
             }
             catch { return false; }
+        }
+
+        public int MoveLoginAccountsToTrash(List<LoginAccount> accounts, List<LoginAccount> selected)
+        {
+            // 确认对话框期间可能已刷新列表，跳过过期的行引用。
+            var moved = new HashSet<LoginAccount>();
+            foreach (var acc in selected.Intersect(accounts))
+                if (MoveLoginAccountToTrash(acc)) moved.Add(acc);
+            if (moved.Count == 0) return 0;
+            // 原列表成功落盘后再更新界面持有的集合。失败时两份记录都可找回。
+            SaveLoginAccounts(accounts.Where(a => !moved.Contains(a)));
+            return accounts.RemoveAll(moved.Contains);
         }
 
         public bool RestoreTrashItem(string id, out string message)

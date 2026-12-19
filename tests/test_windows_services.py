@@ -40,6 +40,9 @@ class WindowsServiceTests(unittest.TestCase):
     def test_replace_failure_preserves_destination(self):
         self.run_check("atomic")
 
+    def test_trash_write_failure_retains_the_original(self):
+        self.run_check("trash-write")
+
     def test_helper_uses_panel_data_root(self):
         (self.work / "root_check.py").write_text(
             "import sys, os\n"

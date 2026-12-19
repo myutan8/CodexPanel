@@ -1,5 +1,6 @@
 // Compiled alongside src/*.cs by test_windows_services.py with an isolated working directory.
 using System;
+using System.Collections.Generic;
 using System.IO;
 
 namespace CodexPanel
@@ -30,6 +31,7 @@ namespace CodexPanel
             {
                 case "helper-root": HelperRoot(); break;
                 case "atomic": AtomicFailure(); break;
+                case "trash-write": TrashWriteFailure(); break;
                 default: throw new ArgumentException("Unknown test");
             }
         }
@@ -74,6 +76,58 @@ namespace CodexPanel
             Check(File.ReadAllText(dst) == "new", "unlocked copy failed");
             svc.AtomicWriteText(dst, "written");
             Check(File.ReadAllText(dst) == "written", "unlocked write failed");
+        }
+
+        static void TrashWriteFailure()
+        {
+            var svc = new CodexService();
+            Directory.CreateDirectory(svc.AccDir);
+            Directory.CreateDirectory(svc.TrashDir);
+            string src = Path.Combine(svc.AccDir, "sample.json");
+            const string record = "{\"tokens\":{\"account_id\":\"case-1\"}}";
+            File.WriteAllText(src, record);
+            File.WriteAllText(svc.TrashManifestPath, "[]");
+            var account = new LoginAccount { Email = "sample@example.invalid" };
+            var accounts = new List<LoginAccount> { account };
+            svc.SaveLoginAccounts(accounts);
+            string msg;
+            using (File.Open(svc.TrashManifestPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                Check(!svc.MoveSnapshotToTrash("sample", out msg), "locked manifest reported success");
+                Check(File.Exists(src) && File.ReadAllText(src) == record, "snapshot deleted before manifest commit");
+                Check(svc.MoveLoginAccountsToTrash(accounts, accounts) == 0, "failed login move reported success");
+                Check(accounts.Count == 1 && svc.LoadLoginAccounts().Count == 1, "login removed on failure");
+            }
+            Check(!File.Exists(svc.FrozenPath), "failed move froze an account");
+            Check(Directory.GetFiles(svc.TrashDir).Length == 1, "orphaned trash payload");
+            foreach (string bad in new[] { "{", "null", "{}", "{\"items\":[false]}", "{\"items\":\"invalid\"}" })
+            {
+                File.WriteAllText(svc.TrashManifestPath, bad);
+                Check(!svc.MoveSnapshotToTrash("sample", out msg), "invalid manifest overwritten");
+                Check(!svc.MoveLoginAccountToTrash(account), "invalid manifest accepted for login");
+                Check(File.ReadAllText(svc.TrashManifestPath) == bad && File.Exists(src), "originals modified");
+            }
+            File.WriteAllText(svc.TrashManifestPath, "[]");
+            Check(svc.MoveSnapshotToTrash("sample", out msg), "legacy manifest move failed");
+            Check(!File.Exists(src) && svc.LoadTrashItems().Count == 1, "missing trash entry");
+            Check(svc.RestoreTrashItem(svc.LoadTrashItems()[0].Id, out msg), "snapshot restore failed");
+            Check(File.ReadAllText(src) == record, "snapshot changed on round trip");
+            var stale = new LoginAccount { Email = "stale@example.invalid" };
+            Check(svc.MoveLoginAccountsToTrash(accounts, new List<LoginAccount> { stale }) == 0, "stale selection");
+            Check(svc.MoveLoginAccountsToTrash(accounts, new List<LoginAccount> { account, account }) == 1, "duplicate selection");
+            Check(accounts.Count == 0 && svc.LoadLoginAccounts().Count == 0 && svc.LoadTrashItems().Count == 1,
+                  "login list mismatch");
+            Check(svc.RestoreTrashItem(svc.LoadTrashItems()[0].Id, out msg), "login restore failed");
+            Check(svc.LoadLoginAccounts().Count == 1 && svc.LoadTrashItems().Count == 0, "login not restored");
+            accounts = svc.LoadLoginAccounts();
+            bool saveFailed = false;
+            using (File.Open(svc.LoginStorePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                try { svc.MoveLoginAccountsToTrash(accounts, accounts); }
+                catch (IOException) { saveFailed = true; }
+            }
+            Check(saveFailed && accounts.Count == 1 && svc.LoadLoginAccounts().Count == 1,
+                  "failed source update changed the login list");
         }
 
         static void HelperRoot()

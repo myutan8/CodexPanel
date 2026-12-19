@@ -2304,9 +2304,9 @@ namespace CodexPanel
         {
             var sel = BatchTargets();
             if (sel.Count == 0) { _toast("请先勾选或选中要移入回收站的存档", Theme.Amber); return; }
-            string prompt = sel.Count == 1
-                ? ("将存档「" + sel[0].Label + "」移入回收站？\n\n存档将暂存在回收站中，可随时还原，不影响当前官方客户端登录态。")
-                : ("将已选择的 " + sel.Count + " 个账号存档批量移入回收站？\n\n存档将暂存在回收站中，可随时还原，不影响当前登录态。");
+            string prompt = (sel.Count == 1 ? "将存档「" + sel[0].Label + "」移入回收站？"
+                : "将已选择的 " + sel.Count + " 个账号存档批量移入回收站？") +
+                "\n\n账号将静置，可在回收站还原。若包含当前登录账号，将尝试关闭本地客户端并隔离匹配的登录凭据。";
             if (MessageBox.Show(FindForm(), prompt, "移入回收站", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
             int ok = 0;
             foreach (var a in sel)
@@ -2319,7 +2319,9 @@ namespace CodexPanel
                 }
             }
             _notifyGlobalRefresh();
-            _toast("已将 " + ok + " 个存档移入回收站（可在左侧「回收站」随时还原）", Theme.Emerald);
+            _toast(ok == sel.Count ? ("已将 " + ok + " 个存档移入回收站（可随时还原）")
+                : ("移入回收站 " + ok + " / " + sel.Count + "，请检查未移入的原件和回收站清单"),
+                ok == sel.Count ? Theme.Emerald : Theme.Amber);
         }
 
         void LaunchSelectedInstance()

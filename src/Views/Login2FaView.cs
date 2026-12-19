@@ -1219,18 +1219,23 @@ namespace CodexPanel
 
         void DeleteSelected()
         {
+            if (_busy) { _toast("任务运行中暂不可移入回收站", Theme.Amber); return; }
             var sel = SelectedAccounts();
             if (sel.Count == 0) { _toast("请先选中要移入回收站的行", Theme.Amber); return; }
-            if (MessageBox.Show(FindForm(), "将选中的 " + sel.Count + " 个账号移入回收站？\n\n账号密码与 2FA 密钥将暂存在左侧「回收站」中，可随时还原。", "移入回收站",
+            if (MessageBox.Show(FindForm(), "将选中的 " + sel.Count + " 个账号移入回收站？\n\n账号将静置，可在回收站还原。若包含当前登录账号，将尝试关闭本地客户端并隔离匹配的登录凭据。", "移入回收站",
                     MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-            foreach (var a in sel)
+            int moved;
+            try { moved = _svc.MoveLoginAccountsToTrash(_accounts, sel); }
+            catch (Exception)
             {
-                _svc.MoveLoginAccountToTrash(a);
-                _accounts.Remove(a);
+                RefreshGrid();
+                _toast("回收站副本已保存，原列表写入失败，已保留原记录。请检查文件占用和磁盘空间", Theme.Red);
+                return;
             }
-            SaveStore();
             RefreshGrid();
-            _toast("已将 " + sel.Count + " 个账号移入回收站（可随时还原）", Theme.Emerald);
+            _toast(moved == sel.Count ? ("已将 " + moved + " 个账号移入回收站（可随时还原）")
+                : ("移入回收站 " + moved + " / " + sel.Count + "，失败的账号已保留，请检查回收站清单和磁盘空间"),
+                moved == sel.Count ? Theme.Emerald : Theme.Amber);
         }
 
         void CopyLiveTotp(LoginAccount a)
