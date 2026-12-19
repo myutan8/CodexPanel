@@ -35,9 +35,12 @@ namespace CodexPanel
                 case "trash-write": TrashWriteFailure(); break;
                 case "trash-purge": TrashPurgeFailure(); break;
                 case "trash-restore": TrashRestoreValidation(); break;
+                case "trash-rollback": TrashReadOnlyRollback(); break;
+                case "trash-freeze": TrashFreezeRetention(); break;
                 case "quota-time": QuotaResetTime(); break;
                 case "diagnostics": DiagnosticDeadline(); break;
                 case "reserved": ReservedSnapshotNames(); break;
+                case "reserved-device": ReservedDeviceNames(); break;
                 case "save-import": ImportWriteFailure(); break;
                 case "callback": CallbackState(); break;
                 case "instances": InstanceSummary(); break;
@@ -54,6 +57,7 @@ namespace CodexPanel
                 case "drag-summary": DragSummary(); break;
                 case "gallery-legacy": GalleryLegacy(); break;
                 case "settings-write": SettingsWrite(); break;
+                case "mixed-read": MixedListRead(); break;
                 default: throw new ArgumentException("Unknown test");
             }
         }
@@ -658,6 +662,70 @@ namespace CodexPanel
             File.Delete(svc.SettingsPath);
             Directory.CreateDirectory(svc.SettingsPath);
             Check(!svc.SaveSettings() && Directory.Exists(svc.SettingsPath), "directory collision reported success");
+        }
+
+        static void TrashReadOnlyRollback()
+        {
+            var svc = new CodexService();
+            Directory.CreateDirectory(svc.AccDir);
+            Directory.CreateDirectory(svc.TrashDir);
+            File.WriteAllText(svc.TrashManifestPath, "{\"version\":1,\"items\":[]}");
+            string src = Path.Combine(svc.AccDir, "sample.json");
+            File.WriteAllText(src, "{\"tokens\":{\"account_id\":\"case-1\"}}");
+            File.SetAttributes(src, FileAttributes.ReadOnly);
+            string msg;
+            Check(!svc.MoveSnapshotToTrash("sample", out msg), "read-only snapshot reported moved");
+            Check(File.Exists(src), "read-only source was removed");
+            Check(svc.LoadTrashItems().Count == 0, "failed move left a trash entry");
+            Check(!File.Exists(svc.FrozenPath), "failed move froze the account");
+            Check(Directory.GetFiles(svc.TrashDir).Length == 1, "failed move left a payload");
+            File.SetAttributes(src, FileAttributes.Normal);
+            Check(svc.MoveSnapshotToTrash("sample", out msg), "retry after attribute reset failed");
+            Check(!File.Exists(src) && svc.LoadTrashItems().Count == 1, "retry did not move snapshot");
+            Check(svc.PurgeTrashItems(svc.LoadTrashItems().ConvertAll(x => x.Id)) == 1 &&
+                  Directory.GetFiles(svc.TrashDir).Length == 1, "moved payload could not be purged");
+        }
+
+        static void TrashFreezeRetention()
+        {
+            var svc = new CodexService();
+            var account = new LoginAccount { Email = "dup@example.invalid" };
+            Check(svc.MoveLoginAccountToTrash(account) && svc.MoveLoginAccountToTrash(account), "duplicate setup");
+            var items = svc.LoadTrashItems().Where(x => x.Email == account.Email).ToList();
+            Check(items.Count == 2, "duplicate trash entries missing");
+            Check(svc.PurgeTrashItems(new[] { items[0].Id }) == 1, "first duplicate purge");
+            Check(svc.IsAccountFrozen(account.Email, ""), "first purge unfroze remaining duplicate");
+            Check(svc.PurgeTrashItems(new[] { items[1].Id }) == 1, "second duplicate purge");
+            Check(!svc.IsAccountFrozen(account.Email, ""), "last purge left account frozen");
+        }
+
+        static void ReservedDeviceNames()
+        {
+            var svc = new CodexService();
+            Check(svc.UniqueLabel("CON") == "account", "CON accepted as label");
+            Check(svc.UniqueLabel("lpt1.txt") == "account", "LPT1.txt accepted as label");
+            string msg;
+            Check(!svc.RenameSnapshot("missing", "CON.txt", out msg), "reserved rename accepted");
+            string finalLabel;
+            Check(!svc.SaveCurrentSnapshot("NUL", out finalLabel, out msg), "reserved save accepted");
+            Check(!svc.SaveCurrentSnapshot("COM1", out finalLabel, out msg), "COM1 save accepted");
+        }
+
+        static void MixedListRead()
+        {
+            var svc = new CodexService();
+            Directory.CreateDirectory(svc.PanelDir);
+            Directory.CreateDirectory(svc.TrashDir);
+            File.WriteAllText(svc.LoginStorePath, "{\"accounts\":[{\"email\":\"keep@example.invalid\"},null,{\"email\":\"\"}]}");
+            var accounts = svc.LoadLoginAccounts();
+            Check(accounts.Count == 1 && accounts[0].Email == "keep@example.invalid", "valid login row hidden by invalid rows");
+            bool strict = false;
+            try { svc.ReadLoginAccountsForUpdate(); }
+            catch (InvalidDataException) { strict = true; }
+            Check(strict, "update path accepted invalid login rows");
+            File.WriteAllText(svc.TrashManifestPath, "{\"items\":[{\"id\":\"keep\",\"kind\":\"login_2fa\",\"payload_file\":\"keep.json\"},null]}");
+            var trash = svc.LoadTrashItems();
+            Check(trash.Count == 1 && trash[0].Id == "keep", "valid trash row hidden by invalid rows");
         }
 
         static void HelperRoot()

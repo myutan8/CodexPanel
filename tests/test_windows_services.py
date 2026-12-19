@@ -50,6 +50,18 @@ class WindowsServiceTests(unittest.TestCase):
     def test_trash_restore_preserves_login_metadata_and_bad_input(self):
         self.run_check("trash-restore")
 
+    def test_trash_readonly_rollback_and_retry(self):
+        self.run_check("trash-rollback")
+
+    def test_trash_duplicate_identity_keeps_freeze_until_last_removed(self):
+        self.run_check("trash-freeze")
+
+    def test_reserved_windows_device_labels_rejected(self):
+        self.run_check("reserved-device")
+
+    def test_mixed_invalid_rows_do_not_hide_valid_lists(self):
+        self.run_check("mixed-read")
+
     def test_quota_reset_time_out_of_range(self):
         self.run_check("quota-time")
 

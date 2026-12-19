@@ -1465,10 +1465,28 @@ namespace CodexPanel
         }
 
         // 标签同时用作快照文件名和实例目录名。Windows 会折叠目录末尾的点与空格。
+        static bool IsWindowsDeviceName(string label)
+        {
+            string s = (label ?? "").Trim();
+            int dot = s.IndexOf('.');
+            if (dot >= 0) s = s.Substring(0, dot);
+            s = s.TrimEnd(' ');
+            if (s.Length == 0) return false;
+            string u = s.ToUpperInvariant();
+            if (u == "CON" || u == "PRN" || u == "AUX" || u == "NUL") return true;
+            if (u.Length == 4 && (u.StartsWith("COM") || u.StartsWith("LPT")))
+            {
+                char d = u[3];
+                return d >= '1' && d <= '9';
+            }
+            return false;
+        }
+
         static bool IsReservedLabel(string label)
         {
             return string.IsNullOrWhiteSpace(label) ||
                 string.Equals(label, "_last", StringComparison.OrdinalIgnoreCase) ||
+                IsWindowsDeviceName(label) ||
                 label.EndsWith(".", StringComparison.Ordinal) || label.EndsWith(" ", StringComparison.Ordinal) ||
                 label.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0;
         }
@@ -1493,7 +1511,7 @@ namespace CodexPanel
             finalLabel = label;
             if (IsReservedLabel(label) || !LabelRe.IsMatch(label))
             {
-                message = "标签仅允许中文、字母、数字和 . _ -，长度 1~40，不能用 _last 或以点结尾";
+                message = "标签仅允许中文、字母、数字和 . _ -，长度 1~40，不能用 _last、Windows 保留设备名或以点结尾";
                 return false;
             }
             if (!File.Exists(AuthPath))
@@ -1525,7 +1543,8 @@ namespace CodexPanel
                 }
             }
             EnsureDirs();
-            AtomicCopy(AuthPath, dest);
+            try { AtomicCopy(AuthPath, dest); }
+            catch (Exception ex) { message = "保存当前登录失败：" + ex.Message; return false; }
             finalLabel = label;
             message = "已保存当前登录到「" + label + "」(" + (cur.Email ?? "—") + ")";
             return true;
@@ -1695,7 +1714,7 @@ namespace CodexPanel
         {
             if (IsReservedLabel(newLabel) || !LabelRe.IsMatch(newLabel))
             {
-                message = "标签仅允许中文、字母、数字和 . _ -，长度 1~40，不能用 _last 或以点结尾";
+                message = "标签仅允许中文、字母、数字和 . _ -，长度 1~40，不能用 _last、Windows 保留设备名或以点结尾";
                 return false;
             }
             if (oldLabel == newLabel) { message = "名称未变更"; return true; }
@@ -1703,7 +1722,8 @@ namespace CodexPanel
             string dest = Path.Combine(AccDir, newLabel + ".json");
             if (!File.Exists(src)) { message = "存档不存在：" + oldLabel; return false; }
             if (File.Exists(dest)) { message = "标签「" + newLabel + "」已存在"; return false; }
-            File.Move(src, dest);
+            try { File.Move(src, dest); }
+            catch (Exception ex) { message = "重命名存档失败：" + ex.Message; return false; }
             lock (_stateLock)
             {
                 AccountMeta oldMeta;
@@ -2601,7 +2621,13 @@ namespace CodexPanel
 
         public List<LoginAccount> LoadLoginAccounts()
         {
-            try { return ReadLoginAccountsForUpdate(); }
+            try
+            {
+                return ReadStoredListTolerant(LoginStorePath, "accounts")
+                    .ConvertAll(ParseLoginAccount)
+                    .Where(a => !string.IsNullOrWhiteSpace(a.Email))
+                    .ToList();
+            }
             catch { return new List<LoginAccount>(); }
         }
 
@@ -2910,10 +2936,35 @@ namespace CodexPanel
             return items;
         }
 
+        // 展示/计数路径容忍单条无效行；写回路径继续使用严格 ReadStoredList，避免覆盖损坏文件。
+        List<Dictionary<string, object>> ReadStoredListTolerant(string path, string key)
+        {
+            var items = new List<Dictionary<string, object>>();
+            try
+            {
+                string text;
+                try { text = File.ReadAllText(path, Encoding.UTF8); }
+                catch (FileNotFoundException) { return items; }
+                catch (DirectoryNotFoundException) { return items; }
+                object parsed;
+                try { parsed = DeserializeAny(text); }
+                catch { return items; }
+                var root = parsed as Dictionary<string, object>;
+                var rows = (root == null ? parsed : DictVal(root, key)) as IList;
+                if (rows == null) return items;
+                foreach (var row in rows)
+                {
+                    var d = row as Dictionary<string, object>;
+                    if (d != null) items.Add(d);
+                }
+            }
+            catch { }
+            return items;
+        }
+
         List<Dictionary<string, object>> ReadTrashManifestRaw()
         {
-            try { return ReadStoredList(TrashManifestPath, "items"); }
-            catch { return new List<Dictionary<string, object>>(); }
+            return ReadStoredListTolerant(TrashManifestPath, "items");
         }
 
         void WriteTrashManifestRaw(List<Dictionary<string, object>> items)
@@ -2932,6 +2983,14 @@ namespace CodexPanel
             if (File.Exists(payload)) throw new IOException("回收站文件名冲突，请重试");
             items.Add(entry);
             writePayload(payload);
+            // File.Copy 会继承只读属性；回收站副本应可由清理/回滚正常删除。
+            try
+            {
+                var attrs = File.GetAttributes(payload);
+                if ((attrs & FileAttributes.ReadOnly) != 0)
+                    File.SetAttributes(payload, attrs & ~FileAttributes.ReadOnly);
+            }
+            catch { }
             try { WriteTrashManifestRaw(items); }
             catch
             {
@@ -3226,11 +3285,17 @@ namespace CodexPanel
 
                 // 先提交可还原的副本和索引，再执行隔离及删除原件。
                 AppendTrashItem(entry, path => AtomicCopy(src, path));
+                try { File.Delete(src); }
+                catch
+                {
+                    // 原件未成功移走时不留下重复回收站条目，也不冻结账号。
+                    RemoveTrashItemById(id);
+                    throw;
+                }
                 string freezeNote = FreezeIdentity(
                     info.Email, info.AccountId, label,
                     rawTokens.ContainsKey("refresh_token") ? rawTokens["refresh_token"] : "",
                     rawTokens.ContainsKey("access_token") ? rawTokens["access_token"] : "");
-                File.Delete(src);
                 message = "已将「" + label + "」移入回收站并深静置（" + freezeNote + "；可随时还原）";
                 return true;
             }
@@ -3290,6 +3355,39 @@ namespace CodexPanel
             return Path.Combine(TrashDir, file);
         }
 
+        void RemoveTrashItemById(string id)
+        {
+            try
+            {
+                var items = ReadStoredList(TrashManifestPath, "items");
+                int removed = items.RemoveAll(d => string.Equals(Str(d, "id"), id, StringComparison.Ordinal));
+                if (removed > 0) WriteTrashManifestRaw(items);
+            }
+            catch { }
+            try
+            {
+                string payload = Path.Combine(TrashDir, id + ".json");
+                if (File.Exists(payload)) DeleteStagedFile(payload);
+            }
+            catch { }
+        }
+
+        static bool TrashStillHasIdentity(IEnumerable<Dictionary<string, object>> items, string email, string accountId)
+        {
+            string em = (email ?? "").Trim();
+            string id = (accountId ?? "").Trim();
+            if (em.Length == 0 && id.Length == 0) return false;
+            foreach (var item in items)
+            {
+                if (item == null) continue;
+                string e = (Str(item, "email") ?? "").Trim();
+                string a = (Str(item, "account_id") ?? "").Trim();
+                if (em.Length > 0 && e.Length > 0 && SameIdentityText(em, e)) return true;
+                if (id.Length > 0 && a.Length > 0 && SameIdentityText(id, a)) return true;
+            }
+            return false;
+        }
+
         public bool RestoreTrashItem(string id, out string message)
         {
             var items = ReadTrashManifestRaw();
@@ -3300,6 +3398,8 @@ namespace CodexPanel
             string kind = Str(found, "kind") ?? "snapshot";
             string foundEmail = Str(found, "email") ?? "";
             string foundAccountId = Str(found, "account_id") ?? "";
+            string unfreezeEmail = foundEmail;
+            string unfreezeAccountId = foundAccountId;
             string payloadPath = TrashPayloadPath(found);
             if (payloadPath == null) { message = "回收站文件名无效，已取消还原"; return false; }
             if (!File.Exists(payloadPath)) { message = "备份凭据文件已丢失"; return false; }
@@ -3327,7 +3427,6 @@ namespace CodexPanel
                         if (!string.IsNullOrEmpty(Str(md, "subscription_until"))) m.SubscriptionUntil = Str(md, "subscription_until");
                         SaveMeta();
                     }
-                    RemoveFrozenIdentity(foundEmail, acctId);
                     message = "已还原切号存档「" + destLabel + "」并解除静置（官方客户端需重新切换/登录）";
                 }
                 else
@@ -3341,12 +3440,15 @@ namespace CodexPanel
                     all.RemoveAll(x => string.Equals(x.Email, restored.Email, StringComparison.OrdinalIgnoreCase));
                     all.Add(restored);
                     SaveLoginAccounts(all);
-                    RemoveFrozenIdentity(restored.Email, "");
+                    unfreezeEmail = restored.Email;
+                    unfreezeAccountId = "";
                     message = "已还原登录/2FA 账号「" + restored.Email + "」并解除静置";
                 }
 
                 items.Remove(found);
                 WriteTrashManifestRaw(items);
+                if (!TrashStillHasIdentity(items, unfreezeEmail, unfreezeAccountId))
+                    RemoveFrozenIdentity(unfreezeEmail, unfreezeAccountId);
                 try { File.Delete(payloadPath); } catch { }
                 return true;
             }
@@ -3370,9 +3472,15 @@ namespace CodexPanel
                 removed.Add(item);
             }
             if (removed.Count == 0) return 0;
-            WriteTrashManifestRaw(items.Except(removed).ToList());
+            var remaining = items.Except(removed).ToList();
+            WriteTrashManifestRaw(remaining);
             foreach (var item in removed)
-                RemoveFrozenIdentity(Str(item, "email") ?? "", Str(item, "account_id") ?? "");
+            {
+                string email = Str(item, "email") ?? "";
+                string accountId = Str(item, "account_id") ?? "";
+                if (!TrashStillHasIdentity(remaining, email, accountId))
+                    RemoveFrozenIdentity(email, accountId);
+            }
             return removed.Count;
         }
 
@@ -4344,30 +4452,61 @@ namespace CodexPanel
             return null;
         }
 
+        static void KillPidTree(int pid)
+        {
+            if (pid <= 0) return;
+            try
+            {
+                using (var tk = Process.Start(new ProcessStartInfo
+                {
+                    FileName = "taskkill.exe",
+                    Arguments = "/PID " + pid + " /T /F",
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                }))
+                {
+                    if (tk != null) tk.WaitForExit(3000);
+                }
+            }
+            catch { }
+        }
+
+        static void KillChildProcessesByParentPid(int parentPid)
+        {
+            if (parentPid <= 0) return;
+            try
+            {
+                using (var searcher = new ManagementObjectSearcher(
+                    "SELECT ProcessId FROM Win32_Process WHERE ParentProcessId=" + parentPid))
+                {
+                    foreach (ManagementObject mo in searcher.Get())
+                    {
+                        try
+                        {
+                            int childPid = Convert.ToInt32(mo["ProcessId"] ?? 0);
+                            if (childPid > 0) KillPidTree(childPid);
+                        }
+                        finally { mo.Dispose(); }
+                    }
+                }
+            }
+            catch { }
+        }
+
         public static void KillProcessTree(Process proc)
         {
             if (proc == null) return;
-            try
+            int pid = 0;
+            try { pid = proc.Id; } catch { }
+            bool exited = false;
+            try { exited = proc.HasExited; } catch { }
+            if (!exited)
             {
-                if (proc.HasExited) return;
-                int pid = proc.Id;
-                try
-                {
-                    using (var tk = Process.Start(new ProcessStartInfo
-                    {
-                        FileName = "taskkill.exe",
-                        Arguments = "/PID " + pid + " /T /F",
-                        UseShellExecute = false,
-                        CreateNoWindow = true
-                    }))
-                    {
-                        if (tk != null) tk.WaitForExit(3000);
-                    }
-                }
-                catch { }
+                KillPidTree(pid);
                 try { if (!proc.HasExited) proc.Kill(); } catch { }
             }
-            catch { }
+            // 父进程先退出时，后代仍可能持有重定向管道；按 ParentProcessId 清理残余子进程。
+            KillChildProcessesByParentPid(pid);
         }
 
         // 仅用于无持久化副作用的短时检测。持续排空两条管道，限制保留的诊断文本。
