@@ -494,9 +494,12 @@ namespace CodexPanel
             _lastAntiBan = _svc.EvaluateAntiBan(_allAccounts, _lastQuota);
             _recommended = _svc.RecommendNextAccount(_allAccounts);
             _clientRunning = _lastAntiBan.RunningClientCount > 0;
-            _protectedActiveAccountId = (_clientRunning && curAuth != null) ? (curAuth.AccountId ?? "") : "";
-            if (_clientRunning && !string.IsNullOrEmpty(_protectedActiveAccountId) && activeSnap != null)
-                _checkedLabels.Remove(activeSnap.Label);
+            _protectedActiveAccountId = (_clientRunning && curAuth != null) ? (curAuth.IdentityKey ?? "") : "";
+            if (_clientRunning && !string.IsNullOrEmpty(_protectedActiveAccountId))
+            {
+                foreach (var protectedSnap in _allAccounts.Where(x => x != null && x.IsActive))
+                    _checkedLabels.Remove(protectedSnap.Label);
+            }
 
             bool mask = _svc.Settings.PrivacyMode;
             bool loggedIn = curAuth != null && curAuth.Valid;
@@ -707,10 +710,12 @@ namespace CodexPanel
                 if (string.IsNullOrEmpty(_protectedActiveAccountId))
                 {
                     var cur = _svc.GetCurrentAuth();
-                    if (cur != null) _protectedActiveAccountId = cur.AccountId ?? "";
+                    if (cur != null) _protectedActiveAccountId = cur.IdentityKey ?? "";
                 }
-                var active = _allAccounts.FirstOrDefault(x => x.IsActive);
-                if (active != null && _checkedLabels.Remove(active.Label)) changed = true;
+                foreach (var active in _allAccounts.Where(x => x != null && x.IsActive))
+                {
+                    if (active != null && _checkedLabels.Remove(active.Label)) changed = true;
+                }
             }
             if (changed && _grid != null)
             {
@@ -1340,14 +1345,14 @@ namespace CodexPanel
             {
                 string protectedId = "";
                 var curNow = _svc.GetCurrentAuth();
-                if (curNow != null) protectedId = curNow.AccountId ?? "";
+                if (curNow != null) protectedId = curNow.IdentityKey ?? "";
                 if (!string.IsNullOrEmpty(protectedId))
                 {
                     int skipped = 0;
                     var filtered = new List<AccountSnapshot>();
                     foreach (var a in targets)
                     {
-                        if (a != null && a.Info != null && string.Equals(a.Info.AccountId ?? "", protectedId, StringComparison.OrdinalIgnoreCase))
+                        if (a != null && a.Info != null && string.Equals(a.Info.IdentityKey ?? "", protectedId, StringComparison.OrdinalIgnoreCase))
                         { skipped++; continue; }
                         filtered.Add(a);
                     }
@@ -1443,13 +1448,13 @@ namespace CodexPanel
             {
                 string protectedId = "";
                 var curNow = _svc.GetCurrentAuth();
-                if (curNow != null) protectedId = curNow.AccountId ?? "";
+                if (curNow != null) protectedId = curNow.IdentityKey ?? "";
                 if (!string.IsNullOrEmpty(protectedId))
                 {
                     var filtered = new List<AccountSnapshot>();
                     foreach (var a in targets)
                     {
-                        if (a != null && a.Info != null && string.Equals(a.Info.AccountId ?? "", protectedId, StringComparison.OrdinalIgnoreCase))
+                        if (a != null && a.Info != null && string.Equals(a.Info.IdentityKey ?? "", protectedId, StringComparison.OrdinalIgnoreCase))
                         {
                             protectedSkipped++;
                             continue;
@@ -1682,14 +1687,14 @@ namespace CodexPanel
             {
                 string protectedId = "";
                 var curNow = _svc.GetCurrentAuth();
-                if (curNow != null) protectedId = curNow.AccountId ?? "";
+                if (curNow != null) protectedId = curNow.IdentityKey ?? "";
                 if (!string.IsNullOrEmpty(protectedId))
                 {
                     int skipped = 0;
                     var filtered = new List<AccountSnapshot>();
                     foreach (var a in targets)
                     {
-                        if (a != null && a.Info != null && string.Equals(a.Info.AccountId ?? "", protectedId, StringComparison.OrdinalIgnoreCase))
+                        if (a != null && a.Info != null && string.Equals(a.Info.IdentityKey ?? "", protectedId, StringComparison.OrdinalIgnoreCase))
                         { skipped++; continue; }
                         filtered.Add(a);
                     }
@@ -2275,6 +2280,7 @@ namespace CodexPanel
 
         void DeleteSelected()
         {
+            if (AnyOpsRunning()) { _toast("测智 / 指纹 / 唤醒任务正在运行，暂不能移入回收站；请等待任务结束或先手动停止任务。", Theme.Amber); return; }
             var sel = BatchTargets();
             if (sel.Count == 0) { _toast("请先勾选或选中要移入回收站的存档", Theme.Amber); return; }
             string prompt = (sel.Count == 1 ? "将存档「" + sel[0].Label + "」移入回收站？"

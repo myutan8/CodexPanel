@@ -660,7 +660,7 @@ namespace CodexPanel
                 Enabled = false,
                 Margin = Theme.Pad(0, 0, 6, 0)
             };
-            _btnPlayAnim.Click += delegate { PlaySelectedAnimation(); };
+            _btnPlayAnim.Click += async delegate { await PlaySelectedAnimationAsync(); };
 
             _btnAddTag = new ModernButton("＋标签", ButtonVariant.Secondary, 64)
             {
@@ -810,7 +810,7 @@ namespace CodexPanel
                                 : "零对话额度消耗：Sentinel PoW 算力难度 / Turnstile / Persona / 旗舰模型"));
                 }
             }
-            if (_kind == "intel" && _txtPreview != null && mk != "pelican" && _txtPreview.Visible && _grid != null && _grid.Rows.Count > 0)
+            if (_kind == "intel" && _txtPreview != null && _txtPreview.Visible && _grid != null && _grid.Rows.Count > 0)
             {
                 try { RefreshSelectedPreview(); } catch { }
             }
@@ -1174,10 +1174,18 @@ namespace CodexPanel
             var svcForSave = _svc;
             _historySaveTask = Task.Run(delegate
             {
+                bool saved = false;
                 for (int attempt = 0; attempt < 3; attempt++)
                 {
-                    try { if (IntelHistoryStore.SaveBatch(svcForSave, batch)) return; } catch { }
+                    try { if (IntelHistoryStore.SaveBatch(svcForSave, batch)) { saved = true; break; } } catch { }
                     if (attempt < 2) Thread.Sleep(120);
+                }
+                if (!saved)
+                {
+                    Ui(delegate
+                    {
+                        if (!IsDisposed) ScreenToast.Show("测智历史保存失败，请检查磁盘空间、文件占用或历史文件格式", Theme.Amber, 3000);
+                    });
                 }
             });
         }
@@ -1264,7 +1272,7 @@ namespace CodexPanel
             return batch;
         }
 
-        void PlaySelectedAnimation()
+        async Task PlaySelectedAnimationAsync()
         {
             if (_grid == null || _grid.CurrentRow == null)
             {
@@ -1286,7 +1294,12 @@ namespace CodexPanel
             var batch = BuildGalleryBatch(new List<IntelResultRecord> { rec }, true);
             try
             {
-                string path = IntelGalleryHtml.WriteTempFile(new[] { batch }, "CodexPanel-intel-preview-", _svc.DataDir);
+                string dataDir = _svc.DataDir;
+                string path = await Task.Run(delegate
+                {
+                    return IntelGalleryHtml.WriteTempFile(new[] { batch }, "CodexPanel-intel-preview-", dataDir);
+                });
+                if (IsDisposed || Disposing) { try { File.Delete(path); } catch { } return; }
                 IntelGalleryHtml.OpenInAppWindow(path);
             }
             catch (Exception ex)
@@ -1404,14 +1417,14 @@ namespace CodexPanel
             {
                 string protectedId = "";
                 var curNow = _svc.GetCurrentAuth();
-                if (curNow != null) protectedId = curNow.AccountId ?? "";
+                if (curNow != null) protectedId = curNow.IdentityKey ?? "";
                 if (!string.IsNullOrEmpty(protectedId))
                 {
                     int skipped = 0;
                     var filtered = new List<AccountSnapshot>();
                     foreach (var a in selectedTargets)
                     {
-                        if (a.Info != null && string.Equals(a.Info.AccountId ?? "", protectedId, StringComparison.OrdinalIgnoreCase))
+                        if (a.Info != null && string.Equals(a.Info.IdentityKey ?? "", protectedId, StringComparison.OrdinalIgnoreCase))
                         { skipped++; continue; }
                         filtered.Add(a);
                     }

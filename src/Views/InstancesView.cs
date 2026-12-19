@@ -13,6 +13,7 @@ namespace CodexPanel
         readonly CodexService _svc;
         readonly Action<string, Color> _toast;
         readonly Action _notifyGlobalRefresh;
+        readonly Func<bool> _isOpsRunning;
 
         DarkDropdown _cmbSnapshots;
         DataGridView _grid;
@@ -25,11 +26,12 @@ namespace CodexPanel
             InstanceCount = _svc.CountInstances();
         }
 
-        public InstancesView(CodexService svc, Action<string, Color> toast, Action notifyGlobalRefresh)
+        public InstancesView(CodexService svc, Action<string, Color> toast, Action notifyGlobalRefresh, Func<bool> isOpsRunning = null)
         {
             _svc = svc;
             _toast = toast;
             _notifyGlobalRefresh = notifyGlobalRefresh;
+            _isOpsRunning = isOpsRunning;
             Dock = DockStyle.Fill;
             BackColor = Theme.BgCanvas;
             BuildUi();
@@ -73,6 +75,7 @@ namespace CodexPanel
             var btnNewLaunch = new ModernButton("启动独立 CLI", ButtonVariant.Primary, 108) { Height = Theme.S(32), Margin = Theme.Pad(0, 0, 6, 0) };
             btnNewLaunch.Click += delegate
             {
+                if (BlockIfOpsRunning("启动独立实例")) return;
                 string label = _cmbSnapshots.SelectedText;
                 if (string.IsNullOrEmpty(label)) { _toast("请先选择一个账号存档", Theme.Amber); return; }
                 string msg;
@@ -210,12 +213,27 @@ namespace CodexPanel
 
         void LaunchSelected()
         {
+            if (BlockIfOpsRunning("启动独立实例")) return;
             var inst = SelectedInstance();
             if (inst == null) { _toast("请先选中一个实例", Theme.Amber); return; }
             string msg;
             bool ok = _svc.LaunchInstance(FindForm(), inst.Label, out msg);
             _notifyGlobalRefresh();
             _toast(msg, ok ? Theme.Emerald : Theme.Red);
+        }
+
+        bool BlockIfOpsRunning(string action)
+        {
+            try
+            {
+                if (_isOpsRunning != null && _isOpsRunning())
+                {
+                    _toast("测智 / 指纹 / 唤醒任务正在运行，暂不能" + action + "；请等待任务结束或先手动停止任务。", Theme.Amber);
+                    return true;
+                }
+            }
+            catch { }
+            return false;
         }
 
         void SyncSelected()

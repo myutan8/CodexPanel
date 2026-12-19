@@ -207,7 +207,7 @@ namespace CodexPanel
                 RefreshDashboardAndTrash();
                 UpdateNavBadges();
             });
-            _instView = new InstancesView(_svc, ShowToast, RefreshAll);
+            _instView = new InstancesView(_svc, ShowToast, RefreshAll, delegate { return _dashView.AnyOpsRunning(); });
             _trashView = new TrashView(_svc, ShowToast, RefreshAll);
             _doctorView = new DoctorView(_svc, ShowToast, RefreshAll);
             _doctorView.WarningCountChanged += UpdateNavBadges;

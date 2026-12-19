@@ -669,8 +669,10 @@ namespace CodexPanel
             string text = _txtPwdLines.Text ?? "";
             var accs = new List<LoginAccount>();
             int bad = 0;
+            int lineNo = 0;
             foreach (var raw in text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
             {
+                lineNo++;
                 string line = raw.Trim('\uFEFF', '\u200B', ' ', '\t');
                 if (line.Length == 0 || line.StartsWith("#")) continue;
                 string[] parts = null;
@@ -681,7 +683,7 @@ namespace CodexPanel
                 if (parts == null || parts.Length < 3 || !parts[0].Contains("@") || !TotpEngine.IsValidSecret(parts[2]))
                 {
                     bad++;
-                    AppendLog("跳过无效行：" + (line.Length > 50 ? line.Substring(0, 50) + "…" : line));
+                    AppendLog("跳过第 " + lineNo + " 行：格式无效（需 邮箱----密码----2FA），已隐藏内容");
                     continue;
                 }
                 string extra = parts.Length >= 4 ? parts[3].Trim() : "";
@@ -1023,8 +1025,13 @@ namespace CodexPanel
                         NotifyUpdated();
                     });
 
-                    // 顺便尝试异步探测一次该账号的 5h/7d 配额与 Plus 到期时间（不阻断成功提示）
-                    ProbeSingleAccountQuotaBestEffort(finalLabel, finalAcct, at, rt, proxy);
+                    // 配额探测独立后台执行，不占用导入窗口的 busy 状态，也不阻塞关闭窗口。
+                    var probeLabel = finalLabel;
+                    var probeAcct = finalAcct;
+                    var probeAt = at;
+                    var probeRt = rt;
+                    var probeProxy = proxy;
+                    ThreadPool.QueueUserWorkItem(delegate { ProbeSingleAccountQuotaBestEffort(probeLabel, probeAcct, probeAt, probeRt, probeProxy); });
                 }
                 catch (Exception ex)
                 {
@@ -1063,8 +1070,6 @@ namespace CodexPanel
                 if (proc == null) return;
                 using (proc)
                 {
-                    proc.ErrorDataReceived += delegate { };
-                    proc.BeginErrorReadLine();
                     var acc = new Dictionary<string, object>();
                     acc["label"] = label;
                     acc["account_id"] = acctId;
@@ -1075,12 +1080,8 @@ namespace CodexPanel
                     req["accounts"] = new List<Dictionary<string, object>> { acc };
                     req["proxy"] = proxy ?? "";
                     req["use_system_proxy"] = _svc.Settings.UseSystemProxy;
-                    byte[] bytes = new UTF8Encoding(false).GetBytes(_svc.SerializeJson(req));
-                    proc.StandardInput.BaseStream.Write(bytes, 0, bytes.Length);
-                    proc.StandardInput.BaseStream.Flush();
-                    proc.StandardInput.Close();
-                    string output = proc.StandardOutput.ReadToEnd();
-                    proc.WaitForExit(20000);
+                    string stderr;
+                    string output = CodexService.ReadDiagnosticResponse(proc, _svc.SerializeJson(req), 20000, out stderr);
                     foreach (var l in (output ?? "").Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
                     {
                         try

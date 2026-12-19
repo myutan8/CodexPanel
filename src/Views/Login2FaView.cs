@@ -1190,12 +1190,14 @@ namespace CodexPanel
         {
             if (!CanUpdateStore()) return;
             int added = 0, bad = 0;
+            int lineNo = 0;
             foreach (var raw in text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
             {
+                lineNo++;
                 string line = raw.Trim('\uFEFF', '\u200B', ' ', '\t');
                 if (line.Length == 0 || line.StartsWith("#")) continue;
                 var parts = SplitMaterialLine(line);
-                if (parts.Length < 3) { bad++; AppendLog("无法解析（需 邮箱----密码----2FA）：" + Trunc(line, 56)); continue; }
+                if (parts.Length < 3) { bad++; AppendLog("第 " + lineNo + " 行无法解析（需 邮箱----密码----2FA），已隐藏内容"); continue; }
                 string email = parts[0].Trim();
                 string pwd = parts[1];
                 string sec = TotpEngine.NormalizeSecret(parts[2]);
@@ -1208,7 +1210,7 @@ namespace CodexPanel
                 if (email.IndexOf('@') <= 0 || pwd.Length == 0 || !TotpEngine.IsValidSecret(sec))
                 {
                     bad++;
-                    AppendLog("无效行（邮箱/密码/2FA 格式不合法）：" + Trunc(line, 56));
+                    AppendLog("第 " + lineNo + " 行无效（邮箱/密码/2FA 格式不合法），已隐藏内容");
                     continue;
                 }
                 var acc = EnsureAccount(email);
