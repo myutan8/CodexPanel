@@ -357,17 +357,22 @@ namespace CodexPanel
         {
             Theme.SwitchThemeLive(this, mode);
             UpdateThemeButton();
-            if (_doctorView != null) _doctorView.OnThemeChanged();
-            RefreshDashboardAndTrash();
-            UpdateNavBadges();
-            _loginView.RefreshPrivacyMask();
-            if (_doctorView != null) _doctorView.RefreshPrivacyMask();
-            if (_settingsView != null) _settingsView.RefreshPrivacyMask();
             if (_trayMenu != null)
             {
                 _trayMenu.BackColor = Theme.BgCard;
                 _trayMenu.ForeColor = Theme.TextPrimary;
             }
+            RefreshAppearance(true);
+        }
+
+        void RefreshAppearance(bool themeChanged)
+        {
+            RefreshDashboardAndTrash();
+            _loginView.RefreshPrivacyMask();
+            if (themeChanged) _doctorView.OnThemeChanged();
+            else _doctorView.RefreshPrivacyMask();
+            _settingsView.RefreshPrivacyMask();
+            UpdateNavBadges();
             RebuildTrayMenu();
         }
 
@@ -403,6 +408,8 @@ namespace CodexPanel
             string desired = string.Equals(_svc.Settings.ThemeMode, "light", StringComparison.OrdinalIgnoreCase) ? "light" : "dark";
             if (!string.Equals(desired, Theme.CurrentMode, StringComparison.OrdinalIgnoreCase))
                 ApplyThemeLive(desired);
+            else
+                RefreshAppearance(false);
             UpdatePrivacyButton();
             if (_refreshTimer != null)
             {
@@ -410,12 +417,7 @@ namespace CodexPanel
                 if (sec <= 0) _refreshTimer.Stop();
                 else { _refreshTimer.Interval = sec * 1000; _refreshTimer.Start(); }
             }
-            RefreshDashboardAndTrash();
-            _loginView.RefreshPrivacyMask();
             if (_currentPage == "instances") _instView.RefreshData(_dashView.Accounts);
-            if (_doctorView != null) _doctorView.RefreshPrivacyMask();
-            if (_settingsView != null) _settingsView.RefreshPrivacyMask();
-            RebuildTrayMenu();
         }
 
         public void ShowToast(string message, Color accent)
