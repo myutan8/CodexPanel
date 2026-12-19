@@ -194,6 +194,9 @@ codex-panel/
 │  ├─ ImportHubDialog.cs         # 三合一导入中心（万能粘贴/文件 + 账号密码2FA + 无痕 OAuth）
 │  ├─ ExportDialog.cs            # 全格式统一导出中心（授权文件 + 素材/纯 AT/新 2FA/CSV）
 │  ├─ AccountOpsDialog.cs        # 账号测智（SVG/逻辑/自定义/PoW）与唤醒账号并发工作台
+│  ├─ IntelGalleryHtml.cs        # 按需生成画廊页面
+│  ├─ IntelHistory.cs            # 测智历史保存与按批次读取
+│  ├─ ScreenToast.cs             # 整批任务结束时的居中提醒
 │  └─ Views/
 │     ├─ DashboardView.cs        # 账号与额度主控制台
 │     ├─ Login2FaView.cs         # 提AT / 改2fa 工作台（含可拖拽日志分隔栏）
@@ -203,8 +206,8 @@ codex-panel/
 │     └─ SettingsView.cs         # 偏好设置与安全边界
 ├─ helper/
 │  ├─ codexpanel_helper.py       # 一次性短进程协议助手（并发执行、代理池、熔断与 NDJSON 输出）
-│  ├─ test_helper.py             # 62 项离线单元测试套件（零真实网络请求）
 │  └─ gpt2fa/                    # 协议登录与 2FA 换绑模块（MIT License）
+├─ tests/                        # Python 离线测试与 Windows 服务层回归测试
 ├─ Setup.cs / Uninstall.cs       # 自编译 GZip 安装程序与卸载程序源码
 ├─ build.ps1                     # 零 SDK 一键编译并打包 dist\ 与 release\ 脚本
 ├─ install.ps1 / uninstall.ps1   # PowerShell 命令行安装与卸载脚本
@@ -227,13 +230,13 @@ codex-panel/
 
 ### 方式一：便携免安装版（推荐，解压即用）
 
-1. 从 [Releases](https://github.com/myutan8/CodexPanel/releases) 页面下载 `CodexPanel-1.3.0-win-x64.zip` 与 `SHA256SUMS.txt` 并解压到任意可写目录（如 `D:\Tools\CodexPanel\`）。
-2. （推荐）在 PowerShell 中校验压缩包完整性：
+1. 从 [Releases](https://github.com/myutan8/CodexPanel/releases) 页面下载 `CodexPanel-1.3.0-win-x64.zip` 与 `SHA256SUMS.txt`，放在同一目录。
+2. 在下载目录打开 PowerShell，将压缩包的 SHA-256 与清单中同名文件的哈希值对比。
    ```powershell
    Get-FileHash .\CodexPanel-1.3.0-win-x64.zip -Algorithm SHA256
    Get-Content .\SHA256SUMS.txt
    ```
-3. 保留 **`CodexPanel.exe`** 与同级 **`helper\`** 目录，**直接双击 `CodexPanel.exe` 即可运行**，免安装、不写注册表、无需管理员权限。
+3. 校验一致后，将 ZIP 完整解压到可写目录，保留 **`CodexPanel.exe`** 与同级 **`helper\`** 目录。双击 **`CodexPanel.exe`** 即可运行，无需管理员权限。解压目录内的 `SHA256SUMS.txt` 用于核对各个文件。
 
 ### 方式二：标准安装包（可选）
 
@@ -504,8 +507,8 @@ Free 与 Pro 套餐的官方配额结构不包含 5 小时短窗，面板会自�
 欢迎提交 Issue 与 Pull Request 一起完善 CodexPanel！
 
 ```powershell
-# 1. 运行 Python 协议助手全套离线单元测试（62 项，不联网）
-python .\helper\test_helper.py
+# 1. 在源码根目录运行离线测试。Windows 下还会调用 .NET Framework 的 csc.exe 编译服务层测试。
+python -m unittest discover -s tests -p "test_*.py"
 
 # 2. 零 SDK 编译主程序、卸载程序、压缩安装包与发布包
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
@@ -514,7 +517,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 提交 PR 前请确认：
 - C# 代码严格兼容 **C# 5.0**（`.NET Framework 4.8 csc.exe` 编译零警告、零错误，勿引入 C# 6+ 语法糖）。
 - 不包含任何真实邮箱、密码、Token、2FA 密钥或本机绝对路径。
-- `python .\helper\test_helper.py` 全部通过。
+- 在 Windows 下运行 `python -m unittest discover -s tests -p "test_*.py"`，确认全部通过且未跳过服务层测试。
 
 ---
 

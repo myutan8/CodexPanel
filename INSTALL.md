@@ -95,7 +95,7 @@ Get-Content .\SHA256SUMS.txt
 
 ### 5. 切换与验证
 
-1. 选中目标账号行，点「切换」或「切换并登录」（或双击该行）。
+1. 选中目标账号行，点「切换」或「切换并登录」。双击账号行只会打开详情。
 2. 当前 `auto_close_before_switch` 默认开启：检测到运行中的 Codex/ChatGPT 客户端时会先优雅关闭（最多约 3.5 秒，残留进程再结束；关闭失败则取消切号、不改 `auth.json`），只关 Codex/ChatGPT 客户端，不关 Antigravity/浏览器/CodexPanel。
 3. **「切换」**：关闭（如有需要）→ 回写旧 Token/备份 `_last.json` → 原子替换 `auth.json` → **不启动 Codex**；适合只用 Monitor、不打开 Codex 桌面端的场景。
 4. **「切换并登录」**：同样的关闭/切号流程后，再按 `launch_target_mode`（默认 desktop）启动 Codex 桌面端。
@@ -189,8 +189,8 @@ icacls "$env:LOCALAPPDATA\CodexPanel" /inheritance:r /grant:r "$env:USERNAME:(OI
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-构建会编译 `CodexPanel.exe`、`Uninstall.exe`、`CodexPanel-Setup.exe`（内嵌前两者与 `helper\`），并生成
-`dist\CodexPanel-1.3.0-win-x64\` 与对应 zip。
+构建会编译 `CodexPanel.exe`、`Uninstall.exe` 和 `CodexPanel-Setup.exe`（内嵌前两者与 `helper\`），并在 `dist\` 下生成便携目录和对应的 ZIP。
+`release\` 下的 `CodexPanel-1.3.0-win-x64.zip`、`CodexPanel-1.3.0-source.zip` 与 `SHA256SUMS.txt` 可用作发布附件。外层清单用于核对两个压缩包，便携包内的清单用于核对解压后的文件。
 
 发布前建议检查：
 
