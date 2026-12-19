@@ -32,6 +32,9 @@ def data_root() -> str:
     override = str(os.environ.get("CODEXPANEL_DATA_DIR") or "").strip()
     if override:
         return os.path.abspath(os.path.expanduser(override))
+    codex_home = str(os.environ.get("CODEX_HOME") or "").strip()
+    if codex_home:
+        return os.path.abspath(os.path.expanduser(codex_home))
     local = str(os.environ.get("LOCALAPPDATA") or "").strip()
     if local:
         return os.path.join(local, "CodexPanel")

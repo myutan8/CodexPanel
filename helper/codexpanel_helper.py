@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import base64
+import hmac
 import hashlib
 import json
 import os
@@ -801,24 +802,49 @@ def refresh_oauth_tokens(refresh_token: str, *, proxy: str = "", timeout: float 
         raise
 
 
-def _follow_to_codex_callback(ps, start_url: str, log) -> str:
+def _codex_callback_url(url: str) -> bool:
+    try:
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower()
+        return (parsed.scheme.lower() == "http" and parsed.port == 1455 and
+                host in ("localhost", "127.0.0.1") and parsed.path == "/auth/callback")
+    except Exception:
+        return False
+
+
+def _validate_codex_callback(url: str, expected_state: str) -> str:
+    from gpt2fa.protocol_login import ProtocolError
+
+    if not _codex_callback_url(url):
+        raise ProtocolError("Codex OAuth 回调地址无效", code="callback_invalid")
+    qs = parse_qs(urlparse(url).query, keep_blank_values=True)
+    codes = qs.get("code") or []
+    if len(codes) != 1 or not str(codes[0]).strip():
+        raise ProtocolError("回调地址中缺少唯一 OAuth code", code="code_missing")
+    states = qs.get("state") or []
+    if not expected_state or len(states) != 1 or not hmac.compare_digest(str(states[0]), str(expected_state)):
+        raise ProtocolError("Codex OAuth state 校验失败", code="oauth_state_mismatch")
+    return url
+
+
+def _follow_to_codex_callback(ps, start_url: str, log, expected_state: str) -> str:
     """跟随 auth.openai.com 跳转链直到命中 http://localhost:1455/auth/callback?code=...（不请求本地端口）。"""
     from gpt2fa.protocol_login import AUTH_ORIGIN, ProtocolError, _resolve
 
     url = _resolve(start_url, AUTH_ORIGIN)
     for _ in range(15):
-        if url.lower().startswith("http://localhost:1455/auth/callback") or \
-           url.lower().startswith("http://127.0.0.1:1455/auth/callback") or \
-           ("/auth/callback" in url and "code=" in url):
-            return url
+        if _codex_callback_url(url):
+            return _validate_codex_callback(url, expected_state)
+        if "/auth/callback" in (urlparse(url).path or "").lower():
+            raise ProtocolError("Codex OAuth 回调地址无效", code="callback_invalid")
         resp = ps.get(url, headers=ps.navigate_headers(referer=f"{AUTH_ORIGIN}/", same_origin=True), allow_redirects=False)
         loc = str(resp.headers.get("location") or "").strip()
         if loc:
             next_u = _resolve(loc, url)
-            if next_u.lower().startswith("http://localhost:1455/auth/callback") or \
-               next_u.lower().startswith("http://127.0.0.1:1455/auth/callback") or \
-               ("/auth/callback" in next_u and "code=" in next_u):
-                return next_u
+            if _codex_callback_url(next_u):
+                return _validate_codex_callback(next_u, expected_state)
+            if "/auth/callback" in (urlparse(next_u).path or "").lower():
+                raise ProtocolError("Codex OAuth 回调地址无效", code="callback_invalid")
             url = next_u
             continue
         # 检查 JSON 响应里的 continue_url
@@ -981,7 +1007,7 @@ def login_codex_oauth_with_password(
     hop = next_hop_url(verified_payload, password_payload)
     if not hop:
         raise ProtocolError("登录流程未返回下一步授权地址", code="next_hop_missing")
-    callback_url = _follow_to_codex_callback(ps, hop, emit_log)
+    callback_url = _follow_to_codex_callback(ps, hop, emit_log, state)
     qs = parse_qs(urlparse(callback_url).query)
     auth_code = (qs.get("code") or [""])[0].strip()
     if not auth_code:

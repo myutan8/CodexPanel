@@ -18,6 +18,7 @@ removed in finally blocks and never appear in logs.
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import re
 import shutil
@@ -124,18 +125,31 @@ def _ascii_temp_root() -> str:
         try:
             os.makedirs(override, exist_ok=True)
             if override.isascii():
+                _harden_private_dir(override)
                 return override
         except Exception:
             pass
-    candidates = [
-        os.path.join(os.environ.get("PUBLIC") or r"C:\Users\Public", "CodexPanel", "fp_tmp"),
-        os.path.join(os.environ.get("SystemRoot") or r"C:\Windows", "Temp", "CodexPanel-fp"),
-    ]
+    candidates = []
+    # 临时 CODEX_HOME 会写入完整 OAuth 凭据，只能放在当前用户私有目录，绝不能使用
+    # Users\Public 或 Windows\Temp 等本机其他用户可读写的共享位置。
+    data_dir = os.environ.get("CODEXPANEL_DATA_DIR") or os.environ.get("CODEX_HOME") or ""
+    if data_dir:
+        candidates.append(os.path.join(data_dir, "fp_tmp"))
+    local_app = os.environ.get("LOCALAPPDATA") or ""
+    if local_app:
+        candidates.append(os.path.join(local_app, "CodexPanel", "fp_tmp"))
+    if os.name == "nt":
+        user_key = hashlib.sha1(
+            ((os.environ.get("USERDOMAIN") or "") + "\\" + (os.environ.get("USERNAME") or "")).encode("utf-8", "ignore")
+        ).hexdigest()[:16]
+        program_data = os.environ.get("ProgramData") or r"C:\ProgramData"
+        candidates.append(os.path.join(program_data, "CodexPanel", "fp_tmp", user_key))
     for cand in candidates:
         try:
+            os.makedirs(cand, exist_ok=True)
+            _harden_private_dir(cand)
             if not cand.isascii():
                 continue
-            os.makedirs(cand, exist_ok=True)
             probe = os.path.join(cand, "probe-%d.tmp" % os.getpid())
             with open(probe, "w", encoding="ascii") as fh:
                 fh.write("ok")
@@ -143,7 +157,38 @@ def _ascii_temp_root() -> str:
             return cand
         except Exception:
             continue
-    return tempfile.gettempdir()
+    return tempfile.mkdtemp(prefix="CodexPanel-fp-")
+
+
+def _harden_private_dir(path: str) -> None:
+    """On Windows explicitly restrict an ASCII temp directory to the current user/system/admins."""
+    if os.name != "nt":
+        try:
+            os.chmod(path, 0o700)
+        except Exception:
+            pass
+        return
+    user = (os.environ.get("USERNAME") or "").strip()
+    if not user:
+        raise RuntimeError("无法确定当前 Windows 用户，拒绝创建共享凭据临时目录")
+    domain = (os.environ.get("USERDOMAIN") or "").strip()
+    account = (domain + "\\" + user) if domain else user
+    try:
+        subprocess.run(
+            [
+                "icacls.exe", path, "/inheritance:r", "/grant:r",
+                account + ":(OI)(CI)F",
+                "*S-1-5-18:(OI)(CI)F",
+                "*S-1-5-32-544:(OI)(CI)F",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=8,
+            creationflags=_CREATE_NO_WINDOW,
+            check=True,
+        )
+    except Exception as exc:
+        raise RuntimeError("无法收紧临时凭据目录 ACL") from exc
 
 
 def _child_env(codex_home: str, proxy: str) -> dict:

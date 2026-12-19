@@ -46,6 +46,8 @@ namespace CodexPanel
             {
                 string dir = Environment.GetEnvironmentVariable("CODEXPANEL_DATA_DIR");
                 if (string.IsNullOrEmpty(dir))
+                    dir = Environment.GetEnvironmentVariable("CODEX_HOME");
+                if (string.IsNullOrEmpty(dir))
                     dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CodexPanel");
                 Directory.CreateDirectory(dir);
                 logPath = Path.Combine(dir, "crash.log");
