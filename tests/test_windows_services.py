@@ -62,6 +62,18 @@ class WindowsServiceTests(unittest.TestCase):
     def test_mixed_invalid_rows_do_not_hide_valid_lists(self):
         self.run_check("mixed-read")
 
+    def test_team_member_freeze_retention_uses_email_identity(self):
+        self.run_check("trash-team-freeze")
+
+    def test_stale_local_session_does_not_write_new_account_quota(self):
+        self.run_check("quota-stale")
+
+    def test_concurrent_imports_get_distinct_labels(self):
+        self.run_check("import-concurrent")
+
+    def test_instance_sync_identity_and_readonly_delete_guards(self):
+        self.run_check("instance-collision")
+
     def test_quota_reset_time_out_of_range(self):
         self.run_check("quota-time")
 

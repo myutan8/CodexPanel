@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 
 namespace CodexPanel
 {
@@ -37,6 +38,7 @@ namespace CodexPanel
                 case "trash-restore": TrashRestoreValidation(); break;
                 case "trash-rollback": TrashReadOnlyRollback(); break;
                 case "trash-freeze": TrashFreezeRetention(); break;
+                case "trash-team-freeze": TrashTeamFreezeRetention(); break;
                 case "quota-time": QuotaResetTime(); break;
                 case "diagnostics": DiagnosticDeadline(); break;
                 case "reserved": ReservedSnapshotNames(); break;
@@ -58,6 +60,9 @@ namespace CodexPanel
                 case "gallery-legacy": GalleryLegacy(); break;
                 case "settings-write": SettingsWrite(); break;
                 case "mixed-read": MixedListRead(); break;
+                case "quota-stale": QuotaStaleSessionRejected(); break;
+                case "import-concurrent": ImportConcurrent(); break;
+                case "instance-collision": InstanceCollisionGuards(); break;
                 default: throw new ArgumentException("Unknown test");
             }
         }
@@ -726,6 +731,99 @@ namespace CodexPanel
             File.WriteAllText(svc.TrashManifestPath, "{\"items\":[{\"id\":\"keep\",\"kind\":\"login_2fa\",\"payload_file\":\"keep.json\"},null]}");
             var trash = svc.LoadTrashItems();
             Check(trash.Count == 1 && trash[0].Id == "keep", "valid trash row hidden by invalid rows");
+        }
+
+        static void TrashTeamFreezeRetention()
+        {
+            var svc = new CodexService();
+            Directory.CreateDirectory(svc.AccDir);
+            Directory.CreateDirectory(svc.TrashDir);
+            File.WriteAllText(Path.Combine(svc.AccDir, "a.json"),
+                "{\"email\":\"a@example.invalid\",\"tokens\":{\"account_id\":\"team-shared\",\"refresh_token\":\"rtA\",\"access_token\":\"atA\"}}");
+            File.WriteAllText(Path.Combine(svc.AccDir, "b.json"),
+                "{\"email\":\"b@example.invalid\",\"tokens\":{\"account_id\":\"team-shared\",\"refresh_token\":\"rtB\",\"access_token\":\"atB\"}}");
+            string msg;
+            Check(svc.MoveSnapshotToTrash("a", out msg) && svc.MoveSnapshotToTrash("b", out msg), "team setup");
+            var items = svc.LoadTrashItems();
+            string aId = items.First(x => x.Email == "a@example.invalid").Id;
+            string bId = items.First(x => x.Email == "b@example.invalid").Id;
+            Check(svc.PurgeTrashItems(new[] { aId }) == 1, "team purge a");
+            Check(!svc.IsAccountFrozen("a@example.invalid", "team-shared") && svc.IsAccountFrozen("b@example.invalid", "team-shared"),
+                "team member freeze mismatch after first purge");
+            Check(svc.PurgeTrashItems(new[] { bId }) == 1 && !svc.IsAccountFrozen("b@example.invalid", "team-shared"),
+                "team member stayed frozen after final purge");
+        }
+
+        static void QuotaStaleSessionRejected()
+        {
+            var svc = new CodexService();
+            Directory.CreateDirectory(svc.SessionsDir);
+            Directory.CreateDirectory(svc.PanelDir);
+            string session = Path.Combine(svc.SessionsDir, "stale.jsonl");
+            long reset = DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds();
+            File.WriteAllText(session, "{\"timestamp\":\"" + DateTime.UtcNow.ToString("o") +
+                "\",\"type\":\"event\",\"payload\":{\"type\":\"token_count\",\"info\":{},\"rate_limits\":{\"primary\":{\"window_minutes\":300,\"used_percent\":90,\"resets_at\":" + reset +
+                "},\"secondary\":{\"window_minutes\":10080,\"used_percent\":80,\"resets_at\":" + reset + "}}}}");
+            File.WriteAllText(svc.AuthPath, "{\"email\":\"b@example.invalid\",\"tokens\":{\"account_id\":\"acct-b\",\"user_id\":\"uid-b\",\"refresh_token\":\"rtB\",\"access_token\":\"atB\"}}");
+            File.SetLastWriteTimeUtc(session, DateTime.UtcNow.AddMinutes(-1));
+            File.SetLastWriteTimeUtc(svc.AuthPath, DateTime.UtcNow);
+            Check(!svc.SyncActiveQuotaFromClientSession(), "stale session accepted for new account");
+            var quota = svc.LoadQuota("acct-b|uid-b");
+            Check((quota.FiveHour == null || !quota.FiveHour.HasResetTime) &&
+                  (quota.Weekly == null || !quota.Weekly.HasResetTime), "stale session wrote quota");
+        }
+
+        static void ImportConcurrent()
+        {
+            var svc = new CodexService();
+            for (int round = 0; round < 4; round++)
+            {
+                var barrier = new Barrier(2);
+                var results = new bool[2];
+                var labels = new string[2];
+                var errors = new string[2];
+                var threads = new Thread[2];
+                for (int i = 0; i < 2; i++)
+                {
+                    int idx = i;
+                    threads[i] = new Thread(delegate()
+                    {
+                        barrier.SignalAndWait();
+                        string label, acct, error;
+                        results[idx] = svc.SaveImportedTokens("shared", "", "synthetic-" + round + "-" + idx, "",
+                            "race-" + round + "-" + idx, "", "", true, out label, out acct, out error);
+                        labels[idx] = label; errors[idx] = error;
+                    });
+                    threads[i].Start();
+                }
+                foreach (var t in threads) t.Join(5000);
+                Check(results[0] && results[1], "concurrent import reported failure");
+                Check(labels[0] != labels[1] && File.Exists(Path.Combine(svc.AccDir, labels[0] + ".json")) &&
+                      File.Exists(Path.Combine(svc.AccDir, labels[1] + ".json")), "concurrent import overwrote a label");
+            }
+        }
+
+        static void InstanceCollisionGuards()
+        {
+            var svc = new CodexService();
+            Directory.CreateDirectory(svc.AccDir);
+            File.WriteAllText(Path.Combine(svc.AccDir, "alice.json"),
+                "{\"email\":\"new@example.invalid\",\"tokens\":{\"account_id\":\"acct-new\",\"refresh_token\":\"rtN\",\"access_token\":\"atN\"}}");
+            string inst = Path.Combine(svc.InstDir, "alice");
+            Directory.CreateDirectory(inst);
+            string instAuth = Path.Combine(inst, "auth.json");
+            const string oldAuth = "{\"email\":\"old@example.invalid\",\"tokens\":{\"account_id\":\"acct-old\",\"refresh_token\":\"rtO\",\"access_token\":\"atO\"}}";
+            File.WriteAllText(instAuth, oldAuth);
+            string msg;
+            Check(!svc.SyncInstanceFromSnapshot("alice", out msg), "instance identity mismatch accepted");
+            Check(File.ReadAllText(instAuth) == oldAuth, "instance auth overwritten");
+            string nested = Path.Combine(inst, "nested");
+            Directory.CreateDirectory(nested);
+            string ro = Path.Combine(nested, "cache.bin");
+            File.WriteAllText(ro, "x");
+            File.SetAttributes(ro, FileAttributes.ReadOnly);
+            try { Check(!svc.DeleteInstance("alice", out msg), "read-only instance delete reported success"); }
+            finally { File.SetAttributes(ro, FileAttributes.Normal); }
         }
 
         static void HelperRoot()
