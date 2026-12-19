@@ -35,6 +35,7 @@ namespace CodexPanel
                 case "trash-purge": TrashPurgeFailure(); break;
                 case "trash-restore": TrashRestoreValidation(); break;
                 case "quota-time": QuotaResetTime(); break;
+                case "diagnostics": DiagnosticDeadline(); break;
                 default: throw new ArgumentException("Unknown test");
             }
         }
@@ -226,6 +227,34 @@ namespace CodexPanel
             var current = new CodexService().LoadQuota("sample");
             Check(!current.FiveHour.HasResetTime && current.FiveHour.UsedPercent == 69 &&
                   !current.Weekly.HasResetTime && current.Weekly.UsedPercent == 45, "unknown reset lost on disk");
+        }
+
+        static void DiagnosticDeadline()
+        {
+            var svc = new CodexService();
+            string helper = Path.GetFullPath("diagnostic.py");
+            Environment.SetEnvironmentVariable("CODEXPANEL_HELPER", helper);
+            File.WriteAllText(helper, "import time\ntime.sleep(13)\n");
+            string error;
+            using (var process = svc.StartPythonHelper(helper, out error))
+            {
+                Check(process != null, "test helper missing");
+                var timer = System.Diagnostics.Stopwatch.StartNew();
+                bool timedOut = false;
+                try { CodexService.ReadDiagnosticResponse(process, new string('x', 100000), 500, out error); }
+                catch (TimeoutException) { timedOut = true; }
+                Check(timedOut && process.WaitForExit(2000) && timer.Elapsed.TotalSeconds < 6,
+                      "diagnostic hung or leaked a child");
+            }
+            File.WriteAllText(helper,
+                "import json,sys\nrequest=json.load(sys.stdin)\n" +
+                "sys.stderr.write('a'*100000)\n" +
+                "print(json.dumps({'type': 'env' if request['op']=='check_env' else 'proxy_check','ok':True}))\n");
+            Check(svc.CheckPythonEnv().Ready, "environment check did not drain pipes");
+            Check(svc.CheckProxyExit("").Ok, "diagnostic result missing");
+            File.WriteAllText(helper, "import sys\nsys.stdin.read()\nsys.stderr.write('x'*100000)\n");
+            var env = svc.CheckPythonEnv();
+            Check(!env.Ready && env.Error.Length == 2048, "diagnostic error buffer not bounded");
         }
 
         static void HelperRoot()

@@ -12,6 +12,7 @@ using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using System.Management;
@@ -4307,6 +4308,50 @@ namespace CodexPanel
             catch { }
         }
 
+        // 仅用于无持久化副作用的短时检测。持续排空两条管道，限制保留的诊断文本。
+        static async Task<string> ReadDiagnosticStream(StreamReader reader, int limit)
+        {
+            var output = new StringBuilder();
+            var buffer = new char[4096];
+            int count;
+            while ((count = await reader.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false)) > 0)
+                output.Append(buffer, 0, Math.Min(count, limit - output.Length));
+            return output.ToString();
+        }
+
+        static async Task SendDiagnosticRequest(StreamWriter input, string request)
+        {
+            using (input)
+            {
+                byte[] bytes = Encoding.UTF8.GetBytes(request);
+                await input.BaseStream.WriteAsync(bytes, 0, bytes.Length).ConfigureAwait(false);
+            }
+        }
+
+        internal static string ReadDiagnosticResponse(Process proc, string request, int timeoutMs, out string stderr)
+        {
+            var timer = Stopwatch.StartNew();
+            try
+            {
+                var output = ReadDiagnosticStream(proc.StandardOutput, 65536);
+                var error = ReadDiagnosticStream(proc.StandardError, 2048);
+                var input = SendDiagnosticRequest(proc.StandardInput, request);
+                var io = Task.WhenAll(output, error, input);
+                // 超时释放管道时异步任务仍可能返回 IOException。
+                io.ContinueWith(t => t.Exception.Handle(ex => true), TaskContinuationOptions.OnlyOnFaulted);
+                if (!proc.WaitForExit(Math.Max(0, timeoutMs - (int)timer.ElapsedMilliseconds)) ||
+                    !io.Wait(Math.Max(0, timeoutMs - (int)timer.ElapsedMilliseconds)))
+                    throw new TimeoutException("Python 助手检测超时，请检查解释器和依赖后重试");
+                stderr = error.Result;
+                return output.Result;
+            }
+            catch
+            {
+                KillProcessTree(proc);
+                throw;
+            }
+        }
+
         public PythonEnvInfo CheckPythonEnv()
         {
             var res = new PythonEnvInfo { Checked = true };
@@ -4328,22 +4373,8 @@ namespace CodexPanel
             {
                 using (proc)
                 {
-                    var errSb = new StringBuilder();
-                    proc.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e)
-                    {
-                        if (e.Data != null) lock (errSb) { errSb.AppendLine(e.Data); }
-                    };
-                    proc.BeginErrorReadLine();
-
-                    byte[] payload = new UTF8Encoding(false).GetBytes("{\"op\":\"check_env\"}");
-                    proc.StandardInput.BaseStream.Write(payload, 0, payload.Length);
-                    proc.StandardInput.BaseStream.Flush();
-                    proc.StandardInput.Close();
-
-                    string output = proc.StandardOutput.ReadToEnd();
-                    proc.WaitForExit(10000);
                     string stderr;
-                    lock (errSb) { stderr = errSb.ToString(); }
+                    string output = ReadDiagnosticResponse(proc, "{\"op\":\"check_env\"}", 10000, out stderr);
 
                     foreach (var line in (output ?? "").Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
                     {
@@ -4882,19 +4913,12 @@ namespace CodexPanel
             {
                 using (proc)
                 {
-                    proc.ErrorDataReceived += delegate { };
-                    proc.BeginErrorReadLine();
                     var req = new Dictionary<string, object>();
                     req["op"] = "check_proxy";
                     req["proxy"] = (proxy ?? "").Trim();
                     req["use_system_proxy"] = Settings.UseSystemProxy;
-                    byte[] bytes = new UTF8Encoding(false).GetBytes(NewJson().Serialize(req));
-                    proc.StandardInput.BaseStream.Write(bytes, 0, bytes.Length);
-                    proc.StandardInput.BaseStream.Flush();
-                    proc.StandardInput.Close();
-
-                    string output = proc.StandardOutput.ReadToEnd();
-                    proc.WaitForExit(20000);
+                    string stderr;
+                    string output = ReadDiagnosticResponse(proc, NewJson().Serialize(req), 20000, out stderr);
                     foreach (var line in (output ?? "").Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
                     {
                         try
