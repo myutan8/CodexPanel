@@ -37,6 +37,7 @@ namespace CodexPanel
                 case "quota-time": QuotaResetTime(); break;
                 case "diagnostics": DiagnosticDeadline(); break;
                 case "reserved": ReservedSnapshotNames(); break;
+                case "save-import": ImportWriteFailure(); break;
                 default: throw new ArgumentException("Unknown test");
             }
         }
@@ -277,6 +278,25 @@ namespace CodexPanel
             }
             Check(svc.SaveCurrentSnapshot("正常.标签-1", out label, out message), "valid label rejected");
             Check(!File.Exists(svc.LastPath), "save created rollback");
+        }
+
+        static void ImportWriteFailure()
+        {
+            var svc = new CodexService();
+            Directory.CreateDirectory(svc.AccDir);
+            string dest = Path.Combine(svc.AccDir, "sample.json");
+            Directory.CreateDirectory(dest);
+            string label, id, error;
+            Check(!svc.SaveImportedTokens("sample", "", "synthetic", "", "case", "", "", true,
+                  out label, out id, out error), "failed import marked successful");
+            Check(!string.IsNullOrWhiteSpace(error) && !error.Contains("synthetic") && !error.Contains(svc.AccDir),
+                  "missing or unsafe diagnostic");
+            Check(Directory.GetFiles(svc.AccDir).Length == 0, "failed import left temporary data");
+            Directory.Delete(dest);
+            Check(svc.SaveImportedTokens("sample", "", "synthetic", "", "case", "", "", true,
+                  out label, out id, out error) && File.Exists(dest), "retry did not write");
+            Check(!svc.SaveImportedTokens("sample", "", "synthetic", "", "case", "", "", false,
+                  out label, out id, out error) && error == "duplicate", "duplicate behavior changed");
         }
 
         static void HelperRoot()

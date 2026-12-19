@@ -58,6 +58,9 @@ class WindowsServiceTests(unittest.TestCase):
     def test_rollback_name_is_not_an_account_label(self):
         self.run_check("reserved")
 
+    def test_snapshot_import_io_failure_returns_an_error(self):
+        self.run_check("save-import")
+
     def test_helper_uses_panel_data_root(self):
         (self.work / "root_check.py").write_text(
             "import sys, os\n"

@@ -978,36 +978,49 @@ namespace CodexPanel
             var saveIdentity = new AuthInfo { AccountId = acct, UserId = saveUserId, Email = email };
             bool hasFull = !string.IsNullOrEmpty(idToken) && !string.IsNullOrEmpty(refreshToken);
 
-            EnsureDirs();
-            string existing = FindLabelByAuth(saveIdentity);
-            if (!string.IsNullOrEmpty(existing))
+            try
             {
-                if (!allowOverwriteSameAccount) { finalLabel = existing; error = "duplicate"; return false; }
-                finalLabel = existing;
+                EnsureDirs();
+                string existing = FindLabelByAuth(saveIdentity);
+                if (!string.IsNullOrEmpty(existing))
+                {
+                    if (!allowOverwriteSameAccount) { finalLabel = existing; error = "duplicate"; return false; }
+                    finalLabel = existing;
+                }
+                else
+                {
+                    string baseLabel = !string.IsNullOrEmpty(preferredLabel)
+                        ? preferredLabel
+                        : SuggestLabelFromEmail(email, acct);
+                    finalLabel = UniqueLabel(baseLabel);
+                }
+
+                var tokOut = new Dictionary<string, object>();
+                tokOut["id_token"] = idToken ?? "";
+                tokOut["access_token"] = accessToken;
+                tokOut["refresh_token"] = refreshToken ?? "";
+                tokOut["account_id"] = acct;
+
+                var rootOut = new Dictionary<string, object>();
+                rootOut["OPENAI_API_KEY"] = null;
+                rootOut["auth_mode"] = hasFull ? "chatgpt" : "access_token_only";
+                rootOut["last_refresh"] = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ");
+                if (!string.IsNullOrEmpty(email)) rootOut["email"] = email;
+                if (!string.IsNullOrEmpty(planHint)) rootOut["plan"] = planHint;
+                rootOut["tokens"] = tokOut;
+
+                AtomicWriteText(Path.Combine(AccDir, finalLabel + ".json"), NewJson().Serialize(rootOut));
             }
-            else
+            catch (UnauthorizedAccessException)
             {
-                string baseLabel = !string.IsNullOrEmpty(preferredLabel)
-                    ? preferredLabel
-                    : SuggestLabelFromEmail(email, acct);
-                finalLabel = UniqueLabel(baseLabel);
+                error = "无法写入存档，请检查存档目录的写入权限";
+                return false;
             }
-
-            var tokOut = new Dictionary<string, object>();
-            tokOut["id_token"] = idToken ?? "";
-            tokOut["access_token"] = accessToken;
-            tokOut["refresh_token"] = refreshToken ?? "";
-            tokOut["account_id"] = acct;
-
-            var rootOut = new Dictionary<string, object>();
-            rootOut["OPENAI_API_KEY"] = null;
-            rootOut["auth_mode"] = hasFull ? "chatgpt" : "access_token_only";
-            rootOut["last_refresh"] = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ");
-            if (!string.IsNullOrEmpty(email)) rootOut["email"] = email;
-            if (!string.IsNullOrEmpty(planHint)) rootOut["plan"] = planHint;
-            rootOut["tokens"] = tokOut;
-
-            AtomicWriteText(Path.Combine(AccDir, finalLabel + ".json"), NewJson().Serialize(rootOut));
+            catch (IOException)
+            {
+                error = "读写存档失败，请检查文件占用、路径和磁盘空间";
+                return false;
+            }
             if (!hasFull)
             {
                 var m = GetOrCreateMeta(saveIdentity.IdentityKey);

@@ -1000,7 +1000,7 @@ namespace CodexPanel
                     string finalLabel, finalAcct, serr;
                     if (!_svc.SaveImportedTokens(preferredLabel, idt, at, rt, "", "", "", true, out finalLabel, out finalAcct, out serr))
                     {
-                        Ui(delegate { AppendLog("✗ 保存存档失败：" + serr); });
+                        Ui(delegate { ShowOAuthFailure("保存存档失败：" + serr); });
                         return;
                     }
 
@@ -1019,6 +1019,12 @@ namespace CodexPanel
                     // 顺便尝试异步探测一次该账号的 5h/7d 配额与 Plus 到期时间（不阻断成功提示）
                     ProbeSingleAccountQuotaBestEffort(finalLabel, finalAcct, at, rt, proxy);
                 }
+                catch (Exception ex)
+                {
+                    // 后台线程的异常不能交给 WinForms 消息循环，也不要记录原始请求或凭据。
+                    string failure = "OAuth 导入未完成（" + ex.GetType().Name + "），请检查存档列表后重试";
+                    Ui(delegate { ShowOAuthFailure(failure); });
+                }
                 finally
                 {
                     Ui(delegate
@@ -1029,6 +1035,14 @@ namespace CodexPanel
                 }
             }) { IsBackground = true };
             th.Start();
+        }
+
+        void ShowOAuthFailure(string message)
+        {
+            _lblOAuthState.ForeColor = Theme.Red;
+            _lblOAuthState.Text = message;
+            _progress.SetProgress(3, 3, "OAuth 导入未完成", true);
+            AppendLog("✗ " + message);
         }
 
         void ProbeSingleAccountQuotaBestEffort(string label, string acctId, string at, string rt, string proxy)
