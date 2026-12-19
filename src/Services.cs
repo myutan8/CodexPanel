@@ -4004,20 +4004,33 @@ namespace CodexPanel
             long sum = 0;
             try
             {
-                foreach (var f in Directory.GetFiles(dir, "*", SearchOption.AllDirectories))
+                // 枚举时已取得文件大小，无需为每个路径重新查询文件系统。
+                foreach (var f in new DirectoryInfo(dir).EnumerateFiles("*", SearchOption.AllDirectories))
                 {
-                    try { sum += new FileInfo(f).Length; } catch { }
+                    try { sum += f.Length; } catch (IOException) { } catch (UnauthorizedAccessException) { }
                 }
             }
-            catch { }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
             return sum;
+        }
+
+        string[] InstanceDirectories()
+        {
+            try { return Directory.GetDirectories(InstDir); }
+            catch (IOException) { return new string[0]; }
+            catch (UnauthorizedAccessException) { return new string[0]; }
+        }
+
+        public int CountInstances()
+        {
+            return InstanceDirectories().Length;
         }
 
         public List<InstanceInfo> ListInstances()
         {
             var list = new List<InstanceInfo>();
-            if (!Directory.Exists(InstDir)) return list;
-            foreach (var dir in Directory.GetDirectories(InstDir))
+            foreach (var dir in InstanceDirectories())
             {
                 string label = Path.GetFileName(dir);
                 var di = new DirectoryInfo(dir);

@@ -14,12 +14,16 @@ namespace CodexPanel
         readonly Action<string, Color> _toast;
         readonly Action _notifyGlobalRefresh;
 
-        readonly List<InstanceInfo> _instances = new List<InstanceInfo>();
         DarkDropdown _cmbSnapshots;
         DataGridView _grid;
         Label _lblCliPath;
 
-        public int InstanceCount { get { return _instances.Count; } }
+        public int InstanceCount { get; private set; }
+
+        public void RefreshCount()
+        {
+            InstanceCount = _svc.CountInstances();
+        }
 
         public InstancesView(CodexService svc, Action<string, Color> toast, Action notifyGlobalRefresh)
         {
@@ -134,8 +138,8 @@ namespace CodexPanel
 
         public void RefreshData(List<AccountSnapshot> snapshots)
         {
-            _instances.Clear();
-            _instances.AddRange(_svc.ListInstances());
+            var instances = _svc.ListInstances();
+            InstanceCount = instances.Count;
 
             string prev = _cmbSnapshots.SelectedText;
             var names = new List<string>();
@@ -150,7 +154,7 @@ namespace CodexPanel
             bool mask = _svc.Settings.PrivacyMode;
             _grid.SuspendLayout();
             _grid.Rows.Clear();
-            foreach (var inst in _instances)
+            foreach (var inst in instances)
             {
                 string syncTxt = !inst.SnapshotExists ? "无对应存档" : (inst.InSync ? "已与存档同步" : "身份不同步");
                 int idx = _grid.Rows.Add(

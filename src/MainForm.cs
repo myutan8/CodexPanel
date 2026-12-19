@@ -291,7 +291,11 @@ namespace CodexPanel
 
             if (page == "doctor") _doctorView.RunFullScan(true);
             else if (page == "settings") _settingsView.LoadFromSettings();
-            else if (page == "instances") _instView.RefreshData(_dashView.Accounts);
+            else if (page == "instances")
+            {
+                _instView.RefreshData(_dashView.Accounts);
+                UpdateNavBadges();
+            }
             else if (page == "trash") _trashView.RefreshData();
         }
 
@@ -299,7 +303,9 @@ namespace CodexPanel
         {
             _dashView.RefreshData();
             if (_loginView != null && !_loginView.IsBusy) _loginView.ReloadFromStore();
-            _instView.RefreshData(_dashView.Accounts);
+            // 隐藏页仅需导航计数，打开实例页时再读凭据并统计目录大小。
+            if (_currentPage == "instances") _instView.RefreshData(_dashView.Accounts);
+            else _instView.RefreshCount();
             if (_trashView != null) _trashView.RefreshData();
             _doctorView.RunFullScan(false, _dashView.Accounts, _dashView.LastQuota, _dashView.LastAntiBan);
             _runningClients = _dashView.LastAntiBan != null ? _dashView.LastAntiBan.RunningClientCount : 0;
@@ -396,7 +402,7 @@ namespace CodexPanel
             }
             _dashView.RefreshData();
             _loginView.RefreshPrivacyMask();
-            _instView.RefreshData(_dashView.Accounts);
+            if (_currentPage == "instances") _instView.RefreshData(_dashView.Accounts);
             if (_doctorView != null) _doctorView.RefreshPrivacyMask();
             if (_settingsView != null) _settingsView.RefreshPrivacyMask();
             if (_trashView != null) _trashView.RefreshData();

@@ -39,6 +39,7 @@ namespace CodexPanel
                 case "reserved": ReservedSnapshotNames(); break;
                 case "save-import": ImportWriteFailure(); break;
                 case "callback": CallbackState(); break;
+                case "instances": InstanceSummary(); break;
                 default: throw new ArgumentException("Unknown test");
             }
         }
@@ -324,6 +325,26 @@ namespace CodexPanel
                       session.ExtractCodeFromManualInput("bare-code-example") == "bare-code-example",
                       "standalone code compatibility");
             }
+        }
+
+        static void InstanceSummary()
+        {
+            var svc = new CodexService();
+            Check(svc.CountInstances() == 0 && svc.ListInstances().Count == 0, "missing directory not empty");
+            string nested = Path.Combine(svc.InstDir, "alpha", "one", "two");
+            Directory.CreateDirectory(nested);
+            Directory.CreateDirectory(Path.Combine(svc.InstDir, "beta"));
+            File.WriteAllBytes(Path.Combine(svc.InstDir, "ignore.txt"), new byte[31]);
+            File.WriteAllBytes(Path.Combine(svc.InstDir, "alpha", "main.txt"), new byte[2]);
+            string path = Path.Combine(nested, "nested.txt");
+            File.WriteAllBytes(path, new byte[13]);
+            Check(svc.CountInstances() == 2, "badge must count only direct subdirectories");
+            var details = svc.ListInstances();
+            Check(details.Count == 2 && details[0].Label == "alpha" && details[0].SizeBytes == 15 &&
+                  details[1].Label == "beta" && details[1].SizeBytes == 0, "incorrect recursive sizes or order");
+            File.WriteAllBytes(path, new byte[17]);
+            Directory.Delete(Path.Combine(svc.InstDir, "beta"));
+            Check(svc.CountInstances() == 1 && svc.ListInstances()[0].SizeBytes == 19, "stale badge or size");
         }
 
         static void HelperRoot()
