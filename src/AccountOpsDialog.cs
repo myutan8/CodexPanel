@@ -4,7 +4,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
-using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -1831,20 +1830,8 @@ namespace CodexPanel
 
         public static string FormatShortCountdown(string resetsAt)
         {
-            if (string.IsNullOrWhiteSpace(resetsAt)) return "";
             DateTime targetUtc;
-            double epochSec;
-            if (double.TryParse(resetsAt.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out epochSec) && epochSec > 1000000000)
-            {
-                targetUtc = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddSeconds(epochSec);
-            }
-            else
-            {
-                DateTimeOffset dto;
-                if (!DateTimeOffset.TryParse(resetsAt.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out dto))
-                    return "";
-                targetUtc = dto.UtcDateTime;
-            }
+            if (!AccountMeta.TryGetResetUtc(resetsAt, out targetUtc)) return "";
             TimeSpan ts = targetUtc - DateTime.UtcNow;
             if (ts.TotalSeconds <= 0) return "已重置";
             if (ts.TotalDays >= 1) return ((int)ts.TotalDays) + "d" + ts.Hours.ToString("00") + "h";

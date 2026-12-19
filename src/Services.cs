@@ -861,7 +861,8 @@ namespace CodexPanel
             if (quota.FiveHour != null)
             {
                 double u = Math.Round(quota.FiveHour.UsedPercent, 1);
-                string r = quota.FiveHour.ResetsAt.ToString("yyyy-MM-dd HH:mm");
+                string r = quota.FiveHour.HasResetTime
+                    ? quota.FiveHour.ResetsAt.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) : "";
                 if (!m.Cached5hUsed.HasValue || Math.Abs(m.Cached5hUsed.Value - u) > 0.05 || m.Cached5hResetsAt != r)
                 {
                     m.Cached5hUsed = u;
@@ -872,7 +873,8 @@ namespace CodexPanel
             if (quota.Weekly != null)
             {
                 double u = Math.Round(quota.Weekly.UsedPercent, 1);
-                string r = quota.Weekly.ResetsAt.ToString("yyyy-MM-dd HH:mm");
+                string r = quota.Weekly.HasResetTime
+                    ? quota.Weekly.ResetsAt.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) : "";
                 if (!m.CachedWeekUsed.HasValue || Math.Abs(m.CachedWeekUsed.Value - u) > 0.05 || m.CachedWeekResetsAt != r)
                 {
                     m.CachedWeekUsed = u;
@@ -3405,42 +3407,18 @@ namespace CodexPanel
             catch { return null; }
         }
 
-        static QuotaWindow QuotaWindowFromCached(double? used, string resetsAt)
+        public static QuotaWindow QuotaWindowFromCached(double? used, string resetsAt)
         {
             if (!used.HasValue) return null;
-            DateTime dt = DateTime.MinValue;
-            bool hasReset = false;
-            string raw = (resetsAt ?? "").Trim();
-            if (raw.Length > 0)
+            DateTime utc;
+            bool hasReset = AccountMeta.TryGetResetUtc(resetsAt, out utc);
+            double effectiveUsed = hasReset && utc <= DateTime.UtcNow ? 0.0 : used.Value;
+            return new QuotaWindow
             {
-                double epochSec;
-                DateTimeOffset dto;
-                if (double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out epochSec) && epochSec > 1000000000)
-                {
-                    dt = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddSeconds(epochSec).ToLocalTime();
-                    hasReset = true;
-                }
-                else if (DateTimeOffset.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out dto))
-                {
-                    dt = dto.LocalDateTime;
-                    hasReset = true;
-                }
-                else
-                {
-                    DateTime localDt;
-                    if (DateTime.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out localDt))
-                    {
-                        dt = localDt;
-                        hasReset = true;
-                    }
-                }
-            }
-            var w = new QuotaWindow();
-            double effectiveUsed = (hasReset && dt <= DateTime.Now) ? 0.0 : used.Value;
-            w.UsedPercent = Math.Max(0, Math.Min(100, effectiveUsed));
-            w.ResetsAt = dt;
-            w.HasResetTime = hasReset;
-            return w;
+                UsedPercent = Math.Max(0, Math.Min(100, effectiveUsed)),
+                ResetsAt = hasReset ? utc.ToLocalTime() : DateTime.MinValue,
+                HasResetTime = hasReset
+            };
         }
 
         // 只从“按账号身份保存的服务端刷新缓存”(meta.json) 读取额度。

@@ -61,25 +61,32 @@ namespace CodexPanel
         public string CachedQuotaAt = "";
         public string CachedQuotaSource = ""; // "server" | "local_session"
 
+        public static bool TryGetResetUtc(string resetsAt, out DateTime utc)
+        {
+            utc = DateTime.MinValue;
+            string raw = (resetsAt ?? "").Trim();
+            if (raw.Length == 0 || raw == "0001-01-01 00:00") return false;
+            double seconds;
+            if (double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out seconds))
+            {
+                // 缓存约定为 Unix 秒。毫秒值和越界数值不应导致启动或绘制失败。
+                if (!(seconds > 1000000000 && seconds <= 253402300799)) return false;
+                utc = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddSeconds(seconds);
+                return true;
+            }
+            DateTimeOffset parsed;
+            if (!DateTimeOffset.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out parsed))
+                return false;
+            utc = parsed.UtcDateTime;
+            return true;
+        }
+
         public static bool IsResetTimePassed(string resetsAt)
         {
-            string raw = (resetsAt ?? "").Trim();
-            if (raw.Length == 0) return false;
-            try
-            {
-                double epochSec;
-                if (double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out epochSec) && epochSec > 1000000000)
-                    return DateTimeOffset.FromUnixTimeSeconds((long)epochSec).LocalDateTime <= DateTime.Now;
-                DateTimeOffset dto;
-                if (DateTimeOffset.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out dto))
-                    return dto.LocalDateTime <= DateTime.Now;
-                DateTime dt;
-                if (DateTime.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out dt))
-                    return dt <= DateTime.Now;
-            }
-            catch { }
-            return false;
+            DateTime utc;
+            return TryGetResetUtc(resetsAt, out utc) && utc <= DateTime.UtcNow;
         }
+
         public string SubscriptionUntil = ""; // YYYY-MM-DD (Plus / Pro / Team 订阅到期日)
         public string AuthStatus = "";        // ok | quota_exhausted | rate_limited(模型容量限流) | auth_expired | at_only
         public string AuthStatusDetail = "";

@@ -34,6 +34,7 @@ namespace CodexPanel
                 case "trash-write": TrashWriteFailure(); break;
                 case "trash-purge": TrashPurgeFailure(); break;
                 case "trash-restore": TrashRestoreValidation(); break;
+                case "quota-time": QuotaResetTime(); break;
                 default: throw new ArgumentException("Unknown test");
             }
         }
@@ -191,6 +192,40 @@ namespace CodexPanel
             Check(File.Exists(payload) && svc.LoadTrashItems().Count == 1, "invalid payload discarded");
             File.WriteAllText(payload, "{\"email\":\"roundtrip@example.invalid\"}");
             Check(svc.RestoreTrashItem(item.Id, out msg), "legacy payload rejected");
+        }
+
+        static void QuotaResetTime()
+        {
+            var svc = new CodexService();
+            var meta = svc.GetOrCreateMeta("sample");
+            meta.Cached5hUsed = 73;
+            foreach (var invalid in new[] { "1735689600000", "253402300800", "1e99", "Infinity", "NaN",
+                                            "0001-01-01 00:00", "invalid", "", null })
+            {
+                meta.Cached5hResetsAt = invalid;
+                var data = svc.LoadQuota("sample");
+                Check(!data.FiveHour.HasResetTime && data.FiveHour.UsedPercent == 73, "invalid time changed quota");
+                Check(!AccountMeta.IsResetTimePassed(invalid), "invalid time marked as passed");
+                Check(AccountOpsDialog.FormatShortCountdown(invalid) == "", "invalid time displayed");
+            }
+            foreach (var old in new[] { "1500000000", "1500000000.5", "2017-07-14T02:40:00Z", "2017-07-14 10:40:00" })
+            {
+                meta.Cached5hResetsAt = old;
+                Check(svc.LoadQuota("sample").FiveHour.UsedPercent == 0, "elapsed window not reset");
+                Check(AccountMeta.IsResetTimePassed(old) && AccountOpsDialog.FormatShortCountdown(old) == "已重置",
+                      "countdown disagrees with quota");
+            }
+            meta.Cached5hResetsAt = "2100-01-01T01:00:00+01:00";
+            var window = svc.LoadQuota("sample").FiveHour;
+            Check(window.HasResetTime && window.UsedPercent == 73 && window.ResetsAt.ToUniversalTime() ==
+                  new DateTime(2100, 1, 1, 0, 0, 0, DateTimeKind.Utc), "future window conversion");
+            svc.CacheQuotaForAccount("sample", new QuotaData {
+                FiveHour = new QuotaWindow { HasResetTime = false, UsedPercent = 69 },
+                Weekly = new QuotaWindow { HasResetTime = false, UsedPercent = 45 }
+            });
+            var current = new CodexService().LoadQuota("sample");
+            Check(!current.FiveHour.HasResetTime && current.FiveHour.UsedPercent == 69 &&
+                  !current.Weekly.HasResetTime && current.Weekly.UsedPercent == 45, "unknown reset lost on disk");
         }
 
         static void HelperRoot()

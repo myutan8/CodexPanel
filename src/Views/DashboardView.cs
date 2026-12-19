@@ -476,8 +476,8 @@ namespace CodexPanel
                     if (!_lastQuota.UpdatedAt.HasValue || (metaAtOk && metaAt >= _lastQuota.UpdatedAt.Value))
                     {
                         var q = new QuotaData();
-                        q.FiveHour = MetaQuotaWindow(am.Cached5hUsed, am.Cached5hResetsAt) ?? _lastQuota.FiveHour;
-                        q.Weekly = MetaQuotaWindow(am.CachedWeekUsed, am.CachedWeekResetsAt) ?? _lastQuota.Weekly;
+                        q.FiveHour = CodexService.QuotaWindowFromCached(am.Cached5hUsed, am.Cached5hResetsAt) ?? _lastQuota.FiveHour;
+                        q.Weekly = CodexService.QuotaWindowFromCached(am.CachedWeekUsed, am.CachedWeekResetsAt) ?? _lastQuota.Weekly;
                         q.UpdatedAt = metaAtOk ? (DateTime?)metaAt : null;
                         q.Message = am.CachedQuotaSource == "local_session"
                             ? "来自官方客户端本地会话（零网络）"
@@ -567,35 +567,6 @@ namespace CodexPanel
 
             ApplyFilter();
             UpdateBatchBar();
-        }
-
-        static QuotaWindow MetaQuotaWindow(double? used, string resetsAt)
-        {
-            if (!used.HasValue) return null;
-            DateTime dt = DateTime.MinValue;
-            bool hasReset = false;
-            string raw = (resetsAt ?? "").Trim();
-            if (raw.Length > 0)
-            {
-                double epochSec;
-                DateTimeOffset dto;
-                if (double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out epochSec) && epochSec > 1000000000)
-                {
-                    dt = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddSeconds(epochSec).ToLocalTime();
-                    hasReset = true;
-                }
-                else if (DateTimeOffset.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out dto))
-                {
-                    dt = dto.LocalDateTime;
-                    hasReset = true;
-                }
-            }
-            var w = new QuotaWindow();
-            double effectiveUsed = (hasReset && dt <= DateTime.Now) ? 0.0 : used.Value;
-            w.UsedPercent = Math.Max(0, Math.Min(100, effectiveUsed));
-            w.ResetsAt = dt;
-            w.HasResetTime = hasReset;
-            return w;
         }
 
         void RebuildTagFilter()

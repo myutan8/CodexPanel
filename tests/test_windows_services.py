@@ -49,6 +49,9 @@ class WindowsServiceTests(unittest.TestCase):
     def test_trash_restore_preserves_login_metadata_and_bad_input(self):
         self.run_check("trash-restore")
 
+    def test_quota_reset_time_out_of_range(self):
+        self.run_check("quota-time")
+
     def test_helper_uses_panel_data_root(self):
         (self.work / "root_check.py").write_text(
             "import sys, os\n"
