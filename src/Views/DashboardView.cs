@@ -2344,21 +2344,38 @@ namespace CodexPanel
         {
             var files = e.Data.GetData(DataFormats.FileDrop) as string[];
             if (files == null || files.Length == 0) return;
-            int okFull = 0, okAt = 0, dup = 0, bad = 0;
-            var rts = new List<string>();
-            var pwds = new List<LoginAccount>();
-            foreach (var f in files)
+            _toast("正在后台导入 " + files.Length + " 个文件...", Theme.Sky);
+            var svc = _svc;
+            var notify = _notifyGlobalRefresh;
+            var toast = _toast;
+            ThreadPool.QueueUserWorkItem(delegate
             {
+                int okFull = 0, okAt = 0, dup = 0, bad = 0;
+                var rts = new List<string>();
+                var pwds = new List<LoginAccount>();
+                foreach (var f in files)
+                {
+                    try
+                    {
+                        string text = File.ReadAllText(f, Encoding.UTF8);
+                        svc.ImportUniversalText(text, Path.GetFileNameWithoutExtension(f),
+                            ref okFull, ref okAt, ref dup, ref bad, rts, pwds);
+                    }
+                    catch { bad++; }
+                }
+                string msg = "拖拽导入：完整 +" + okFull + "，仅AT +" + okAt + "，重复 " + dup +
+                    (rts.Count + pwds.Count > 0 ? "（含需联网项目请使用导入窗口）" : "");
+                Color color = (okFull + okAt) > 0 ? Theme.Emerald : Theme.Amber;
                 try
                 {
-                    _svc.ImportUniversalText(File.ReadAllText(f, Encoding.UTF8), Path.GetFileNameWithoutExtension(f),
-                        ref okFull, ref okAt, ref dup, ref bad, rts, pwds);
+                    BeginInvoke(new Action(delegate
+                    {
+                        try { notify(); } catch { }
+                        try { toast(msg, color); } catch { }
+                    }));
                 }
-                catch { bad++; }
-            }
-            _notifyGlobalRefresh();
-            _toast("拖拽导入：完整 +" + okFull + "，仅AT +" + okAt + "，重复 " + dup + (rts.Count + pwds.Count > 0 ? "（含需联网项目请使用导入窗口）" : ""),
-                (okFull + okAt) > 0 ? Theme.Emerald : Theme.Amber);
+                catch { }
+            });
         }
 
         void ExportOfficialFolder(List<AccountSnapshot> targets)
