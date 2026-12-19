@@ -1433,11 +1433,20 @@ namespace CodexPanel
             return raw.Length > 0 ? raw : "account";
         }
 
+        // 标签同时用作快照文件名和实例目录名。Windows 会折叠目录末尾的点与空格。
+        static bool IsReservedLabel(string label)
+        {
+            return string.IsNullOrWhiteSpace(label) ||
+                string.Equals(label, "_last", StringComparison.OrdinalIgnoreCase) ||
+                label.EndsWith(".", StringComparison.Ordinal) || label.EndsWith(" ", StringComparison.Ordinal) ||
+                label.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0;
+        }
+
         public string UniqueLabel(string baseLabel)
         {
             string clean = Regex.Replace(baseLabel ?? "account", @"[^\w\u4e00-\u9fa5.\-]", "_");
             if (clean.Length > 36) clean = clean.Substring(0, 36);
-            if (clean.Length == 0) clean = "account";
+            if (IsReservedLabel(clean)) clean = "account";
             string label = clean;
             int n = 2;
             while (File.Exists(Path.Combine(AccDir, label + ".json")))
@@ -1451,9 +1460,9 @@ namespace CodexPanel
         public bool SaveCurrentSnapshot(string label, out string finalLabel, out string message)
         {
             finalLabel = label;
-            if (string.IsNullOrEmpty(label) || !LabelRe.IsMatch(label))
+            if (IsReservedLabel(label) || !LabelRe.IsMatch(label))
             {
-                message = "标签只允许中文 / 字母 / 数字 / . _ -，长度 1~40";
+                message = "标签仅允许中文、字母、数字和 . _ -，长度 1~40，不能用 _last 或以点结尾";
                 return false;
             }
             if (!File.Exists(AuthPath))
@@ -1653,9 +1662,9 @@ namespace CodexPanel
 
         public bool RenameSnapshot(string oldLabel, string newLabel, out string message)
         {
-            if (string.IsNullOrEmpty(newLabel) || !LabelRe.IsMatch(newLabel))
+            if (IsReservedLabel(newLabel) || !LabelRe.IsMatch(newLabel))
             {
-                message = "标签只允许中文 / 字母 / 数字 / . _ -，长度 1~40";
+                message = "标签仅允许中文、字母、数字和 . _ -，长度 1~40，不能用 _last 或以点结尾";
                 return false;
             }
             if (oldLabel == newLabel) { message = "名称未变更"; return true; }
@@ -3267,7 +3276,8 @@ namespace CodexPanel
                     string origLabel = Str(found, "label") ?? "restored";
                     if (string.IsNullOrWhiteSpace(origLabel) || origLabel.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
                     { message = "回收站标签无效，已取消还原"; return false; }
-                    string destLabel = File.Exists(Path.Combine(AccDir, origLabel + ".json")) ? UniqueLabel(origLabel) : origLabel;
+                    string destLabel = IsReservedLabel(origLabel) || File.Exists(Path.Combine(AccDir, origLabel + ".json"))
+                        ? UniqueLabel(origLabel) : origLabel;
                     AtomicCopy(payloadPath, Path.Combine(AccDir, destLabel + ".json"));
 
                     string acctId = Str(found, "account_id") ?? "";
@@ -4034,6 +4044,7 @@ namespace CodexPanel
 
         public bool SyncInstanceFromSnapshot(string label, out string message)
         {
+            if (IsReservedLabel(label)) { message = "请先将存档改为有效的实例名称"; return false; }
             string snapPath = Path.Combine(AccDir, label + ".json");
             if (!File.Exists(snapPath)) { message = "存档不存在：" + label; return false; }
             var snap = ReadAuthInfo(snapPath);
@@ -4061,6 +4072,7 @@ namespace CodexPanel
 
         public bool LaunchInstance(IWin32Window owner, string label, out string message)
         {
+            if (IsReservedLabel(label)) { message = "请先将存档改为有效的实例名称"; return false; }
             string snapPath = Path.Combine(AccDir, label + ".json");
             if (!File.Exists(snapPath)) { message = "存档不存在：" + label; return false; }
             var snap = ReadAuthInfo(snapPath);
@@ -4122,6 +4134,7 @@ namespace CodexPanel
 
         public bool DeleteInstance(string label, out string message)
         {
+            if (IsReservedLabel(label)) { message = "实例目录名称无效，已取消删除"; return false; }
             string dir = Path.Combine(InstDir, label);
             if (!Directory.Exists(dir)) { message = "实例目录不存在"; return false; }
             Directory.Delete(dir, true);

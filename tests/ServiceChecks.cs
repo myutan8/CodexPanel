@@ -36,6 +36,7 @@ namespace CodexPanel
                 case "trash-restore": TrashRestoreValidation(); break;
                 case "quota-time": QuotaResetTime(); break;
                 case "diagnostics": DiagnosticDeadline(); break;
+                case "reserved": ReservedSnapshotNames(); break;
                 default: throw new ArgumentException("Unknown test");
             }
         }
@@ -255,6 +256,27 @@ namespace CodexPanel
             File.WriteAllText(helper, "import sys\nsys.stdin.read()\nsys.stderr.write('x'*100000)\n");
             var env = svc.CheckPythonEnv();
             Check(!env.Ready && env.Error.Length == 2048, "diagnostic error buffer not bounded");
+        }
+
+        static void ReservedSnapshotNames()
+        {
+            var svc = new CodexService();
+            Directory.CreateDirectory(svc.AccDir);
+            string original = Path.Combine(svc.AccDir, "sample.json");
+            File.WriteAllText(original, "{}");
+            string message;
+            Check(!svc.RenameSnapshot("sample", "_LAST", out message), "account renamed to hidden rollback file");
+            Check(File.Exists(original) && !File.Exists(svc.LastPath), "rename touched rollback");
+            string label;
+            File.WriteAllText(svc.AuthPath, "{\"tokens\":{\"account_id\":\"sample\",\"refresh_token\":\"fixture\"}}");
+            foreach (var reserved in new[] { "_last", "_LAST", ".", "..", "sample." })
+            {
+                Check(!svc.SaveCurrentSnapshot(reserved, out label, out message), "reserved manual label accepted");
+                Check(!string.Equals(svc.UniqueLabel(reserved), reserved, StringComparison.OrdinalIgnoreCase),
+                      "reserved generated label accepted");
+            }
+            Check(svc.SaveCurrentSnapshot("正常.标签-1", out label, out message), "valid label rejected");
+            Check(!File.Exists(svc.LastPath), "save created rollback");
         }
 
         static void HelperRoot()

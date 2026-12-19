@@ -55,6 +55,9 @@ class WindowsServiceTests(unittest.TestCase):
     def test_diagnostic_timeout_and_pipe_drain(self):
         self.run_check("diagnostics")
 
+    def test_rollback_name_is_not_an_account_label(self):
+        self.run_check("reserved")
+
     def test_helper_uses_panel_data_root(self):
         (self.work / "root_check.py").write_text(
             "import sys, os\n"
