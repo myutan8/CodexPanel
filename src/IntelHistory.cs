@@ -48,7 +48,7 @@ namespace CodexPanel
 
     internal static class IntelHistoryStore
     {
-        public const int MaxBatches = 10;
+        public const int MaxBatches = 2;
         static readonly object _writeLock = new object();
 
         public static string PathFor(CodexService svc)
@@ -108,7 +108,7 @@ namespace CodexPanel
                     string path = PathFor(svc);
                     var list = Load(svc);
                     list.Insert(0, batch);
-                    // 后台写入可能乱序完成；按批次时间倒序归并并只保留最近 10 批。
+                    // 后台写入可能乱序完成；按批次时间倒序归并并只保留最近 2 批。
                     list = list.Where(b => b != null)
                         .OrderByDescending(b => b.Time ?? "")
                         .ThenByDescending(b => b.CreatedTicks)

@@ -100,6 +100,7 @@ namespace CodexPanel
         DateTime _runStartedAt = DateTime.MinValue;
         bool _runHistorySaved;
         Task _historySaveTask;
+        bool _autoPlayedForRun;
         System.Windows.Forms.Timer _elapsedTimer;
         readonly Dictionary<string, DateTime> _rowStartedAt = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
 
@@ -1220,7 +1221,7 @@ namespace CodexPanel
             var batches = IntelHistoryStore.Load(_svc);
             if (batches == null || batches.Count == 0)
             {
-                MessageBox.Show(this, "暂无测智历史记录。\n完成一次测智（或手动停止并产生部分结果）后会自动保存最近 10 个批次。",
+                MessageBox.Show(this, "暂无测智历史记录。\n完成一次测智（或手动停止并产生部分结果）后会自动保存最近 2 个批次。",
                     "测智历史记录", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
@@ -1334,6 +1335,7 @@ namespace CodexPanel
 
         void OpenBrowserGallery()
         {
+            _autoPlayedForRun = true;
             var doneList = _records.Values.Where(r => r.Verdict != "idle" && r.Verdict != "running" && !string.IsNullOrEmpty(r.Verdict)).ToList();
             if (doneList.Count == 0)
             {
@@ -1346,6 +1348,36 @@ namespace CodexPanel
             string err;
             if (!IntelGalleryHtml.OpenInAppWindow(html, "CodexPanel-intel-gallery-", _svc.DataDir, out err))
                 MessageBox.Show(this, "打开画廊失败：" + err, "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+
+        static bool HasRenderableAnimation(IntelResultRecord rec)
+        {
+            if (rec == null) return false;
+            string p = (rec.Reply ?? "") + " " + (rec.SvgCode ?? "");
+            return p.IndexOf("<svg", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   p.IndexOf("<html", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   p.IndexOf("<!doctype", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        void MaybeAutoOpenPlayback()
+        {
+            if (_kind != "intel" || _autoPlayedForRun || IsDisposed || Disposing || _runLabels == null) return;
+            var results = new List<IntelResultRecord>();
+            foreach (var lbl in _runLabels)
+            {
+                IntelResultRecord rec;
+                if (string.IsNullOrEmpty(lbl) || !_records.TryGetValue(lbl, out rec) || rec == null) continue;
+                if (!rec.Ok || !string.Equals(rec.TestMode ?? "", "pelican", StringComparison.OrdinalIgnoreCase)) continue;
+                if (!HasRenderableAnimation(rec)) continue;
+                results.Add(rec);
+            }
+            if (results.Count == 0) return;
+            _autoPlayedForRun = true;
+            var batch = BuildGalleryBatch(results, false);
+            string html = IntelGalleryHtml.Build(new List<IntelHistoryBatch> { batch });
+            string err;
+            // 测智批次结束后自动打开动图画廊；每批只尝试一次，失败不打断结果展示。
+            try { IntelGalleryHtml.OpenInAppWindow(html, "CodexPanel-intel-autoplay-", _svc.DataDir, out err); } catch { }
         }
 
         // 仅用于自动化截图自检：注入一份高质量鹈鹕 SVG 演示样本，确保画布与预览零遮挡
@@ -1502,6 +1534,7 @@ namespace CodexPanel
                 _runConcurrency = _numConcurrency != null ? _numConcurrency.Value : 1;
                 _runStartedAt = DateTime.Now;
                 _runHistorySaved = false;
+                _autoPlayedForRun = false;
                 // 新批次只观察本次勾选的账号；重置这些账号的旧结果，避免历史批次串入上一轮数据。
                 foreach (var lbl in _runLabels)
                 {
@@ -1620,6 +1653,7 @@ namespace CodexPanel
                         _progress.SetProgress(_total, Math.Max(1, _total),
                             (_kind == "intel" ? "测智完成" : "唤醒完成") + " · 成功 " + _okCount + " / " + _total, _okCount < _total);
                     if (_onAccountsUpdated != null) _onAccountsUpdated();
+                    if (_kind == "intel") MaybeAutoOpenPlayback();
                 });
             }
         }

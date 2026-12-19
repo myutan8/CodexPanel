@@ -17,11 +17,24 @@ namespace CodexPanel
             return (json ?? "").Replace("<", "\\u003c");
         }
 
+        static string HtmlEnc(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            return s.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;").Replace("\"", "&quot;");
+        }
+
         public static string Build(IList<IntelHistoryBatch> batches)
         {
             var list = batches ?? new List<IntelHistoryBatch>();
             var js = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
-            string data = JsonEscapeForScript(js.Serialize(list));
+            var optionSb = new StringBuilder();
+            for (int i = 0; i < list.Count; i++)
+            {
+                var b = list[i];
+                int cnt = b != null && b.Results != null ? b.Results.Count : 0;
+                string txt = (b != null ? (b.Time ?? "") : "") + " · " + (b != null ? (b.ModeLabel ?? b.Mode ?? "") : "") + " · " + cnt + "项";
+                optionSb.Append("<option value=\"" + i + "\">" + HtmlEnc(txt) + "</option>");
+            }
             var sb = new StringBuilder();
             sb.AppendLine("<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>CodexPanel 测智历史 / 动画画廊</title>");
             sb.AppendLine("<style>");
@@ -37,11 +50,12 @@ namespace CodexPanel
             sb.AppendLine(".statusline{display:flex;align-items:center;gap:8px;margin-top:8px;} .status{font-size:11px;border-radius:4px;padding:2px 8px;background:#ebf8f2;color:#12856d;border:1px solid #b9e5d8;white-space:nowrap;} .status.bad{background:#fdeceb;color:#c44739;border-color:#f1c1bc;} .lat{font-size:12px;color:#35495b;font-weight:700;}");
             sb.AppendLine(".meta{font-size:11px;color:#758593;margin-top:6px;line-height:1.6;word-break:break-word;} .histfoot{margin-top:16px;color:#7d8c99;font-size:11px;} .empty{padding:30px;color:#7d8c99;text-align:center;}");
             sb.AppendLine("</style></head><body>");
-            sb.AppendLine("<header><div><h1>测智历史 / 动画画廊</h1><div class=\"sub\" id=\"summary\"></div></div><div class=\"headright\"><label for=\"batchSel\">批次</label><select id=\"batchSel\"></select></div></header>");
+            sb.AppendLine("<header><div><h1>测智历史 / 动画画廊</h1><div class=\"sub\" id=\"summary\"></div></div><div class=\"headright\"><label for=\"batchSel\">批次</label><select id=\"batchSel\">" + optionSb.ToString() + "</select></div></header>");
             sb.AppendLine("<div class=\"chips\" id=\"chips\"></div><div id=\"grid\" class=\"grid\"></div><div class=\"histfoot\">动画在隔离的 iframe 中运行（仅允许内联脚本/样式，禁止网络访问）；只读历史记录。</div>");
-            sb.AppendLine("<script id=\"history-data\" type=\"application/json\">" + data + "</script>");
+            for (int bi = 0; bi < list.Count; bi++)
+                sb.AppendLine("<script class=\"batch-data\" type=\"application/json\" data-index=\"" + bi + "\">" + JsonEscapeForScript(js.Serialize(list[bi])) + "</script>");
             sb.AppendLine("<script>");
-            sb.AppendLine("var BATCHES = [];");
+            sb.AppendLine("function loadBatch(idx){var nodes=document.getElementsByClassName('batch-data');if(idx<0||idx>=nodes.length)return null;try{return JSON.parse(nodes[idx].textContent)||null;}catch(e){return null;}}");
             sb.AppendLine("function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;');}");
             sb.AppendLine("function modeText(m){var k=String(m||'').toLowerCase();if(k==='pelican')return '鹈鹕骑车 2D 动画';if(k==='logic')return '逻辑推理盲测';if(k==='custom')return '自定义 Prompt';if(k==='fingerprint')return '模型指纹检测';if(k==='pow')return '无损 PoW 测智';return m||'账号测智';}");
             sb.AppendLine("var CSP=\"<meta http-equiv=\\\"Content-Security-Policy\\\" content=\\\"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline' 'unsafe-eval'; img-src data: blob:; media-src data: blob:; font-src data:;\\\">\";");
@@ -49,8 +63,8 @@ namespace CodexPanel
             sb.AppendLine("function previewDoc(r){var rep=String(r.Reply||'');var hasHtml=/<html[\\s>]/i.test(rep)||/<!doctype/i.test(rep);var hasSvg=/<svg[\\s>]/i.test(rep);if(hasHtml||hasSvg){var doc=rep;if(!hasHtml){doc='<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#eaf6fb}svg{width:100%;height:100%;display:block}</style></head><body>'+rep+'</body></html>';}return withCsp(doc);}if(r.SvgCode){return withCsp('<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#eaf6fb}svg{width:100%;height:100%;display:block}</style></head><body>'+r.SvgCode+'</body></html>');}return '';}");
             sb.AppendLine("function textSummary(r){var m=String(r.TestMode||'').toLowerCase();if(!r.Ok)return (r.Detail||r.Reply||'未返回详细错误');if(m==='logic'){var t='逻辑结论：'+(r.LogicPassed==null?'—':(r.LogicPassed?'通过':'未通过'));if(r.LogicAnswer)t+='\\n答案：'+r.LogicAnswer;if(r.Detail)t+='\\n'+r.Detail;return t;}if(m==='fingerprint'){return (r.Model?'预测模型：'+r.Model+'\\n':'')+(r.Detail||r.Reply||'');}if(m==='pow'){return 'PoW：'+(r.PowLabel||'—')+(r.Detail?'\\n'+r.Detail:'');}return r.Reply||r.Detail||'';}");
             sb.AppendLine("function makeCard(r){var d=document.createElement('div');d.className='card'+(r.Ok?'':' fail');var mode=String(r.TestMode||'').toLowerCase();var head=document.createElement('div');head.className='chead';head.innerHTML='<span class=\"name\">'+esc(r.Label)+'</span><span class=\"modebadge\">'+esc(modeText(mode))+'</span><span class=\"plan '+esc(String(r.Plan||'').toUpperCase())+'\">'+esc(r.Plan||'—')+'</span>';d.appendChild(head);var doc=previewDoc(r);if(doc){var box=document.createElement('div');box.className='thumb';var f=document.createElement('iframe');f.className='anim';f.setAttribute('sandbox','allow-scripts');f.setAttribute('title',String(r.Label||'')+' animation');f.srcdoc=doc;box.appendChild(f);d.appendChild(box);}else{var box=document.createElement('div');box.className='thumb textbox'+(r.Ok?'':' fail');var title=document.createElement('div');title.className='big'+(r.Ok?' ok':'');title.textContent=r.VerdictLabel||(r.Ok?'已完成':'失败');box.appendChild(title);var sn=document.createElement('div');sn.className='snippet';var txt=textSummary(r);if(txt.length>1500)txt=txt.slice(0,1500)+'…';sn.textContent=txt;box.appendChild(sn);d.appendChild(box);}var line=document.createElement('div');line.className='statusline';line.innerHTML='<span class=\"status'+(r.Ok?'':' bad')+'\">'+(r.Ok?'已完成':'失败')+'</span><span class=\"lat\">'+(Number(r.LatencyMs||0)/1000).toFixed(1)+'s</span>';d.appendChild(line);var parts=[];if(r.Model)parts.push('模型 '+esc(r.Model));if(r.ReasoningTokens>0||r.OutputTokens>0)parts.push('推理 '+(r.ReasoningTokens||0)+' / 输出 '+(r.OutputTokens||0)+' Token');if(r.PowLabel&&r.PowLabel!=='—')parts.push('PoW '+esc(r.PowLabel));if(r.VerdictLabel&&r.Ok)parts.push(esc(r.VerdictLabel));var meta=document.createElement('div');meta.className='meta';meta.innerHTML=parts.length?parts.join(' · '):'—';d.appendChild(meta);return d;}");
-            sb.AppendLine("function renderBatch(idx){var b=BATCHES[idx];if(!b)return;var rs=b.Results||[];var ok=0;for(var i=0;i<rs.length;i++)if(rs[i]&&rs[i].Ok)ok++;var fail=rs.length-ok;document.getElementById('summary').textContent=(b.Time||'')+' · '+(b.ModeLabel||modeText(b.Mode))+(b.Model?' · 模型 '+b.Model:'')+(b.Effort?' · 档位 '+b.Effort:'')+' · 共 '+rs.length+' 个账号 · 成功 '+ok+' / 失败 '+fail;var chips=document.getElementById('chips');chips.innerHTML='<span class=\"chip\">全部 '+rs.length+'</span><span class=\"chip\">成功 '+ok+'</span><span class=\"chip\">失败 '+fail+'</span><span class=\"chip\">含动画 '+rs.filter(function(r){return r&&previewDoc(r);}).length+'</span>';var grid=document.getElementById('grid');grid.innerHTML='';grid.className=rs.length===1?'grid single':'grid';for(var j=0;j<rs.length;j++){if(rs[j])grid.appendChild(makeCard(rs[j]));}}");
-            sb.AppendLine("try{BATCHES=JSON.parse(document.getElementById('history-data').textContent)||[];}catch(e){BATCHES=[];}var sel=document.getElementById('batchSel');for(var i=0;i<BATCHES.length;i++){var o=document.createElement('option');o.value=i;var b=BATCHES[i];o.textContent=(b.Time||'')+' · '+(b.ModeLabel||modeText(b.Mode))+' · '+(b.Results?b.Results.length:0)+'项';sel.appendChild(o);}sel.onchange=function(){renderBatch(Number(sel.value)||0);};if(BATCHES.length)renderBatch(0);else document.getElementById('grid').innerHTML='<div class=\"empty\">暂无历史记录</div>';");
+            sb.AppendLine("function renderBatch(idx){var b=loadBatch(idx);if(!b)return;var rs=b.Results||[];var ok=0;for(var i=0;i<rs.length;i++)if(rs[i]&&rs[i].Ok)ok++;var fail=rs.length-ok;document.getElementById('summary').textContent=(b.Time||'')+' · '+(b.ModeLabel||modeText(b.Mode))+(b.Model?' · 模型 '+b.Model:'')+(b.Effort?' · 档位 '+b.Effort:'')+' · 共 '+rs.length+' 个账号 · 成功 '+ok+' / 失败 '+fail;var chips=document.getElementById('chips');chips.innerHTML='<span class=\"chip\">全部 '+rs.length+'</span><span class=\"chip\">成功 '+ok+'</span><span class=\"chip\">失败 '+fail+'</span><span class=\"chip\">含动画 '+rs.filter(function(r){return r&&previewDoc(r);}).length+'</span>';var grid=document.getElementById('grid');grid.innerHTML='';grid.className=rs.length===1?'grid single':'grid';for(var j=0;j<rs.length;j++){if(rs[j])grid.appendChild(makeCard(rs[j]));}}");
+            sb.AppendLine("var sel=document.getElementById('batchSel');sel.onchange=function(){renderBatch(Number(sel.value)||0);};var batchCount=document.getElementsByClassName('batch-data').length;if(batchCount)renderBatch(0);else document.getElementById('grid').innerHTML='<div class=\"empty\">暂无历史记录</div>';");
             sb.AppendLine("</script></body></html>");
             return sb.ToString();
         }
