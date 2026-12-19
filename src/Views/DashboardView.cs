@@ -2325,22 +2325,9 @@ namespace CodexPanel
             var toast = _toast;
             ThreadPool.QueueUserWorkItem(delegate
             {
-                int okFull = 0, okAt = 0, dup = 0, bad = 0;
-                var rts = new List<string>();
-                var pwds = new List<LoginAccount>();
-                foreach (var f in files)
-                {
-                    try
-                    {
-                        string text = File.ReadAllText(f, Encoding.UTF8);
-                        svc.ImportUniversalText(text, Path.GetFileNameWithoutExtension(f),
-                            ref okFull, ref okAt, ref dup, ref bad, rts, pwds);
-                    }
-                    catch { bad++; }
-                }
-                string msg = "拖拽导入：完整 +" + okFull + "，仅AT +" + okAt + "，重复 " + dup +
-                    (rts.Count + pwds.Count > 0 ? "（含需联网项目请使用导入窗口）" : "");
-                Color color = (okFull + okAt) > 0 ? Theme.Emerald : Theme.Amber;
+                bool imported;
+                string msg = ImportDroppedFiles(svc, files, out imported);
+                Color color = imported ? Theme.Emerald : Theme.Amber;
                 try
                 {
                     BeginInvoke(new Action(delegate
@@ -2351,6 +2338,31 @@ namespace CodexPanel
                 }
                 catch { }
             });
+        }
+
+        internal static string ImportDroppedFiles(CodexService svc, IEnumerable<string> files, out bool imported)
+        {
+            int okFull = 0, okAt = 0, dup = 0, bad = 0, deferred = 0;
+            var rts = new List<string>();
+            var pwds = new List<LoginAccount>();
+            foreach (var f in files)
+            {
+                try
+                {
+                    string text = File.ReadAllText(f, Encoding.UTF8);
+                    svc.ImportUniversalText(text, Path.GetFileNameWithoutExtension(f),
+                        ref okFull, ref okAt, ref dup, ref bad, rts, pwds);
+                }
+                catch { bad++; }
+                // 拖拽入口仅提示需要联网的项目数，处理下一个文件前释放本次解析出的引用。
+                deferred += rts.Count + pwds.Count;
+                rts.Clear();
+                pwds.Clear();
+            }
+            imported = okFull + okAt > 0;
+            return "拖拽导入：完整 +" + okFull + "，仅AT +" + okAt + "，重复 " + dup +
+                (bad > 0 ? "，失败 " + bad : "") +
+                (deferred > 0 ? "（另有 " + deferred + " 项需联网，请使用导入窗口）" : "");
         }
 
         void ExportOfficialFolder(List<AccountSnapshot> targets)

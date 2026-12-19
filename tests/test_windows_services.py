@@ -98,6 +98,9 @@ class WindowsServiceTests(unittest.TestCase):
     def test_trash_summary_count_tracks_details_and_bad_input(self):
         self.run_check("trash-count")
 
+    def test_drop_summary_counts_failures_and_deferred_items(self):
+        self.run_check("drag-summary")
+
     def test_helper_uses_panel_data_root(self):
         (self.work / "root_check.py").write_text(
             "import sys, os\n"

@@ -51,6 +51,7 @@ namespace CodexPanel
                 case "totp-cell": TotpCell(); break;
                 case "snapshot-index": SnapshotIndex(); break;
                 case "trash-count": TrashCount(); break;
+                case "drag-summary": DragSummary(); break;
                 default: throw new ArgumentException("Unknown test");
             }
         }
@@ -596,6 +597,19 @@ namespace CodexPanel
                 if (json.Contains("snapshot")) Check(count == 2, "mixed trash");
                 Check(File.ReadAllText(svc.TrashManifestPath) == json, "summary changed the manifest");
             }
+        }
+
+        static void DragSummary()
+        {
+            var svc = new CodexService();
+            string file = Path.Combine(Environment.CurrentDirectory, "drop-fixture.txt");
+            File.WriteAllText(file, "rt_simulated\n# comment\nunrecognized\n");
+            bool imported;
+            string msg = DashboardView.ImportDroppedFiles(svc, new[] { file, file + ".missing", file }, out imported);
+            Check(!imported && msg.Contains("失败 3") && msg.Contains("2 项需联网"), "drop outcome missing");
+            Check(!msg.Contains("simulated") && !msg.Contains("drop-fixture") && !msg.Contains("unrecognized"),
+                "drop summary must not copy private data");
+            Check(Directory.GetFiles(svc.AccDir).Length == 0, "deferred data should not create a snapshot");
         }
 
         static void HelperRoot()
