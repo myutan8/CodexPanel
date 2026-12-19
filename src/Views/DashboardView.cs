@@ -446,7 +446,7 @@ namespace CodexPanel
 
         // ────────────────────────────── 数据刷新 ──────────────────────────────
 
-        public void RefreshData()
+        public void RefreshData(bool syncSession = true)
         {
             AuthInfo curAuth;
             var snaps = _svc.LoadSnapshots(out curAuth);
@@ -455,7 +455,7 @@ namespace CodexPanel
 
             string curId = curAuth != null ? curAuth.IdentityKey : null;
             // 官方客户端正在运行时，先把其当前会话里最新的本地用量事件同步给激活账号（纯本地读取，零网络请求）。
-            try { _svc.SyncActiveQuotaFromClientSession(); } catch { }
+            if (syncSession) _svc.SyncActiveQuotaFromClientSession();
             _lastQuota = _svc.LoadQuota(curId);
             var validLabels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var a in _allAccounts)

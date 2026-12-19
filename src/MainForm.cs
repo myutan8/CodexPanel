@@ -693,7 +693,8 @@ namespace CodexPanel
             {
                 if (_svc.SyncActiveQuotaFromClientSession())
                 {
-                    try { _dashView.RefreshData(); } catch { }
+                    // 本轮已读过会话目录，刷新列表时直接用刚更新的额度缓存。
+                    _dashView.RefreshData(syncSession: false);
                 }
             }
             catch { }
