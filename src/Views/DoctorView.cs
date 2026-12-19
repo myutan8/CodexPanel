@@ -21,6 +21,9 @@ namespace CodexPanel
         AntiBanReport _report;
         List<DoctorItem> _items = new List<DoctorItem>();
         PythonEnvInfo _pyEnv;
+        int _pythonCheckVersion;
+        List<AccountSnapshot> _pendingSnapshots;
+        public event Action WarningCountChanged;
 
         public int WarningCount
         {
@@ -120,12 +123,13 @@ namespace CodexPanel
                 if (quota == null) quota = _svc.LoadQuota(cur != null ? cur.IdentityKey : null);
             }
             _report = cachedReport ?? _svc.EvaluateAntiBan(snaps, quota);
-            _items = _svc.RunDoctorChecks(_pyEnv, snaps, null);
-            RenderCards();
+            if (checkPython || _pendingSnapshots != null) _pendingSnapshots = snaps;
+            UpdateChecks(snaps);
             _heroPanel.Invalidate();
 
             if (checkPython)
             {
+                int version = ++_pythonCheckVersion;
                 ThreadPool.QueueUserWorkItem(delegate
                 {
                     var env = _svc.CheckPythonEnv();
@@ -134,14 +138,25 @@ namespace CodexPanel
                     {
                         BeginInvoke(new Action(delegate
                         {
+                            if (IsDisposed || Disposing || version != _pythonCheckVersion) return;
+                            // 等待 Python 时可能有新的本地刷新，使用最近一次的快照。
+                            var latest = _pendingSnapshots;
+                            _pendingSnapshots = null;
                             _pyEnv = env;
-                            _items = _svc.RunDoctorChecks(_pyEnv, snaps, null);
-                            RenderCards();
+                            UpdateChecks(latest);
                         }));
                     }
                     catch { }
                 });
             }
+        }
+
+        void UpdateChecks(List<AccountSnapshot> snaps)
+        {
+            int oldWarnings = WarningCount;
+            _items = _svc.RunDoctorChecks(_pyEnv, snaps, null);
+            RenderCards();
+            if (WarningCount != oldWarnings && WarningCountChanged != null) WarningCountChanged();
         }
 
         public void OnThemeChanged()

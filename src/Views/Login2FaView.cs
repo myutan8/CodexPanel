@@ -618,6 +618,7 @@ namespace CodexPanel
 
         string _envText = "检测 Python 助手…";
         int _envState; // 0=checking, 1=ready, 2=warn
+        int _envCheckVersion;
 
         void RefreshEnvBadgeTheme()
         {
@@ -638,6 +639,7 @@ namespace CodexPanel
 
         public void CheckPythonEnvAsync()
         {
+            int version = ++_envCheckVersion;
             _envState = 0;
             _envText = "正在检测 Python 助手…";
             RefreshEnvBadgeTheme();
@@ -646,6 +648,7 @@ namespace CodexPanel
                 var env = _svc.CheckPythonEnv();
                 Ui(delegate
                 {
+                    if (IsDisposed || Disposing || version != _envCheckVersion) return;
                     if (env.Ready)
                     {
                         _envState = 1;

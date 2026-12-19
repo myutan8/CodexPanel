@@ -210,6 +210,7 @@ namespace CodexPanel
             _instView = new InstancesView(_svc, ShowToast, RefreshAll);
             _trashView = new TrashView(_svc, ShowToast, RefreshAll);
             _doctorView = new DoctorView(_svc, ShowToast, RefreshAll);
+            _doctorView.WarningCountChanged += UpdateNavBadges;
             _settingsView = new SettingsView(_svc, ShowToast, OnSettingsChanged);
 
             _contentHost.Controls.AddRange(new Control[] { _dashView, _loginView, _instView, _trashView, _doctorView, _settingsView });
