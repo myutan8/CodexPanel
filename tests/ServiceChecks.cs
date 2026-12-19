@@ -38,6 +38,7 @@ namespace CodexPanel
                 case "diagnostics": DiagnosticDeadline(); break;
                 case "reserved": ReservedSnapshotNames(); break;
                 case "save-import": ImportWriteFailure(); break;
+                case "callback": CallbackState(); break;
                 default: throw new ArgumentException("Unknown test");
             }
         }
@@ -297,6 +298,32 @@ namespace CodexPanel
                   out label, out id, out error) && File.Exists(dest), "retry did not write");
             Check(!svc.SaveImportedTokens("sample", "", "synthetic", "", "case", "", "", false,
                   out label, out id, out error) && error == "duplicate", "duplicate behavior changed");
+        }
+
+        static void CallbackState()
+        {
+            using (var session = new OAuthSession())
+            {
+                string query = "?code=sample&state=" + session.State;
+                string url = OAuthSession.RedirectUri + query;
+                string code, error;
+                Check(session.TryReadCallback(query, out code, out error) && code == "sample" && error == "",
+                      "matching callback was rejected");
+                Check(!session.TryReadCallback("?error=cancelled&state=old", out code, out error) && error == "",
+                      "stale error accepted");
+                Check(session.TryReadCallback("?error=cancelled&state=" + session.State, out code, out error) &&
+                      code == "" && error == "cancelled", "missing error description fallback");
+                Check(session.ExtractCodeFromManualInput(url) == "sample" &&
+                      session.ExtractCodeFromManualInput(query.Substring(1)) == "sample", "manual callback rejected");
+                foreach (string invalid in new[] { url + "&state=old", url + "&code=other", url + "&error=cancelled",
+                           url + "&error=", OAuthSession.RedirectUri + "?code=sample",
+                           "https://example.invalid/" + query, "code=sample&state=old", "code=sample&%73tate=old",
+                           "error=access_denied" })
+                    Check(session.ExtractCodeFromManualInput(invalid) == "", "invalid manual callback accepted");
+                Check(session.ExtractCodeFromManualInput("code=sample") == "sample" &&
+                      session.ExtractCodeFromManualInput("bare-code-example") == "bare-code-example",
+                      "standalone code compatibility");
+            }
         }
 
         static void HelperRoot()

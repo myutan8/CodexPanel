@@ -923,10 +923,17 @@ namespace CodexPanel
         void EnsureOAuthSession()
         {
             if (_oauth != null) return;
-            _oauth = new OAuthSession();
-            bool listening = _oauth.StartListener(
-                delegate(string code) { Ui(delegate { HandleOAuthCode(code); }); },
-                delegate(string err) { Ui(delegate { _lblOAuthState.ForeColor = Theme.Amber; _lblOAuthState.Text = err; AppendLog(err); }); });
+            var session = new OAuthSession();
+            _oauth = session;
+            bool listening = session.StartListener(
+                delegate(string code) { Ui(delegate { if (_oauth == session) HandleOAuthCode(code); }); },
+                delegate(string err) { Ui(delegate
+                {
+                    if (_oauth != session) return;
+                    _lblOAuthState.ForeColor = Theme.Amber;
+                    _lblOAuthState.Text = err;
+                    AppendLog(err);
+                }); });
             if (listening)
             {
                 _lblOAuthState.ForeColor = Theme.Sky;
@@ -964,8 +971,8 @@ namespace CodexPanel
         void SubmitManualOAuthCallback()
         {
             if (_oauth == null) { AppendLog("请先点击「OAuth 授权」或「复制授权链接」生成本次授权会话"); return; }
-            string code = OAuthSession.ExtractCodeFromManualInput(_txtManualCallback.Text);
-            if (string.IsNullOrEmpty(code)) { AppendLog("未在输入中找到 code= 参数，请粘贴完整回调 URL"); return; }
+            string code = _oauth.ExtractCodeFromManualInput(_txtManualCallback.Text);
+            if (string.IsNullOrEmpty(code)) { AppendLog("未找到授权码或授权会话不匹配，请粘贴本次授权的完整回调 URL"); return; }
             HandleOAuthCode(code);
         }
 

@@ -79,13 +79,11 @@ namespace CodexPanel
                         while (!_disposed && _listener != null && _listener.IsListening)
                         {
                             var ctx = _listener.GetContext();
-                            string rawUrl = ctx.Request.RawUrl ?? "";
-                            string code = ExtractQueryParam(rawUrl, "code");
-                            string err = ExtractQueryParam(rawUrl, "error");
-                            string errDesc = ExtractQueryParam(rawUrl, "error_description");
-                            string state = ExtractQueryParam(rawUrl, "state");
-
-                            bool ok = !string.IsNullOrEmpty(code) && string.IsNullOrEmpty(err);
+                            string code, error;
+                            bool matched = TryReadCallback(ctx.Request.Url.Query, out code, out error);
+                            bool ok = matched && !string.IsNullOrEmpty(code);
+                            string failure = !matched ? "授权会话不匹配，已忽略此次回调"
+                                : (!string.IsNullOrEmpty(error) ? error : "未收到授权码");
                             string bgHex = Theme.IsLight ? "#f6f8fb" : "#0b0e14";
                             string cardHex = Theme.IsLight ? "#ffffff" : "#141923";
                             string txtHex = Theme.IsLight ? "#0f172a" : "#f1f5f9";
@@ -100,7 +98,7 @@ namespace CodexPanel
                                   "<style>body{background:" + bgHex + ";color:" + txtHex + ";font-family:'Microsoft YaHei UI',sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;}" +
                                   ".card{background:" + cardHex + ";border:1px solid #ef4444;border-radius:14px;padding:32px 40px;text-align:center;max-width:440px;box-shadow:0 8px 30px rgba(0,0,0,0.08);}</style></head>" +
                                   "<body><div class='card'><h2 style='color:#ef4444;margin:0 0 10px'>授权未完成</h2><p style='color:" + subHex + "'>" +
-                                  WebUtility.HtmlEncode(errDesc ?? err ?? "未收到授权码") + "</p></div></body></html>";
+                                  WebUtility.HtmlEncode(failure) + "</p></div></body></html>";
 
                             try
                             {
@@ -109,27 +107,27 @@ namespace CodexPanel
                                 ctx.Response.ContentLength64 = buf.Length;
                                 ctx.Response.OutputStream.Write(buf, 0, buf.Length);
                             }
+                            catch (HttpListenerException) { /* 浏览器已关闭，仍需处理收到的回调。 */ }
+                            catch (IOException) { }
                             finally
                             {
                                 try { ctx.Response.OutputStream.Close(); } catch { }
                                 try { ctx.Response.Close(); } catch { }
                             }
 
+                            if (!matched)
+                            {
+                                if (onError != null) onError(failure);
+                                continue;
+                            }
                             if (ok)
                             {
-                                if (!string.IsNullOrEmpty(State) && state != State)
-                                {
-                                    if (onError != null) onError("OAuth state 校验不匹配，已忽略此次回调");
-                                }
-                                else
-                                {
-                                    if (onCode != null) onCode(code);
-                                    break;
-                                }
+                                if (onCode != null) onCode(code);
+                                break;
                             }
-                            else if (!string.IsNullOrEmpty(err))
+                            else if (!string.IsNullOrEmpty(error))
                             {
-                                if (onError != null) onError("OpenAI 返回授权错误：" + (errDesc ?? err));
+                                if (onError != null) onError("OpenAI 返回授权错误：" + failure);
                                 break;
                             }
                         }
@@ -138,45 +136,63 @@ namespace CodexPanel
                     {
                         if (!_disposed && onError != null) onError("回调监听结束：" + ex.Message);
                     }
+                    finally { CloseListener(); }
                 }) { IsBackground = true };
                 _listenThread.Start();
                 return true;
             }
             catch (Exception ex)
             {
-                ListenerRunning = false;
+                CloseListener();
                 ListenerError = ex.Message;
                 return false;
             }
         }
 
-        public static string ExtractQueryParam(string urlOrQuery, string key)
+        internal bool TryReadCallback(string query, out string code, out string error, bool allowCodeOnly = false)
         {
-            if (string.IsNullOrEmpty(urlOrQuery)) return "";
-            int q = urlOrQuery.IndexOf('?');
-            string qs = q >= 0 ? urlOrQuery.Substring(q + 1) : urlOrQuery;
-            int hash = qs.IndexOf('#');
-            if (hash >= 0) qs = qs.Substring(0, hash);
-            foreach (var part in qs.Split('&'))
+            code = error = "";
+            if (string.IsNullOrEmpty(query)) return false;
+            var fields = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var part in query.TrimStart('?').Split('&'))
             {
                 int eq = part.IndexOf('=');
-                if (eq <= 0) continue;
-                string k = Uri.UnescapeDataString(part.Substring(0, eq));
-                if (string.Equals(k, key, StringComparison.OrdinalIgnoreCase))
-                    return Uri.UnescapeDataString(part.Substring(eq + 1).Replace('+', ' '));
+                string key = Uri.UnescapeDataString(eq < 0 ? part : part.Substring(0, eq));
+                if (fields.ContainsKey(key)) return false;
+                fields[key] = eq < 0 ? "" : Uri.UnescapeDataString(part.Substring(eq + 1).Replace('+', ' '));
             }
-            return "";
+            string state, value, description;
+            if (!(allowCodeOnly && fields.Count == 1 && fields.ContainsKey("code")) &&
+                (!fields.TryGetValue("state", out state) || !string.Equals(state, State, StringComparison.Ordinal)))
+                return false;
+            if (fields.TryGetValue("error", out value))
+            {
+                if (string.IsNullOrWhiteSpace(value)) return false;
+                error = fields.TryGetValue("error_description", out description) && !string.IsNullOrWhiteSpace(description)
+                    ? description : value;
+            }
+            else if (fields.TryGetValue("code", out value)) code = value.Trim();
+            return true;
         }
 
-        public static string ExtractCodeFromManualInput(string input)
+        public string ExtractCodeFromManualInput(string input)
         {
             string raw = (input ?? "").Trim();
             if (raw.Length == 0) return "";
-            if (raw.IndexOf("code=", StringComparison.OrdinalIgnoreCase) >= 0)
-                return ExtractQueryParam(raw, "code");
-            if (raw.IndexOf("://", StringComparison.Ordinal) < 0 && raw.Length >= 16)
-                return raw;
-            return "";
+            string code, error;
+            if (raw.Contains("://"))
+            {
+                Uri uri;
+                if (!Uri.TryCreate(raw, UriKind.Absolute, out uri) ||
+                    uri.GetLeftPart(UriPartial.Path).TrimEnd('/') != RedirectUri) return "";
+                return TryReadCallback(uri.Query, out code, out error) ? code : "";
+            }
+            // 继续支持单独的授权码或 code=...，多字段回调必须匹配本次会话。
+            int q = raw.IndexOf('?');
+            if (q >= 0 || raw.Contains("&") || raw.StartsWith("code=", StringComparison.OrdinalIgnoreCase) ||
+                raw.StartsWith("state=", StringComparison.OrdinalIgnoreCase) || raw.StartsWith("error=", StringComparison.OrdinalIgnoreCase))
+                return TryReadCallback(raw.Substring(q + 1), out code, out error, q <= 0) ? code : "";
+            return raw.Length >= 16 ? raw : "";
         }
 
         // 启动无痕浏览器（自动优先 Edge InPrivate / Chrome Incognito / Brave Incognito，防多号 Cookie 串号风控）
@@ -423,11 +439,17 @@ namespace CodexPanel
             return proxy;
         }
 
+        void CloseListener()
+        {
+            ListenerRunning = false;
+            var listener = Interlocked.Exchange(ref _listener, null);
+            if (listener != null) { try { listener.Close(); } catch { } }
+        }
+
         public void Dispose()
         {
             _disposed = true;
-            try { if (_listener != null) { _listener.Stop(); _listener.Close(); } } catch { }
-            _listener = null;
+            CloseListener();
         }
     }
 }

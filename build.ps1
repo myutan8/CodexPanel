@@ -188,7 +188,7 @@ try {
     Copy-PanelInputs $srcPkg $sharedFiles
     foreach ($rf in @('.gitignore', 'app.ico', 'build.ps1', 'CHANGELOG.md', 'install.ps1', 'setup.cmd', 'Setup.cs', 'Uninstall.cs', 'uninstall.ps1',
                       'tests\test_helper_extensions.py', 'tests\test_quick_health.py',
-                      'tests\test_windows_services.py', 'tests\ServiceChecks.cs')) {
+                      'tests\test_windows_services.py', 'tests\ServiceChecks.cs', 'tests\test_callback.py')) {
         if (Test-Path -LiteralPath (Join-Path $root $rf) -PathType Leaf) { Copy-PanelInputs $srcPkg @($rf) }
     }
     # 只复制本次实际参与编译的源码，不读取父目录的 tests 或本地调试文件。

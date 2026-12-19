@@ -12,6 +12,7 @@ Human-in-the-loop boundary:
 from __future__ import annotations
 
 import base64
+from html import escape
 import http.server
 import json
 import os
@@ -303,6 +304,24 @@ class _OAuthCallbackCatcher:
         self._server: Optional[_ReusableHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
 
+    def _matches_state(self, query: dict) -> bool:
+        return bool(self.expected_state) and query.get("state") == [self.expected_state]
+
+    def code_from_redirect(self, url: str) -> str:
+        """The browser fallback must enforce the same session check as the listener."""
+        try:
+            parsed = urllib.parse.urlsplit(url)
+        except ValueError:
+            return ""
+        if (parsed.scheme != "http" or parsed.netloc.lower() != f"localhost:{CODEX_CALLBACK_PORT}"
+                or parsed.path != CODEX_CALLBACK_PATH):
+            return ""
+        query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+        codes = query.get("code", [])
+        if not self._matches_state(query) or query.get("error") or len(codes) != 1:
+            return ""
+        return codes[0].strip()
+
     def start(self) -> None:
         parent = self
 
@@ -316,22 +335,22 @@ class _OAuthCallbackCatcher:
                     self.send_response(404)
                     self.end_headers()
                     return
-                qs = urllib.parse.parse_qs(parsed.query)
+                qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
                 err = (qs.get("error") or [""])[0].strip()
                 err_desc = (qs.get("error_description") or [""])[0].strip()
                 code = (qs.get("code") or [""])[0].strip()
-                st = (qs.get("state") or [""])[0].strip()
+                matched = parent._matches_state(qs)
 
-                if err:
+                if matched and err:
                     parent.error = f"{err}: {err_desc}".strip(": ")
                     html = (
                         "<!doctype html><html><meta charset='utf-8'><body style='background:#0f172a;color:#f87171;"
                         "font-family:Segoe UI,Microsoft YaHei UI,sans-serif;display:flex;height:100vh;align-items:center;"
                         "justify-content:center;margin:0'><div style='text-align:center'><h2>授权未完成</h2>"
-                        f"<p>{parent.error}</p></div></body></html>"
+                        f"<p>{escape(parent.error)}</p></div></body></html>"
                     )
                     parent.done_event.set()
-                elif code and (not parent.expected_state or st == parent.expected_state):
+                elif matched and code and len(qs["code"]) == 1 and "error" not in qs:
                     parent.code = code
                     html = (
                         "<!doctype html><html><meta charset='utf-8'><body style='background:#0f172a;color:#34d399;"
@@ -980,12 +999,11 @@ def run_browser_oauth_single(
             errors = info.get("errors") or []
 
             # 如果页面已经跳到了 localhost:1455/auth/callback，从 URL 兜底直接提取 code
-            if f"localhost:{CODEX_CALLBACK_PORT}{CODEX_CALLBACK_PATH}" in low_url:
-                qs = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
-                if qs.get("code"):
-                    catcher.code = qs["code"][0].strip()
-                    catcher.done_event.set()
-                    break
+            redirect_code = catcher.code_from_redirect(url)
+            if redirect_code:
+                catcher.code = redirect_code
+                catcher.done_event.set()
+                break
 
             # 1) 遇到 Cloudflare / 人机验证 / 手机验证：严格交由用户手动处理，绝不绕过
             if info.get("humanChallenge") or info.get("phoneChallenge"):
