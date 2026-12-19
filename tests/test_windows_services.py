@@ -37,6 +37,9 @@ class WindowsServiceTests(unittest.TestCase):
             env.pop("CODEXPANEL_DATA_DIR", None)
             subprocess.run([str(self.runner), name], cwd=root, env=env, check=True, timeout=30)
 
+    def test_replace_failure_preserves_destination(self):
+        self.run_check("atomic")
+
     def test_helper_uses_panel_data_root(self):
         (self.work / "root_check.py").write_text(
             "import sys, os\n"

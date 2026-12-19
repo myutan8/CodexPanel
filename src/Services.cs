@@ -423,26 +423,45 @@ namespace CodexPanel
 
         public void AtomicWriteText(string dest, string content)
         {
-            string dir = Path.GetDirectoryName(dest);
-            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
-            string tmp = dest + ".tmp-" + Guid.NewGuid().ToString("N");
-            File.WriteAllText(tmp, content ?? "", new UTF8Encoding(false));
-            ReplaceWithRetry(tmp, dest);
+            WriteViaTemp(dest, tmp => File.WriteAllText(tmp, content ?? "", new UTF8Encoding(false)));
         }
 
         public void AtomicCopy(string source, string dest)
         {
+            WriteViaTemp(dest, tmp => File.Copy(source, tmp, false));
+        }
+
+        static void WriteViaTemp(string dest, Action<string> write)
+        {
             string dir = Path.GetDirectoryName(dest);
             if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
             string tmp = dest + ".tmp-" + Guid.NewGuid().ToString("N");
-            File.Copy(source, tmp, true);
-            ReplaceWithRetry(tmp, dest);
+            try
+            {
+                write(tmp);
+                ReplaceWithRetry(tmp, dest);
+            }
+            catch
+            {
+                DeleteStagedFile(tmp);
+                throw;
+            }
+        }
+
+        static void DeleteStagedFile(string path)
+        {
+            // File.Copy 会继承源文件的只读属性。只清理本次创建且不再需要的文件。
+            try { File.Delete(path); }
+            catch (UnauthorizedAccessException)
+            {
+                try { File.SetAttributes(path, FileAttributes.Normal); File.Delete(path); } catch { }
+            }
+            catch (IOException) { }
         }
 
         static void ReplaceWithRetry(string tmp, string dest)
         {
             string bak = dest + ".bak-" + Guid.NewGuid().ToString("N");
-            Exception lastEx = null;
             for (int attempt = 0; attempt < 3; attempt++)
             {
                 try
@@ -450,7 +469,7 @@ namespace CodexPanel
                     if (File.Exists(dest))
                     {
                         File.Replace(tmp, dest, bak, true);
-                        try { if (File.Exists(bak)) File.Delete(bak); } catch { }
+                        DeleteStagedFile(bak);
                     }
                     else
                     {
@@ -458,34 +477,31 @@ namespace CodexPanel
                     }
                     return;
                 }
-                catch (Exception ex)
+                catch (IOException)
                 {
-                    lastEx = ex;
-                    Thread.Sleep(60 * (attempt + 1));
+                    if (attempt < 2) Thread.Sleep(60 * (attempt + 1));
                 }
             }
-            // 加固兜底：绝不做覆盖式 File.Copy(dest, overwrite=true)。先备份旧文件，再
-            // 删除旧文件并把临时文件移入；失败立即从备份恢复，避免半写/损坏 auth.json。
+            // 仅在成功备份后移除原件。恢复时不覆盖并发写入，恢复失败则保留备份。
+            bool backedUp = false, removed = false;
             try
             {
-                if (File.Exists(dest)) File.Copy(dest, bak, true);
-                if (File.Exists(dest)) File.Delete(dest);
+                if (File.Exists(dest))
+                {
+                    File.Copy(dest, bak, false);
+                    backedUp = true;
+                    File.Delete(dest);
+                    removed = true;
+                }
                 File.Move(tmp, dest);
-                try { if (File.Exists(bak)) File.Delete(bak); } catch { }
-                return;
             }
             catch
             {
-                try
-                {
-                    if (File.Exists(dest)) File.Delete(dest);
-                    if (File.Exists(bak)) File.Copy(bak, dest, true);
-                }
-                catch { }
-                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
-                try { if (File.Exists(bak)) File.Delete(bak); } catch { }
-                throw lastEx;
+                if (removed) { try { File.Move(bak, dest); } catch { } }
+                else if (backedUp) DeleteStagedFile(bak);
+                throw;
             }
+            if (backedUp) DeleteStagedFile(bak);
         }
 
         // ────────────────────────────── 设置与元数据持久化 ──────────────────────────────

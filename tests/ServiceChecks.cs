@@ -29,8 +29,51 @@ namespace CodexPanel
             switch (args[0])
             {
                 case "helper-root": HelperRoot(); break;
+                case "atomic": AtomicFailure(); break;
                 default: throw new ArgumentException("Unknown test");
             }
+        }
+
+        static void AtomicFailure()
+        {
+            var svc = new CodexService();
+            string dst = Path.GetFullPath("destination.json");
+            string src = Path.GetFullPath("source.json");
+            File.WriteAllText(src, "new");
+            File.WriteAllText(dst, "old");
+            // Block the staged file. Exercise backup failure, failed deletion and rollback
+            // after successful deletion, respectively. These are isolated test files.
+            foreach (FileShare share in new[] { FileShare.Delete, FileShare.Read, FileShare.Read | FileShare.Delete })
+            {
+                bool failed = false;
+                using (File.Open(src, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (File.Open(dst, FileMode.Open, FileAccess.Read, share))
+                {
+                    var replace = typeof(CodexService).GetMethod("ReplaceWithRetry",
+                        System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+                    try { replace.Invoke(null, new object[] { src, dst }); }
+                    catch (System.Reflection.TargetInvocationException ex)
+                    {
+                        failed = ex.InnerException is IOException || ex.InnerException is UnauthorizedAccessException;
+                    }
+                }
+                Check(failed, "locked staging file unexpectedly replaced");
+                Check(File.Exists(dst) && File.ReadAllText(dst) == "old", "old file lost on backup failure " + share);
+                Check(Directory.GetFiles(".", "destination.json.tmp-*").Length == 0 &&
+                      Directory.GetFiles(".", "destination.json.bak-*").Length == 0, "staging file leak " + share);
+            }
+            File.SetAttributes(src, FileAttributes.ReadOnly);
+            using (File.Open(dst, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                try { svc.AtomicCopy(src, dst); } catch (IOException) { }
+            }
+            Check(Directory.GetFiles(".", "destination.json.tmp-*").Length == 0 &&
+                      Directory.GetFiles(".", "destination.json.bak-*").Length == 0, "read-only staging file leak");
+            File.SetAttributes(src, FileAttributes.Normal);
+            svc.AtomicCopy(src, dst);
+            Check(File.ReadAllText(dst) == "new", "unlocked copy failed");
+            svc.AtomicWriteText(dst, "written");
+            Check(File.ReadAllText(dst) == "written", "unlocked write failed");
         }
 
         static void HelperRoot()
