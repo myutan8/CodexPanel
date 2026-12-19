@@ -89,6 +89,9 @@ class WindowsServiceTests(unittest.TestCase):
     def test_history_preparation_waits_for_save_and_skips_empty(self):
         self.run_check("history-async")
 
+    def test_login_cell_mask_format_and_invalid_input(self):
+        self.run_check("totp-cell")
+
     def test_helper_uses_panel_data_root(self):
         (self.work / "root_check.py").write_text(
             "import sys, os\n"

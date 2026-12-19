@@ -128,10 +128,16 @@ namespace CodexPanel
             return output;
         }
 
-        public static string GenerateCode(string rawSecret, out int secondsRemaining)
+        internal static long CurrentUnixSeconds(out int secondsRemaining)
         {
             long unixSeconds = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
             secondsRemaining = 30 - (int)(unixSeconds % 30);
+            return unixSeconds;
+        }
+
+        public static string GenerateCode(string rawSecret, out int secondsRemaining)
+        {
+            long unixSeconds = CurrentUnixSeconds(out secondsRemaining);
             if (string.IsNullOrEmpty(rawSecret) || !IsValidSecret(rawSecret)) return "";
             try
             {

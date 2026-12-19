@@ -91,8 +91,15 @@ namespace CodexPanel
             CheckPythonEnvAsync();
 
             _totpTimer = new System.Windows.Forms.Timer { Interval = 1000 };
-            _totpTimer.Tick += delegate { RefreshTotpColumn(); };
-            _totpTimer.Start();
+            _totpTimer.Tick += delegate
+            {
+                if (Visible && _grid.Rows.Count > 0) _grid.InvalidateColumn(3);
+            };
+            VisibleChanged += delegate
+            {
+                if (_totpTimer != null) _totpTimer.Enabled = Visible;
+            };
+            _totpTimer.Enabled = Visible;
         }
 
         void BuildUi()
@@ -848,11 +855,11 @@ namespace CodexPanel
             int mode = _cmbFilter.SelectedIndex;
             _filtered.Clear();
 
-            var origIdx = new Dictionary<LoginAccount, int>(_accounts.Count);
+            var origIdx = _hasRunOrdering ? new Dictionary<LoginAccount, int>(_accounts.Count) : null;
             for (int idx = 0; idx < _accounts.Count; idx++)
             {
                 var a = _accounts[idx];
-                origIdx[a] = idx;
+                if (origIdx != null) origIdx[a] = idx;
                 if (mode == 1 && string.IsNullOrEmpty(a.AccessToken)) continue;
                 if (mode == 2 && !string.IsNullOrEmpty(a.AccessToken)) continue;
                 if (mode == 3 && !IsAccountRebound(a)) continue;
@@ -878,7 +885,7 @@ namespace CodexPanel
                 _filtered.Add(a);
             }
 
-            if (_hasRunOrdering && _filtered.Count > 1)
+            if (origIdx != null && _filtered.Count > 1)
             {
                 _filtered.Sort(delegate(LoginAccount x, LoginAccount y)
                 {
@@ -910,11 +917,6 @@ namespace CodexPanel
             _grid.Rows.Clear();
             foreach (var a in _filtered)
             {
-                int rem;
-                string code = TotpEngine.GenerateCode(a.TotpSecret, out rem);
-                string totpDisplay = string.IsNullOrEmpty(code)
-                    ? "—"
-                    : (mask ? ("••• ••• · " + rem + "s") : (code.Insert(3, " ") + " · " + rem + "s"));
                 string exp = string.IsNullOrEmpty(a.AtExpires) ? "—" : a.AtExpires.Replace("T", " ").Replace("Z", "");
                 if (exp.Length > 16) exp = exp.Substring(0, 16);
                 string proxyInfo = !string.IsNullOrEmpty(a.Proxy) ? "专属代理" : (hasProxyPool ? "代理池" : "全局");
@@ -925,7 +927,7 @@ namespace CodexPanel
                     "",
                     PrivacyHelper.MaskEmail(a.Email, mask),
                     string.IsNullOrEmpty(a.Plan) ? "—" : a.Plan.ToUpperInvariant(),
-                    totpDisplay,
+                    "—", // 实时码按需格式化，不在整张表中保留副本。
                     PrivacyHelper.MaskToken(a.AccessToken, mask),
                     exp,
                     proxyInfo,
@@ -1017,22 +1019,20 @@ namespace CodexPanel
             }
         }
 
-        void RefreshTotpColumn()
+        internal static string FormatTotpCell(string secret, bool mask, out int seconds)
         {
-            if (!Visible || _grid == null || _grid.Rows.Count == 0) return;
-            bool mask = _svc.Settings.PrivacyMode;
-            foreach (DataGridViewRow row in _grid.Rows)
+            seconds = 0;
+            if (string.IsNullOrEmpty(secret)) return "—";
+            if (mask)
             {
-                var a = row.Tag as LoginAccount;
-                if (a == null || string.IsNullOrEmpty(a.TotpSecret)) continue;
-                int rem;
-                string code = TotpEngine.GenerateCode(a.TotpSecret, out rem);
-                if (!string.IsNullOrEmpty(code))
-                {
-                    row.Cells[3].Value = mask ? ("••• ••• · " + rem + "s") : (code.Insert(3, " ") + " · " + rem + "s");
-                    row.Cells[3].Style.ForeColor = rem <= 5 ? Theme.Amber : Theme.Emerald;
-                }
+                if (!TotpEngine.IsValidSecret(secret)) return "—";
+                TotpEngine.CurrentUnixSeconds(out seconds);
+                return "••• ••• · " + seconds + "s";
             }
+            string code = TotpEngine.GenerateCode(secret, out seconds);
+            if (!string.IsNullOrEmpty(code)) return code.Insert(3, " ") + " · " + seconds + "s";
+            seconds = 0;
+            return "—";
         }
 
         void Grid_CellFormatting(object sender, DataGridViewCellFormattingEventArgs e)
@@ -1048,8 +1048,11 @@ namespace CodexPanel
             }
             if (e.ColumnIndex == 3)
             {
+                int seconds;
+                e.Value = FormatTotpCell(a.TotpSecret, _svc.Settings.PrivacyMode, out seconds);
+                e.FormattingApplied = true;
                 e.CellStyle.Font = Theme.FMonoBold;
-                e.CellStyle.ForeColor = Theme.Emerald;
+                e.CellStyle.ForeColor = seconds > 0 && seconds <= 5 ? Theme.Amber : Theme.Emerald;
             }
             else if (e.ColumnIndex == 4)
             {
@@ -2312,7 +2315,11 @@ namespace CodexPanel
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing && _totpTimer != null) _totpTimer.Dispose();
+            if (disposing && _totpTimer != null)
+            {
+                _totpTimer.Dispose();
+                _totpTimer = null;
+            }
             base.Dispose(disposing);
         }
     }

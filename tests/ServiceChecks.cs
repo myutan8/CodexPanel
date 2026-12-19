@@ -48,6 +48,7 @@ namespace CodexPanel
                 case "history-failure": HistoryFailure(); break;
                 case "history-json": HistoryJson(); break;
                 case "history-async": HistoryAsync(); break;
+                case "totp-cell": TotpCell(); break;
                 default: throw new ArgumentException("Unknown test");
             }
         }
@@ -529,6 +530,23 @@ namespace CodexPanel
             Check(preparing.Wait(5000) && Path.GetDirectoryName(preparing.Result) == dir &&
                 File.ReadAllText(preparing.Result).Contains("just-finished"), "newly saved batch must be visible");
             Check(Directory.GetFiles(dir).Length == 1, "one history action should produce one file");
+        }
+
+        static void TotpCell()
+        {
+            int seconds;
+            foreach (bool mask in new[] { false, true })
+            {
+                Check(Login2FaView.FormatTotpCell("", mask, out seconds) == "—" && seconds == 0, "empty cell");
+                Check(Login2FaView.FormatTotpCell("!", mask, out seconds) == "—" && seconds == 0, "invalid cell");
+            }
+            string fixture = new string('A', 16);
+            string masked = Login2FaView.FormatTotpCell(fixture, true, out seconds);
+            Check(seconds >= 1 && seconds <= 30 && masked == "••• ••• · " + seconds + "s", "privacy countdown");
+            string display = Login2FaView.FormatTotpCell(fixture, false, out seconds);
+            Check(seconds >= 1 && seconds <= 30 && display.Length >= 7 && display[3] == ' ' &&
+                display.Substring(0, 7).Count(char.IsDigit) == 6 && display.Substring(7) == " · " + seconds + "s",
+                "visible countdown format");
         }
 
         static void HelperRoot()
