@@ -78,7 +78,10 @@ namespace CodexPanel
                         if (b.Results == null) b.Results = new List<IntelHistoryResult>();
                         foreach (var r in b.Results)
                         {
-                            if (r == null || string.IsNullOrEmpty(r.SvgCode)) continue;
+                            if (r == null) continue;
+                            // 邮箱不参与历史画廊展示，也不应持久化到历史文件。
+                            r.Email = "";
+                            if (string.IsNullOrEmpty(r.SvgCode)) continue;
                             string rep = r.Reply ?? "";
                             // 完整 HTML 回复已经包含 SVG 时不再重复保留 SvgCode，旧历史读入时同步归一化。
                             if (rep.IndexOf("<svg", StringComparison.OrdinalIgnoreCase) >= 0 ||

@@ -1167,7 +1167,7 @@ namespace CodexPanel
                 var hr = new IntelHistoryResult
                 {
                     Label = rec.Label ?? lbl,
-                    Email = rec.Email ?? "",
+                    Email = "",
                     Plan = rec.Plan ?? "",
                     TestMode = rec.TestMode ?? "",
                     Ok = pending ? false : rec.Ok,
@@ -1252,7 +1252,7 @@ namespace CodexPanel
                 batch.Results.Add(new IntelHistoryResult
                 {
                     Label = rec.Label ?? "",
-                    Email = rec.Email ?? "",
+                    Email = "",
                     Plan = rec.Plan ?? "",
                     TestMode = rec.TestMode ?? "",
                     Ok = rec.Ok,
