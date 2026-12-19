@@ -104,6 +104,9 @@ class WindowsServiceTests(unittest.TestCase):
     def test_gallery_cleanup_before_first_open_is_scoped(self):
         self.run_check("gallery-legacy")
 
+    def test_settings_failed_save_retry_and_reload(self):
+        self.run_check("settings-write")
+
     def test_helper_uses_panel_data_root(self):
         (self.work / "root_check.py").write_text(
             "import sys, os\n"

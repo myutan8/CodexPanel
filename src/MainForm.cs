@@ -375,10 +375,11 @@ namespace CodexPanel
         {
             string next = Theme.IsLight ? "dark" : "light";
             _svc.Settings.ThemeMode = next;
-            _svc.SaveSettings();
+            bool saved = _svc.SaveSettings();
             ApplyThemeLive(next);
             if (_settingsView != null) _settingsView.LoadFromSettings();
-            ShowToast(Theme.IsLight ? "已切换为 Light" : "已切换为 Dark", Theme.Sky);
+            if (saved) ShowToast(Theme.IsLight ? "已切换为 Light" : "已切换为 Dark", Theme.Sky);
+            else ShowToast("主题已切换，但未写入磁盘。请在偏好设置中重新保存", Theme.Amber);
         }
 
         void UpdatePrivacyButton()
@@ -391,9 +392,10 @@ namespace CodexPanel
         void TogglePrivacyMode()
         {
             _svc.Settings.PrivacyMode = !_svc.Settings.PrivacyMode;
-            _svc.SaveSettings();
+            bool saved = _svc.SaveSettings();
             OnSettingsChanged();
-            ShowToast(_svc.Settings.PrivacyMode ? "已开启隐私脱敏（邮箱与密钥已遮罩）" : "已关闭隐私脱敏", Theme.Sky);
+            string message = _svc.Settings.PrivacyMode ? "已开启隐私脱敏（邮箱与密钥已遮罩）" : "已关闭隐私脱敏";
+            ShowToast(saved ? message : message + "，未写入磁盘，请重新保存", saved ? Theme.Sky : Theme.Amber);
         }
 
         void OnSettingsChanged()

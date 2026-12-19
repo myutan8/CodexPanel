@@ -53,6 +53,7 @@ namespace CodexPanel
                 case "trash-count": TrashCount(); break;
                 case "drag-summary": DragSummary(); break;
                 case "gallery-legacy": GalleryLegacy(); break;
+                case "settings-write": SettingsWrite(); break;
                 default: throw new ArgumentException("Unknown test");
             }
         }
@@ -638,6 +639,25 @@ namespace CodexPanel
             IntelGalleryHtml.CleanupOldTempFiles(root);
             Check(Directory.GetFiles(dir).Length == 8 && File.Exists(Path.Combine(dir, "CodexPanel-intel-preview-7.html")) &&
                 !File.Exists(Path.Combine(dir, "CodexPanel-intel-preview-8.html")), "gallery retention order");
+        }
+
+        static void SettingsWrite()
+        {
+            var svc = new CodexService();
+            Directory.CreateDirectory(svc.PanelDir);
+            svc.Settings.AutoRefreshSeconds = 120;
+            Check(svc.SaveSettings(), "first settings save");
+            byte[] original = File.ReadAllBytes(svc.SettingsPath);
+            svc.Settings.AutoRefreshSeconds = 45;
+            using (var held = new FileStream(svc.SettingsPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                Check(!svc.SaveSettings(), "failed settings write reported success");
+            Check(original.SequenceEqual(File.ReadAllBytes(svc.SettingsPath)), "previous settings changed on failure");
+            Check(svc.Settings.AutoRefreshSeconds == 45 && new CodexService().Settings.AutoRefreshSeconds == 120,
+                "session value and persisted value must be distinct after failure");
+            Check(svc.SaveSettings() && new CodexService().Settings.AutoRefreshSeconds == 45, "retry after unlock");
+            File.Delete(svc.SettingsPath);
+            Directory.CreateDirectory(svc.SettingsPath);
+            Check(!svc.SaveSettings() && Directory.Exists(svc.SettingsPath), "directory collision reported success");
         }
 
         static void HelperRoot()

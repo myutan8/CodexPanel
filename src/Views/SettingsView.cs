@@ -379,9 +379,10 @@ namespace CodexPanel
             s.CustomCodexDesktopExe = _txtCodexDesktop.Text.Trim();
             s.CustomCodexExe = _txtCodexExe.Text.Trim();
             s.CustomPythonExe = _txtPythonExe.Text.Trim();
-            _svc.SaveSettings();
+            bool saved = _svc.SaveSettings();
             if (_onSettingsChanged != null) _onSettingsChanged();
-            _toast("设置已保存并立即生效", Theme.Emerald);
+            if (saved) _toast("设置已保存并立即生效", Theme.Emerald);
+            else _toast("设置已生效，但未写入磁盘。请检查文件占用或目录权限后重试", Theme.Amber);
         }
     }
 }

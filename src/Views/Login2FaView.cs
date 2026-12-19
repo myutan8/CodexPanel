@@ -739,9 +739,10 @@ namespace CodexPanel
                 save.Click += delegate
                 {
                     _svc.Settings.ProxyPoolText = tb.Text.Trim();
-                    _svc.SaveSettings();
+                    bool saved = _svc.SaveSettings();
                     int cnt = GetProxyPool().Count;
-                    _toast(cnt > 0 ? ("已保存代理池：" + cnt + " 条代理") : "已清空代理池", Theme.Emerald);
+                    if (saved) _toast(cnt > 0 ? ("已保存代理池：" + cnt + " 条代理") : "已清空代理池", Theme.Emerald);
+                    else _toast("代理池设置已生效，但未写入磁盘。请检查文件占用或目录权限后重试", Theme.Amber);
                     f.Close();
                 };
                 var cancel = new ModernButton("取消", ButtonVariant.Secondary, 78) { CornerRadius = 8, Height = Theme.S(34), Margin = new Padding(0) };

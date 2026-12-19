@@ -557,7 +557,7 @@ namespace CodexPanel
             catch { }
         }
 
-        public void SaveSettings()
+        public bool SaveSettings()
         {
             try
             {
@@ -592,8 +592,9 @@ namespace CodexPanel
                 d["window_width"] = Settings.WindowWidth;
                 d["window_height"] = Settings.WindowHeight;
                 AtomicWriteText(SettingsPath, NewJson().Serialize(d));
+                return true;
             }
-            catch { }
+            catch { return false; }
         }
 
         public void LoadMeta()
