@@ -64,6 +64,7 @@ namespace CodexPanel
         SplitContainer _mainSplit;
 
         System.Windows.Forms.Timer _totpTimer;
+        bool _gridNeedsRows;
         Process _proc;
         bool _busy;
         bool _storeUnavailable;
@@ -85,9 +86,8 @@ namespace CodexPanel
             BackColor = Theme.BgCanvas;
 
             BuildUi();
-            LoadStore();
             ApplySettingsToControls();
-            RefreshGrid();
+            // MainForm 首次 RefreshAll 会统一加载列表，此处不再触发一次全局刷新。
             CheckPythonEnvAsync();
 
             _totpTimer = new System.Windows.Forms.Timer { Interval = 1000 };
@@ -98,6 +98,7 @@ namespace CodexPanel
             VisibleChanged += delegate
             {
                 if (_totpTimer != null) _totpTimer.Enabled = Visible;
+                if (Visible && _gridNeedsRows && !Disposing && !IsDisposed) RenderFilteredRows();
             };
             _totpTimer.Enabled = Visible;
         }
@@ -911,6 +912,20 @@ namespace CodexPanel
             var validEmails = new HashSet<string>(_accounts.Select(x => x.Email ?? ""), StringComparer.OrdinalIgnoreCase);
             _checkedEmails.RemoveWhere(e => !validEmails.Contains(e));
 
+            // 后台批次仍需要最新筛选与勾选状态，隐藏页只推迟控件的行创建。
+            if (Visible) RenderFilteredRows();
+            else
+            {
+                _gridNeedsRows = true;
+                if (_grid.Rows.Count > 0) _grid.Rows.Clear();
+            }
+            UpdateCheckToolbar();
+            if (notify && _notifyCountChanged != null) _notifyCountChanged();
+        }
+
+        void RenderFilteredRows()
+        {
+            _gridNeedsRows = false;
             bool mask = _svc.Settings.PrivacyMode;
             bool hasProxyPool = GetProxyPool().Count > 0;
             _grid.SuspendLayout();
@@ -936,8 +951,6 @@ namespace CodexPanel
             }
             _grid.ResumeLayout();
             _grid.InvalidateCell(0, -1);
-            UpdateCheckToolbar();
-            if (notify && _notifyCountChanged != null) _notifyCountChanged();
         }
 
         static string FormatStatusText(LoginAccount a)
