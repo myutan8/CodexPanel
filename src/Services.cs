@@ -4257,6 +4257,9 @@ namespace CodexPanel
                         StandardOutputEncoding = new UTF8Encoding(false),
                         StandardErrorEncoding = new UTF8Encoding(false)
                     };
+                    // helper 的工作目录是脚本目录。显式传递面板实际使用的绝对路径，
+                    // 让只设置 CODEX_HOME 或使用相对路径的面板共用同一份静置清单和缓存。
+                    psi.EnvironmentVariables["CODEXPANEL_DATA_DIR"] = Path.GetFullPath(DataDir);
                     // 强制 UTF-8 与禁写 .pyc，兼容中文用户名/GBK 终端与只读安装目录
                     try
                     {

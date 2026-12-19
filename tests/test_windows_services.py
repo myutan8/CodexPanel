@@ -1,0 +1,48 @@
+"""Offline .NET Framework regression tests. Never run the panel entry point."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@unittest.skipUnless(os.name == "nt", "Windows .NET Framework required")
+class WindowsServiceTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        base = Path(os.environ["SystemRoot"]) / "Microsoft.NET"
+        csc = next((base / arch / "v4.0.30319" / "csc.exe" for arch in ("Framework64", "Framework")
+                    if (base / arch / "v4.0.30319" / "csc.exe").is_file()), None)
+        if not csc:
+            raise unittest.SkipTest(".NET Framework csc.exe unavailable")
+        tmp = tempfile.TemporaryDirectory(prefix="panel-checks-")
+        cls.addClassCleanup(tmp.cleanup)
+        cls.work = Path(tmp.name)
+        cls.runner = cls.work / "checks.exe"
+        subprocess.run([
+            str(csc), "/nologo", "/codepage:65001", "/target:exe", "/main:CodexPanel.ServiceChecks",
+            "/r:System.Drawing.dll", "/r:System.Windows.Forms.dll", "/r:System.Web.Extensions.dll",
+            "/r:System.Management.dll", "/out:" + str(cls.runner),
+            str(ROOT / "tests" / "ServiceChecks.cs"), *map(str, sorted((ROOT / "src").rglob("*.cs"))),
+        ], cwd=cls.work, check=True, timeout=60)
+
+    def run_check(self, name):
+        with tempfile.TemporaryDirectory(dir=self.work) as root:
+            env = dict(os.environ, CODEX_HOME=os.path.join(root, "模拟目录"), LOCALAPPDATA=root,
+                       CODEXPANEL_PYTHON=sys.executable, PYTHONDONTWRITEBYTECODE="1")
+            env.pop("CODEXPANEL_DATA_DIR", None)
+            subprocess.run([str(self.runner), name], cwd=root, env=env, check=True, timeout=30)
+
+    def test_helper_uses_panel_data_root(self):
+        (self.work / "root_check.py").write_text(
+            "import sys, os\n"
+            f"sys.path.insert(0, {str(ROOT / 'helper')!r})\n"
+            "from local_state import data_root\n"
+            "print(os.path.normcase(data_root()) == os.path.normcase(os.environ['TEST_EXPECTED_DIR']))\n",
+            encoding="utf-8",
+        )
+        self.run_check("helper-root")
