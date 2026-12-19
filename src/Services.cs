@@ -173,6 +173,8 @@ namespace CodexPanel
         public static readonly Regex LabelRe = new Regex(@"^[\w\u4e00-\u9fa5.\-]{1,40}$");
 
         readonly object _stateLock = new object();
+        static readonly object _importLock = new object();
+        static readonly object _trashLock = new object();
         readonly Dictionary<string, AccountMeta> _metaByAccountId = new Dictionary<string, AccountMeta>(StringComparer.OrdinalIgnoreCase);
         readonly object _liveQuotaGate = new object();
         string _lastLiveQuotaKey = "";
@@ -300,6 +302,7 @@ namespace CodexPanel
 
         static int MergeMoveDirectory(string sourceDir, string destDir)
         {
+            if (IsReparsePoint(sourceDir)) return 0;
             int moved = 0;
             Directory.CreateDirectory(destDir);
             foreach (var file in Directory.GetFiles(sourceDir))
@@ -326,6 +329,7 @@ namespace CodexPanel
             }
             foreach (var sub in Directory.GetDirectories(sourceDir))
             {
+                if (IsReparsePoint(sub)) continue;
                 string destSub = Path.Combine(destDir, Path.GetFileName(sub));
                 moved += MergeMoveDirectory(sub, destSub);
             }
@@ -413,15 +417,23 @@ namespace CodexPanel
             File.SetAccessControl(path, sec);
         }
 
+        static bool IsReparsePoint(string path)
+        {
+            try { return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0; }
+            catch { return true; }
+        }
+
         static void ApplyTreeAcl(string root, SecurityIdentifier userSid)
         {
+            if (IsReparsePoint(root)) return;
             ApplyDirectoryAcl(root, userSid);
             foreach (var f in Directory.GetFiles(root))
             {
-                try { ApplyFileAcl(f, userSid); } catch { }
+                try { if (!IsReparsePoint(f)) ApplyFileAcl(f, userSid); } catch { }
             }
             foreach (var d in Directory.GetDirectories(root))
             {
+                if (IsReparsePoint(d)) continue;
                 try { ApplyTreeAcl(d, userSid); } catch { }
             }
         }
@@ -435,7 +447,13 @@ namespace CodexPanel
 
         public void AtomicCopy(string source, string dest)
         {
-            WriteViaTemp(dest, tmp => File.Copy(source, tmp, false));
+            WriteViaTemp(dest, tmp =>
+            {
+                File.Copy(source, tmp, false);
+                // 复制会继承源文件的旧时间戳；更新为目标写入时间，便于判断当前 auth.json
+                // 切换后产生的新会话文件，避免把旧账号会话额度串给新账号。
+                try { File.SetLastWriteTimeUtc(tmp, DateTime.UtcNow); } catch { }
+            });
         }
 
         internal static void WriteViaTemp(string dest, Action<string> write)
@@ -958,6 +976,17 @@ namespace CodexPanel
             string accountId, string emailHint, string planHint, bool allowOverwriteSameAccount,
             out string finalLabel, out string finalAccountId, out string error)
         {
+            lock (_importLock)
+            {
+                return SaveImportedTokensCore(preferredLabel, idToken, accessToken, refreshToken, accountId,
+                    emailHint, planHint, allowOverwriteSameAccount, out finalLabel, out finalAccountId, out error);
+            }
+        }
+
+        bool SaveImportedTokensCore(string preferredLabel, string idToken, string accessToken, string refreshToken,
+            string accountId, string emailHint, string planHint, bool allowOverwriteSameAccount,
+            out string finalLabel, out string finalAccountId, out string error)
+        {
             finalLabel = ""; finalAccountId = ""; error = "";
             if (string.IsNullOrEmpty(accessToken)) { error = "缺少 access_token"; return false; }
 
@@ -1058,12 +1087,17 @@ namespace CodexPanel
 
                 // 若刷新的是当前激活账号且 Codex 未在运行，同步更新 auth.json 防止 refresh_token 轮换错位
                 string acctId = Str(tok, "account_id") ?? "";
-                if (!string.IsNullOrEmpty(acctId) && File.Exists(AuthPath) && GetRunningClients().Count == 0)
+                try
                 {
-                    var cur = ReadAuthInfo(AuthPath);
-                    if (cur != null && AuthInfo.SameIdentity(cur, guardInfo))
-                        AtomicWriteText(AuthPath, serialized);
+                    if (!string.IsNullOrEmpty(acctId) && File.Exists(AuthPath) && GetRunningClients().Count == 0)
+                    {
+                        var cur = ReadAuthInfo(AuthPath);
+                        if (cur != null && AuthInfo.SameIdentity(cur, guardInfo))
+                            AtomicWriteText(AuthPath, serialized);
+                    }
                 }
+                catch { }
+                // 快照中的新令牌已原子落盘；激活 auth.json 镜像失败不应把已保存结果报告为失败。
                 return true;
             }
             catch { return false; }
@@ -1498,7 +1532,8 @@ namespace CodexPanel
             if (IsReservedLabel(clean)) clean = "account";
             string label = clean;
             int n = 2;
-            while (File.Exists(Path.Combine(AccDir, label + ".json")))
+            while (File.Exists(Path.Combine(AccDir, label + ".json")) ||
+                   Directory.Exists(Path.Combine(InstDir, label)))
             {
                 label = clean + "_" + n;
                 n++;
@@ -1972,6 +2007,17 @@ namespace CodexPanel
 
         // 万能导入：自动分流 JSON / Agent Identity / Sub2API / Cockpit / 裸 accessToken / 裸 at-... / 裸 refresh_token / 账号密码2FA 行
         public void ImportUniversalText(string text, string fallbackName,
+            ref int okFull, ref int okAtOnly, ref int dup, ref int bad,
+            List<string> refreshTokensOut, List<LoginAccount> passwordAccountsOut)
+        {
+            lock (_importLock)
+            {
+                ImportUniversalTextCore(text, fallbackName, ref okFull, ref okAtOnly, ref dup, ref bad,
+                    refreshTokensOut, passwordAccountsOut);
+            }
+        }
+
+        void ImportUniversalTextCore(string text, string fallbackName,
             ref int okFull, ref int okAtOnly, ref int dup, ref int bad,
             List<string> refreshTokensOut, List<LoginAccount> passwordAccountsOut)
         {
@@ -3109,6 +3155,11 @@ namespace CodexPanel
 
         public void RemoveFrozenIdentity(string email, string accountId)
         {
+            lock (_trashLock) { RemoveFrozenIdentityCore(email, accountId); }
+        }
+
+        void RemoveFrozenIdentityCore(string email, string accountId)
+        {
             try
             {
                 string em = (email ?? "").Trim();
@@ -3171,6 +3222,14 @@ namespace CodexPanel
         // 深静置：登记冻结身份 -> 仅当“当前官方登录账号”正是被冻结账号时才关闭运行中的 Codex 客户端 ->
         // 隔离匹配的官方 auth.json / 历史回滚 _last.json / 独立实例 auth.json，绝不调用任何服务器接口。
         public string FreezeIdentity(string email, string accountId, string label, string refreshToken, string accessToken)
+        {
+            lock (_trashLock)
+            {
+                return FreezeIdentityCore(email, accountId, label, refreshToken, accessToken);
+            }
+        }
+
+        string FreezeIdentityCore(string email, string accountId, string label, string refreshToken, string accessToken)
         {
             var notes = new List<string>();
             try
@@ -3248,6 +3307,17 @@ namespace CodexPanel
 
         public bool MoveSnapshotToTrash(string label, out string message)
         {
+            lock (_trashLock)
+            {
+                string coreMessage;
+                bool ok = MoveSnapshotToTrashCore(label, out coreMessage);
+                message = coreMessage;
+                return ok;
+            }
+        }
+
+        bool MoveSnapshotToTrashCore(string label, out string message)
+        {
             string src = Path.Combine(AccDir, label + ".json");
             if (!File.Exists(src)) { message = "存档不存在：" + label; return false; }
             try
@@ -3303,6 +3373,11 @@ namespace CodexPanel
         }
 
         public bool MoveLoginAccountToTrash(LoginAccount acc)
+        {
+            lock (_trashLock) { return MoveLoginAccountToTrashCore(acc); }
+        }
+
+        bool MoveLoginAccountToTrashCore(LoginAccount acc)
         {
             if (acc == null || string.IsNullOrEmpty(acc.Email)) return false;
             try
@@ -3382,15 +3457,36 @@ namespace CodexPanel
                 if (item == null) continue;
                 string e = (Str(item, "email") ?? "").Trim();
                 string a = (Str(item, "account_id") ?? "").Trim();
-                if (em.Length > 0 && e.Length > 0 && SameIdentityText(em, e)) return true;
-                if (id.Length > 0 && a.Length > 0 && SameIdentityText(id, a)) return true;
+                // 与冻结记录匹配规则保持一致：有邮箱时只按邮箱判断，避免 Team 同工作区不同成员
+                // 共享 account_id 导致互相保留冻结或还原后仍被禁止切换。
+                if (em.Length > 0)
+                {
+                    if (e.Length > 0 && SameIdentityText(em, e)) return true;
+                }
+                else if (id.Length > 0 && e.Length == 0 && a.Length > 0 && SameIdentityText(id, a))
+                {
+                    return true;
+                }
             }
             return false;
         }
 
         public bool RestoreTrashItem(string id, out string message)
         {
-            var items = ReadTrashManifestRaw();
+            lock (_trashLock)
+            {
+                string coreMessage;
+                bool ok = RestoreTrashItemCore(id, out coreMessage);
+                message = coreMessage;
+                return ok;
+            }
+        }
+
+        bool RestoreTrashItemCore(string id, out string message)
+        {
+            List<Dictionary<string, object>> items;
+            try { items = ReadStoredList(TrashManifestPath, "items"); }
+            catch (Exception ex) { message = "回收站清单损坏，已取消还原：" + ex.Message; return false; }
             Dictionary<string, object> found = null;
             foreach (var d in items) { if (Str(d, "id") == id) { found = d; break; } }
             if (found == null) { message = "回收站中未找到该记录"; return false; }
@@ -3449,13 +3545,20 @@ namespace CodexPanel
                 WriteTrashManifestRaw(items);
                 if (!TrashStillHasIdentity(items, unfreezeEmail, unfreezeAccountId))
                     RemoveFrozenIdentity(unfreezeEmail, unfreezeAccountId);
-                try { File.Delete(payloadPath); } catch { }
+                bool payloadDeleted = true;
+                try { File.Delete(payloadPath); } catch { payloadDeleted = false; }
+                if (!payloadDeleted) message += "（旧备份文件被占用，未能删除，请稍后手动清理）";
                 return true;
             }
             catch (Exception ex) { message = "还原失败：" + ex.Message; return false; }
         }
 
         public int PurgeTrashItems(IEnumerable<string> confirmedIds)
+        {
+            lock (_trashLock) { return PurgeTrashItemsCore(confirmedIds); }
+        }
+
+        int PurgeTrashItemsCore(IEnumerable<string> confirmedIds)
         {
             var selected = new HashSet<string>(confirmedIds, StringComparer.Ordinal);
             var items = ReadStoredList(TrashManifestPath, "items");
@@ -3625,6 +3728,12 @@ namespace CodexPanel
                 catch { return false; }
                 if (newest == null) return false;
                 if ((DateTime.UtcNow - newest.LastWriteTimeUtc).TotalMinutes > 15.0) return false;
+                // 会话文件没有可靠的账号归属字段：至少要求它在当前 auth.json 最近一次写入之后
+                // 仍有新事件，避免切换账号后把上一账号尚未过期的会话额度写入新账号。
+                DateTime authWriteUtc;
+                try { authWriteUtc = File.GetLastWriteTimeUtc(AuthPath); }
+                catch { return false; }
+                if (newest.LastWriteTimeUtc < authWriteUtc) return false;
                 string liveKey;
                 try
                 {
@@ -4208,11 +4317,27 @@ namespace CodexPanel
             if (!snap.Valid) { message = "存档不完整：" + (snap.Error ?? "未知"); return false; }
             if (IsAccountFrozen(snap.Email, snap.AccountId)) { message = "账号处于回收站静置状态，请先还原后再同步实例"; return false; }
             string homeDir = Path.Combine(InstDir, label);
-            Directory.CreateDirectory(homeDir);
-            AtomicCopy(snapPath, Path.Combine(homeDir, "auth.json"));
-            EnsureInstanceConfig(homeDir);
-            message = "已将存档「" + label + "」同步到独立实例目录";
-            return true;
+            if ((Directory.Exists(InstDir) && IsReparsePoint(InstDir)) || (Directory.Exists(homeDir) && IsReparsePoint(homeDir)))
+            { message = "实例目录是重解析点，已拒绝写入"; return false; }
+            try
+            {
+                string instAuth = Path.Combine(homeDir, "auth.json");
+                if (File.Exists(instAuth))
+                {
+                    var inst = ReadAuthInfo(instAuth);
+                    if (!string.IsNullOrEmpty(inst.AccountId) && !AuthInfo.SameIdentity(inst, snap))
+                    {
+                        message = "实例目录中的登录身份与存档「" + label + "」不一致，已取消同步；请先重命名或删除该实例";
+                        return false;
+                    }
+                }
+                Directory.CreateDirectory(homeDir);
+                AtomicCopy(snapPath, instAuth);
+                EnsureInstanceConfig(homeDir);
+                message = "已将存档「" + label + "」同步到独立实例目录";
+                return true;
+            }
+            catch (Exception ex) { message = "同步实例失败：" + ex.Message; return false; }
         }
 
         void EnsureInstanceConfig(string homeDir)
@@ -4244,25 +4369,28 @@ namespace CodexPanel
             }
 
             string homeDir = Path.Combine(InstDir, label);
-            Directory.CreateDirectory(homeDir);
-            string instAuth = Path.Combine(homeDir, "auth.json");
-            if (File.Exists(instAuth))
+            if ((Directory.Exists(InstDir) && IsReparsePoint(InstDir)) || (Directory.Exists(homeDir) && IsReparsePoint(homeDir)))
+            { message = "实例目录是重解析点，已拒绝启动"; return false; }
+            try
             {
-                var inst = ReadAuthInfo(instAuth);
-                if (AuthInfo.SameIdentity(inst, snap))
-                    AtomicCopy(instAuth, snapPath);
-                else if (!string.IsNullOrEmpty(inst.AccountId))
+                Directory.CreateDirectory(homeDir);
+                string instAuth = Path.Combine(homeDir, "auth.json");
+                if (File.Exists(instAuth))
                 {
-                    message = "实例目录中的登录身份与存档「" + label + "」不一致，已中止启动";
-                    return false;
+                    var inst = ReadAuthInfo(instAuth);
+                    if (AuthInfo.SameIdentity(inst, snap))
+                        AtomicCopy(instAuth, snapPath);
+                    else if (!string.IsNullOrEmpty(inst.AccountId))
+                    {
+                        message = "实例目录中的登录身份与存档「" + label + "」不一致，已中止启动";
+                        return false;
+                    }
+                    else AtomicCopy(snapPath, instAuth);
                 }
                 else AtomicCopy(snapPath, instAuth);
+                EnsureInstanceConfig(homeDir);
             }
-            else
-            {
-                AtomicCopy(snapPath, instAuth);
-            }
-            EnsureInstanceConfig(homeDir);
+            catch (Exception ex) { message = "准备独立实例失败：" + ex.Message; return false; }
 
             if (File.Exists(AuthPath))
             {
@@ -4294,9 +4422,13 @@ namespace CodexPanel
             if (IsReservedLabel(label)) { message = "实例目录名称无效，已取消删除"; return false; }
             string dir = Path.Combine(InstDir, label);
             if (!Directory.Exists(dir)) { message = "实例目录不存在"; return false; }
-            Directory.Delete(dir, true);
-            message = "已删除独立实例「" + label + "」（不影响账号存档）";
-            return true;
+            try
+            {
+                Directory.Delete(dir, true);
+                message = "已删除独立实例「" + label + "」（不影响账号存档）";
+                return true;
+            }
+            catch (Exception ex) { message = "删除独立实例失败：" + ex.Message; return false; }
         }
 
         // ────────────────────────────── Python 协议助手定位与环境检测 ──────────────────────────────
