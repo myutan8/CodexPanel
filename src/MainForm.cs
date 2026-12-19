@@ -442,7 +442,9 @@ namespace CodexPanel
         void RebuildTrayMenu()
         {
             if (_trayMenu == null) return;
+            var previous = _trayMenu.Items.Cast<ToolStripItem>().ToArray();
             _trayMenu.Items.Clear();
+            foreach (var item in previous) item.Dispose();
 
             var active = _dashView.Accounts.FirstOrDefault(a => a.IsActive);
             string curTxt = active != null
@@ -452,41 +454,46 @@ namespace CodexPanel
             _trayMenu.Items.Add(headerItem);
             _trayMenu.Items.Add(new ToolStripSeparator());
 
-            var switchLoginMenu = new ToolStripMenuItem("切换并登录 Codex");
-            var switchOnlyMenu = new ToolStripMenuItem("仅切换存档（不重启）");
-            var standbys = _dashView.Accounts.Where(a => !a.IsActive && a.Info != null && a.Info.Valid
-                && !string.Equals((a.Info.Plan ?? "").Trim(), "free", StringComparison.OrdinalIgnoreCase)).ToList();
-            if (standbys.Count == 0)
-            {
-                switchLoginMenu.DropDownItems.Add(new ToolStripMenuItem("（无可用备用存档）") { Enabled = false });
-                switchOnlyMenu.DropDownItems.Add(new ToolStripMenuItem("（无可用备用存档）") { Enabled = false });
-            }
-            else
-            {
-                foreach (var acc in standbys)
-                {
-                    string lbl = acc.Label;
-                    string itemTxt = acc.Label + "  [" + acc.PlanText + "]  " + PrivacyHelper.MaskEmail(acc.EmailText, _svc.Settings.PrivacyMode);
-                    switchLoginMenu.DropDownItems.Add(itemTxt, null, delegate
-                    {
-                        RestoreWindow();
-                        _dashView.SwitchAccountWithGuards(lbl, true);
-                    });
-                    switchOnlyMenu.DropDownItems.Add(itemTxt, null, delegate
-                    {
-                        RestoreWindow();
-                        _dashView.SwitchAccountWithGuards(lbl, false);
-                    });
-                }
-            }
-            _trayMenu.Items.Add(switchLoginMenu);
-            _trayMenu.Items.Add(switchOnlyMenu);
+            _trayMenu.Items.Add(CreateSwitchMenu("切换并登录 Codex", true));
+            _trayMenu.Items.Add(CreateSwitchMenu("仅切换存档（不重启）", false));
             _trayMenu.Items.Add("立即启动 Codex", null, delegate { LaunchCodexNow(); });
             _trayMenu.Items.Add("打开主面板", null, delegate { RestoreWindow(); });
             _trayMenu.Items.Add(Theme.IsLight ? "切换为深色暗夜主题" : "切换为浅色白昼主题", null, delegate { ToggleThemeMode(); });
             _trayMenu.Items.Add(_svc.Settings.PrivacyMode ? "关闭隐私脱敏" : "开启隐私脱敏", null, delegate { TogglePrivacyMode(); });
             _trayMenu.Items.Add(new ToolStripSeparator());
             _trayMenu.Items.Add("退出程序", null, delegate { _reallyExit = true; Close(); });
+        }
+
+        ToolStripMenuItem CreateSwitchMenu(string caption, bool launchAfter)
+        {
+            var menu = new ToolStripMenuItem(caption);
+            // 占位项保证 WinForms 显示子菜单箭头。展开时才创建该组的账号项。
+            var empty = new ToolStripMenuItem("（无可用备用存档）") { Enabled = false };
+            menu.DropDownItems.Add(empty);
+            bool populated = false;
+            menu.DropDownOpening += delegate
+            {
+                if (populated) return;
+                var items = new List<ToolStripItem>();
+                EventHandler onClick = delegate(object sender, EventArgs args)
+                {
+                    string label = (string)((ToolStripItem)sender).Tag;
+                    RestoreWindow();
+                    _dashView.SwitchAccountWithGuards(label, launchAfter);
+                };
+                foreach (var acc in _dashView.Accounts)
+                {
+                    if (acc.IsActive || acc.Info == null || !acc.Info.Valid ||
+                        string.Equals((acc.Info.Plan ?? "").Trim(), "free", StringComparison.OrdinalIgnoreCase)) continue;
+                    string text = acc.Label + "  [" + acc.PlanText + "]  " + PrivacyHelper.MaskEmail(acc.EmailText, _svc.Settings.PrivacyMode);
+                    items.Add(new ToolStripMenuItem(text, null, onClick) { Tag = acc.Label });
+                }
+                if (items.Count == 0) return;
+                empty.Dispose();
+                menu.DropDownItems.AddRange(items.ToArray());
+                populated = true;
+            };
+            return menu;
         }
 
         void UpdateCloseClientsButton()
