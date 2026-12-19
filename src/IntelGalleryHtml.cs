@@ -5,18 +5,11 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
-using System.Web.Script.Serialization;
 
 namespace CodexPanel
 {
     internal static class IntelGalleryHtml
     {
-        static string JsonEscapeForScript(string json)
-        {
-            // 防止 JSON 字符串中的 </script> 截断页面；\u003c 对 JSON 解析等价于 '<'。
-            return (json ?? "").Replace("<", "\\u003c");
-        }
-
         static string HtmlEnc(string s)
         {
             if (string.IsNullOrEmpty(s)) return "";
@@ -26,7 +19,6 @@ namespace CodexPanel
         internal static void WriteHtml(TextWriter writer, IList<IntelHistoryBatch> batches)
         {
             var list = batches ?? new List<IntelHistoryBatch>();
-            var js = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
             var optionSb = new StringBuilder();
             for (int i = 0; i < list.Count; i++)
             {
@@ -54,7 +46,7 @@ namespace CodexPanel
             for (int bi = 0; bi < list.Count; bi++)
             {
                 writer.Write("<script class=\"batch-data\" type=\"application/json\" data-index=\"" + bi + "\">");
-                writer.Write(JsonEscapeForScript(js.Serialize(list[bi])));
+                IntelHistoryStore.WriteBatchJson(writer, list[bi], true);
                 writer.WriteLine("</script>");
             }
             writer.WriteLine("<script>");

@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 
 namespace CodexPanel
 {
@@ -45,6 +46,7 @@ namespace CodexPanel
                 case "preview": Preview(); break;
                 case "history-merge": HistoryMerge(); break;
                 case "history-failure": HistoryFailure(); break;
+                case "history-json": HistoryJson(); break;
                 default: throw new ArgumentException("Unknown test");
             }
         }
@@ -482,6 +484,33 @@ namespace CodexPanel
             const string malformed = "[{\"Time\":";
             File.WriteAllText(path, malformed);
             Check(!IntelHistoryStore.SaveBatch(svc, pending) && File.ReadAllText(path) == malformed, "damaged file overwritten");
+        }
+
+        static void HistoryJson()
+        {
+            var svc = new CodexService();
+            var serializer = new System.Web.Script.Serialization.JavaScriptSerializer { MaxJsonLength = int.MaxValue };
+            var batches = new List<IntelHistoryBatch>();
+            foreach (int length in new[] { 1, 16384 })
+            {
+                var batch = new IntelHistoryBatch { Time = length.ToString("D6"), Id = "large-" + length,
+                    Results = new List<IntelHistoryResult> {
+                        new IntelHistoryResult { Label = "A", Email = "", LogicPassed = false,
+                            Reply = new string('x', length) + string.Concat(Enumerable.Repeat("中文🍀", 12000)) +
+                                "</script>\r\n\"quoted\"\\path", SvgCode = "" }, null } };
+                batches.Insert(0, batch);
+                Check(IntelHistoryStore.SaveBatch(svc, batch), "large history save");
+                var expected = new System.Text.UTF8Encoding(false).GetBytes(serializer.Serialize(batches));
+                var actual = File.ReadAllBytes(IntelHistoryStore.PathFor(svc));
+                Check(expected.SequenceEqual(actual), "must match legacy JSON bytes");
+                var loaded = IntelHistoryStore.Load(svc);
+                Check(loaded.Count == batches.Count && loaded[0].Results[0].Reply == batch.Results[0].Reply, "large history load");
+                using (var writer = new StringWriter())
+                {
+                    IntelHistoryStore.WriteBatchJson(writer, batch, true);
+                    Check(writer.ToString() == serializer.Serialize(batch).Replace("<", "\\u003c"), "escaped script data changed");
+                }
+            }
         }
 
         static void HelperRoot()

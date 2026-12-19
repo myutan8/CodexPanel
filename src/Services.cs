@@ -432,7 +432,7 @@ namespace CodexPanel
             WriteViaTemp(dest, tmp => File.Copy(source, tmp, false));
         }
 
-        static void WriteViaTemp(string dest, Action<string> write)
+        internal static void WriteViaTemp(string dest, Action<string> write)
         {
             string dir = Path.GetDirectoryName(dest);
             if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);

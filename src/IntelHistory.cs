@@ -74,6 +74,46 @@ namespace CodexPanel
             return new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
         }
 
+        internal static void WriteBatchJson(TextWriter writer, IntelHistoryBatch batch, bool inScript)
+        {
+            // 保留框架序列化规则，分段输出，避免再生成一份与整批回复等长的字符串。
+            var json = new StringBuilder();
+            NewJson().Serialize(batch, json);
+            var buffer = new char[Math.Min(8192, json.Length)];
+            for (int offset = 0; offset < json.Length; offset += buffer.Length)
+            {
+                int count = Math.Min(buffer.Length, json.Length - offset);
+                json.CopyTo(offset, buffer, 0, count);
+                int start = 0;
+                if (inScript)
+                {
+                    // 防止回复中的 </script> 提前结束画廊里的 JSON 数据块。
+                    int index;
+                    while ((index = Array.IndexOf(buffer, '<', start, count - start)) >= 0)
+                    {
+                        writer.Write(buffer, start, index - start);
+                        writer.Write("\\u003c");
+                        start = index + 1;
+                    }
+                }
+                writer.Write(buffer, start, count - start);
+            }
+        }
+
+        static void WriteBatches(string path, List<IntelHistoryBatch> batches)
+        {
+            using (var writer = new StreamWriter(path, false, new UTF8Encoding(false), 8192))
+            {
+                writer.Write('[');
+                for (int i = 0; i < batches.Count; i++)
+                {
+                    if (i != 0) writer.Write(',');
+                    WriteBatchJson(writer, batches[i], false);
+                }
+                writer.Write(']');
+            }
+        }
+
         static void CompactBatch(IntelHistoryBatch batch)
         {
             if (batch.Results == null) batch.Results = new List<IntelHistoryResult>();
@@ -132,7 +172,7 @@ namespace CodexPanel
                         .ThenByDescending(b => b.CreatedTicks)
                         .ThenByDescending(b => b.Id ?? "")
                         .Take(MaxBatches).ToList();
-                    svc.AtomicWriteText(path, NewJson().Serialize(list));
+                    CodexService.WriteViaTemp(path, tmp => WriteBatches(tmp, list));
                     return true;
                 }
                 catch { return false; }

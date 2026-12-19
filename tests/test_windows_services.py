@@ -83,6 +83,9 @@ class WindowsServiceTests(unittest.TestCase):
     def test_history_read_and_replace_failures_preserve_original(self):
         self.run_check("history-failure")
 
+    def test_history_chunk_writer_matches_dotnet_json(self):
+        self.run_check("history-json")
+
     def test_helper_uses_panel_data_root(self):
         (self.work / "root_check.py").write_text(
             "import sys, os\n"
