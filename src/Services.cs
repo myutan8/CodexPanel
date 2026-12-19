@@ -171,6 +171,7 @@ namespace CodexPanel
         string _lastLiveQuotaKey = "";
         readonly List<string> _tagLibrary = new List<string>();
         bool _dataAclApplied;
+        bool _galleryTempCleaned;
 
         static JavaScriptSerializer NewJson()
         {
@@ -336,13 +337,18 @@ namespace CodexPanel
             try { Directory.CreateDirectory(AccDir); } catch { }
             try { Directory.CreateDirectory(PanelDir); } catch { }
             HardenDataPermissions();
+            if (!_galleryTempCleaned)
+            {
+                _galleryTempCleaned = true;
+                try { IntelGalleryHtml.CleanupOldTempFiles(DataDir); } catch { }
+            }
         }
 
-        // 凭据/快照/历史均属于本机敏感数据：收紧本地数据目录 ACL，仅当前用户、SYSTEM 与管理员可访问。
+        // 凭据/快照/历史均属于本机敏感数据：收紧本地数据目录及其敏感子树的 ACL，
+        // 仅当前用户、SYSTEM 与管理员可访问；失败时下次 EnsureDirs 会重试。
         void HardenDataPermissions()
         {
             if (_dataAclApplied) return;
-            _dataAclApplied = true;
             try
             {
                 string dir = DataDir;
@@ -351,16 +357,66 @@ namespace CodexPanel
                 {
                     var userSid = identity != null ? identity.User : null;
                     if (userSid == null) return;
-                    var sec = new DirectorySecurity();
-                    sec.SetAccessRuleProtection(true, false);
-                    var inherit = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
-                    sec.AddAccessRule(new FileSystemAccessRule(userSid, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
-                    sec.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
-                    sec.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
-                    Directory.SetAccessControl(dir, sec);
+                    ApplyDirectoryAcl(dir, userSid);
+                    string[] sensitiveDirs = new[]
+                    {
+                        PanelDir, AccDir, TrashDir, QuarantineDir, InstDir,
+                        Path.Combine(DataDir, "proxy_hub"),
+                        Path.Combine(DataDir, "temp_gallery")
+                    };
+                    foreach (var sd in sensitiveDirs)
+                    {
+                        try { if (Directory.Exists(sd)) ApplyTreeAcl(sd, userSid); } catch { }
+                    }
+                    try
+                    {
+                        foreach (var f in Directory.GetFiles(DataDir))
+                        {
+                            try { ApplyFileAcl(f, userSid); } catch { }
+                        }
+                    }
+                    catch { }
+                    _dataAclApplied = true;
                 }
             }
             catch { }
+        }
+
+        static void AddAclRules(FileSystemSecurity sec, SecurityIdentifier userSid, bool inherit)
+        {
+            var flags = inherit ? (InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit) : InheritanceFlags.None;
+            sec.AddAccessRule(new FileSystemAccessRule(userSid, FileSystemRights.FullControl, flags, PropagationFlags.None, AccessControlType.Allow));
+            sec.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), FileSystemRights.FullControl, flags, PropagationFlags.None, AccessControlType.Allow));
+            sec.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), FileSystemRights.FullControl, flags, PropagationFlags.None, AccessControlType.Allow));
+        }
+
+        static void ApplyDirectoryAcl(string path, SecurityIdentifier userSid)
+        {
+            var sec = new DirectorySecurity();
+            sec.SetAccessRuleProtection(true, false);
+            AddAclRules(sec, userSid, true);
+            Directory.SetAccessControl(path, sec);
+        }
+
+        static void ApplyFileAcl(string path, SecurityIdentifier userSid)
+        {
+            var sec = new FileSecurity();
+            sec.SetAccessRuleProtection(true, false);
+            AddAclRules(sec, userSid, false);
+            File.SetAccessControl(path, sec);
+        }
+
+        static void ApplyTreeAcl(string root, SecurityIdentifier userSid)
+        {
+            ApplyDirectoryAcl(root, userSid);
+            foreach (var f in Directory.GetFiles(root))
+            {
+                try { ApplyFileAcl(f, userSid); } catch { }
+            }
+            foreach (var d in Directory.GetDirectories(root))
+            {
+                try { ApplyTreeAcl(d, userSid); } catch { }
+            }
         }
 
         // ────────────────────────────── 原子文件操作（带短暂重试） ──────────────────────────────

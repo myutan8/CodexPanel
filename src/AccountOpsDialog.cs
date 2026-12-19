@@ -10,6 +10,7 @@ using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace CodexPanel
@@ -98,6 +99,7 @@ namespace CodexPanel
         int _runConcurrency = 1;
         DateTime _runStartedAt = DateTime.MinValue;
         bool _runHistorySaved;
+        Task _historySaveTask;
         System.Windows.Forms.Timer _elapsedTimer;
         readonly Dictionary<string, DateTime> _rowStartedAt = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
 
@@ -143,6 +145,11 @@ namespace CodexPanel
                 {
                     StopWorker();
                     if (_kind == "intel") { try { SaveIntelHistory(); } catch { } }
+                }
+                var pendingSave = _historySaveTask;
+                if (pendingSave != null)
+                {
+                    try { pendingSave.Wait(4000); } catch { }
                 }
             };
             FormClosed += delegate
@@ -1147,6 +1154,7 @@ namespace CodexPanel
                 Model = _runModel ?? "",
                 Effort = _runEffort ?? "",
                 Concurrency = _runConcurrency,
+                CreatedTicks = DateTime.UtcNow.Ticks,
                 Results = new List<IntelHistoryResult>()
             };
             bool anyFinished = false;
@@ -1184,8 +1192,16 @@ namespace CodexPanel
             }
             if (!anyFinished || batch.Results.Count == 0) return;
             _runHistorySaved = true;
-            // 大回复序列化/落盘放到后台线程，避免测试结束时阻塞 UI；Store 内部有跨线程写锁。
-            ThreadPool.QueueUserWorkItem(delegate { try { IntelHistoryStore.SaveBatch(_svc, batch); } catch { } });
+            // 大回复序列化/落盘放到后台线程，避免测试结束时阻塞 UI；Store 内部有跨线程读写锁。
+            var svcForSave = _svc;
+            _historySaveTask = Task.Run(delegate
+            {
+                for (int attempt = 0; attempt < 3; attempt++)
+                {
+                    try { if (IntelHistoryStore.SaveBatch(svcForSave, batch)) return; } catch { }
+                    try { Thread.Sleep(120); } catch { }
+                }
+            });
         }
 
         static string CompactSvgForHistory(string reply, string svgCode)
@@ -1210,7 +1226,7 @@ namespace CodexPanel
             }
             string html = IntelGalleryHtml.Build(batches);
             string err;
-            if (!IntelGalleryHtml.OpenInAppWindow(html, "CodexPanel-intel-history-", out err))
+            if (!IntelGalleryHtml.OpenInAppWindow(html, "CodexPanel-intel-history-", _svc.DataDir, out err))
             {
                 MessageBox.Show(this, "打开历史画廊失败：" + err, "测智历史记录", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
@@ -1227,6 +1243,7 @@ namespace CodexPanel
                 Model = _runModel ?? "",
                 Effort = _runEffort ?? "",
                 Concurrency = _runConcurrency > 0 ? _runConcurrency : 1,
+                CreatedTicks = DateTime.UtcNow.Ticks,
                 Results = new List<IntelHistoryResult>()
             };
             foreach (var rec in recs)
@@ -1285,7 +1302,7 @@ namespace CodexPanel
             var batch = BuildGalleryBatch(new List<IntelResultRecord> { rec }, true);
             string html = IntelGalleryHtml.Build(new List<IntelHistoryBatch> { batch });
             string err;
-            if (!IntelGalleryHtml.OpenInAppWindow(html, "CodexPanel-intel-preview-", out err))
+            if (!IntelGalleryHtml.OpenInAppWindow(html, "CodexPanel-intel-preview-", _svc.DataDir, out err))
                 MessageBox.Show(this, "打开动画预览失败：" + err, "播放动画", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
 
@@ -1327,7 +1344,7 @@ namespace CodexPanel
             var batch = BuildGalleryBatch(doneList, false);
             string html = IntelGalleryHtml.Build(new List<IntelHistoryBatch> { batch });
             string err;
-            if (!IntelGalleryHtml.OpenInAppWindow(html, "CodexPanel-intel-gallery-", out err))
+            if (!IntelGalleryHtml.OpenInAppWindow(html, "CodexPanel-intel-gallery-", _svc.DataDir, out err))
                 MessageBox.Show(this, "打开画廊失败：" + err, "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
 

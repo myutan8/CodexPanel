@@ -42,6 +42,7 @@ namespace CodexPanel
         public string Model { get; set; }
         public string Effort { get; set; }
         public int Concurrency { get; set; }
+        public long CreatedTicks { get; set; }
         public List<IntelHistoryResult> Results { get; set; }
     }
 
@@ -62,31 +63,34 @@ namespace CodexPanel
 
         public static List<IntelHistoryBatch> Load(CodexService svc)
         {
-            try
+            lock (_writeLock)
             {
-                string path = PathFor(svc);
-                if (!File.Exists(path)) return new List<IntelHistoryBatch>();
-                string txt = File.ReadAllText(path, Encoding.UTF8);
-                if (string.IsNullOrWhiteSpace(txt)) return new List<IntelHistoryBatch>();
-                var list = NewJson().Deserialize<List<IntelHistoryBatch>>(txt) ?? new List<IntelHistoryBatch>();
-                foreach (var b in list)
+                try
                 {
-                    if (b == null) continue;
-                    if (b.Results == null) b.Results = new List<IntelHistoryResult>();
-                    foreach (var r in b.Results)
+                    string path = PathFor(svc);
+                    if (!File.Exists(path)) return new List<IntelHistoryBatch>();
+                    string txt = File.ReadAllText(path, Encoding.UTF8);
+                    if (string.IsNullOrWhiteSpace(txt)) return new List<IntelHistoryBatch>();
+                    var list = NewJson().Deserialize<List<IntelHistoryBatch>>(txt) ?? new List<IntelHistoryBatch>();
+                    foreach (var b in list)
                     {
-                        if (r == null || string.IsNullOrEmpty(r.SvgCode)) continue;
-                        string rep = r.Reply ?? "";
-                        // 完整 HTML 回复已经包含 SVG 时不再重复保留 SvgCode，旧历史读入时同步归一化。
-                        if (rep.IndexOf("<svg", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            rep.IndexOf("<html", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            rep.IndexOf("<!doctype", StringComparison.OrdinalIgnoreCase) >= 0)
-                            r.SvgCode = "";
+                        if (b == null) continue;
+                        if (b.Results == null) b.Results = new List<IntelHistoryResult>();
+                        foreach (var r in b.Results)
+                        {
+                            if (r == null || string.IsNullOrEmpty(r.SvgCode)) continue;
+                            string rep = r.Reply ?? "";
+                            // 完整 HTML 回复已经包含 SVG 时不再重复保留 SvgCode，旧历史读入时同步归一化。
+                            if (rep.IndexOf("<svg", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                rep.IndexOf("<html", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                rep.IndexOf("<!doctype", StringComparison.OrdinalIgnoreCase) >= 0)
+                                r.SvgCode = "";
+                        }
                     }
+                    return list.Take(MaxBatches).ToList();
                 }
-                return list.Take(MaxBatches).ToList();
+                catch { return new List<IntelHistoryBatch>(); }
             }
-            catch { return new List<IntelHistoryBatch>(); }
         }
 
         public static bool SaveBatch(CodexService svc, IntelHistoryBatch batch)
@@ -94,6 +98,7 @@ namespace CodexPanel
             if (svc == null || batch == null) return false;
             lock (_writeLock)
             {
+                string tmp = "";
                 try
                 {
                     Directory.CreateDirectory(svc.PanelDir);
@@ -103,10 +108,11 @@ namespace CodexPanel
                     // 后台写入可能乱序完成；按批次时间倒序归并并只保留最近 10 批。
                     list = list.Where(b => b != null)
                         .OrderByDescending(b => b.Time ?? "")
+                        .ThenByDescending(b => b.CreatedTicks)
                         .ThenByDescending(b => b.Id ?? "")
                         .Take(MaxBatches).ToList();
                     string json = NewJson().Serialize(list);
-                    string tmp = path + ".tmp." + Guid.NewGuid().ToString("N").Substring(0, 8);
+                    tmp = path + ".tmp." + Guid.NewGuid().ToString("N").Substring(0, 8);
                     File.WriteAllText(tmp, json, new UTF8Encoding(false));
                     if (File.Exists(path))
                     {
@@ -119,7 +125,11 @@ namespace CodexPanel
                     }
                     return true;
                 }
-                catch { return false; }
+                catch
+                {
+                    try { if (!string.IsNullOrEmpty(tmp) && File.Exists(tmp)) File.Delete(tmp); } catch { }
+                    return false;
+                }
             }
         }
     }

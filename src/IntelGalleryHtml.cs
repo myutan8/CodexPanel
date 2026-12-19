@@ -68,14 +68,29 @@ namespace CodexPanel
             return null;
         }
 
-        public static bool OpenInAppWindow(string html, string prefix, out string error)
+        public static void CleanupOldTempFiles(string dataRoot)
+        {
+            try
+            {
+                string root = string.IsNullOrEmpty(dataRoot)
+                    ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CodexPanel")
+                    : dataRoot;
+                CleanupTempFiles(Path.Combine(root, "temp_gallery"));
+            }
+            catch { }
+        }
+
+        public static bool OpenInAppWindow(string html, string prefix, string dataRoot, out string error)
         {
             error = "";
             try
             {
-                string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CodexPanel", "temp_gallery");
+                string root = string.IsNullOrEmpty(dataRoot)
+                    ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CodexPanel")
+                    : dataRoot;
+                CleanupOldTempFiles(root);
+                string dir = Path.Combine(root, "temp_gallery");
                 Directory.CreateDirectory(dir);
-                CleanupTempFiles(dir);
                 string path = Path.Combine(dir, prefix + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff") + ".html");
                 File.WriteAllText(path, html, new UTF8Encoding(false));
                 string exe = FindChromiumAppExe();
