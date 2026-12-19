@@ -6,7 +6,9 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -168,6 +170,7 @@ namespace CodexPanel
         readonly object _liveQuotaGate = new object();
         string _lastLiveQuotaKey = "";
         readonly List<string> _tagLibrary = new List<string>();
+        bool _dataAclApplied;
 
         static JavaScriptSerializer NewJson()
         {
@@ -332,6 +335,32 @@ namespace CodexPanel
             try { Directory.CreateDirectory(DataDir); } catch { }
             try { Directory.CreateDirectory(AccDir); } catch { }
             try { Directory.CreateDirectory(PanelDir); } catch { }
+            HardenDataPermissions();
+        }
+
+        // 凭据/快照/历史均属于本机敏感数据：收紧本地数据目录 ACL，仅当前用户、SYSTEM 与管理员可访问。
+        void HardenDataPermissions()
+        {
+            if (_dataAclApplied) return;
+            _dataAclApplied = true;
+            try
+            {
+                string dir = DataDir;
+                if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
+                using (var identity = WindowsIdentity.GetCurrent())
+                {
+                    var userSid = identity != null ? identity.User : null;
+                    if (userSid == null) return;
+                    var sec = new DirectorySecurity();
+                    sec.SetAccessRuleProtection(true, false);
+                    var inherit = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+                    sec.AddAccessRule(new FileSystemAccessRule(userSid, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
+                    sec.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
+                    sec.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
+                    Directory.SetAccessControl(dir, sec);
+                }
+            }
+            catch { }
         }
 
         // ────────────────────────────── 原子文件操作（带短暂重试） ──────────────────────────────
