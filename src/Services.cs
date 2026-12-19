@@ -2506,54 +2506,66 @@ namespace CodexPanel
 
         // ────────────────────────────── 登录/2FA 共享存储与多格式素材导出 ──────────────────────────────
 
+        // 登录列表与回收站共用字段映射，旧备份缺少的可选字段按空值读取。
+        static LoginAccount ParseLoginAccount(Dictionary<string, object> d)
+        {
+            return new LoginAccount
+            {
+                Email = Str(d, "email") ?? "",
+                Password = Str(d, "password") ?? "",
+                TotpSecret = Str(d, "totp_secret") ?? "",
+                Proxy = Str(d, "proxy") ?? "",
+                Locale = Str(d, "locale") ?? "",
+                AccessToken = Str(d, "access_token") ?? "",
+                SessionToken = Str(d, "session_token") ?? "",
+                Plan = Str(d, "plan") ?? "",
+                AtExpires = Str(d, "at_expires") ?? "",
+                Message = Str(d, "message") ?? "",
+                UpdatedAt = Str(d, "updated_at") ?? "",
+                LastRebindAt = Str(d, "last_rebind_at") ?? "",
+                PasswordChangedAt = Str(d, "password_changed_at") ?? "",
+                Note = Str(d, "note") ?? ""
+            };
+        }
+
+        static Dictionary<string, object> LoginAccountFields(LoginAccount a)
+        {
+            var d = new Dictionary<string, object>();
+            d["email"] = a.Email ?? "";
+            d["password"] = a.Password ?? "";
+            d["totp_secret"] = a.TotpSecret ?? "";
+            d["proxy"] = a.Proxy ?? "";
+            d["locale"] = a.Locale ?? "";
+            d["access_token"] = a.AccessToken ?? "";
+            d["session_token"] = a.SessionToken ?? "";
+            d["plan"] = a.Plan ?? "";
+            d["at_expires"] = a.AtExpires ?? "";
+            d["message"] = a.Message ?? "";
+            d["updated_at"] = a.UpdatedAt ?? "";
+            d["last_rebind_at"] = a.LastRebindAt ?? "";
+            d["password_changed_at"] = a.PasswordChangedAt ?? "";
+            d["note"] = a.Note ?? "";
+            return d;
+        }
+
+        public List<LoginAccount> ReadLoginAccountsForUpdate()
+        {
+            var list = ReadStoredList(LoginStorePath, "accounts").ConvertAll(ParseLoginAccount);
+            if (list.Any(a => string.IsNullOrWhiteSpace(a.Email)))
+                throw new InvalidDataException("登录列表存在无效记录，已取消写入");
+            return list;
+        }
+
         public List<LoginAccount> LoadLoginAccounts()
         {
-            var list = new List<LoginAccount>();
-            try
-            {
-                if (!File.Exists(LoginStorePath)) return list;
-                object parsed = DeserializeAny(File.ReadAllText(LoginStorePath, Encoding.UTF8));
-                IEnumerable items = null;
-                var root = parsed as Dictionary<string, object>;
-                if (root != null)
-                {
-                    object arr;
-                    if (root.TryGetValue("accounts", out arr)) items = arr as IEnumerable;
-                }
-                else items = parsed as IEnumerable;
-                if (items == null) return list;
-                foreach (var it in items)
-                {
-                    var d = it as Dictionary<string, object>;
-                    if (d == null) continue;
-                    var a = new LoginAccount
-                    {
-                        Email = Str(d, "email") ?? "",
-                        Password = Str(d, "password") ?? "",
-                        TotpSecret = Str(d, "totp_secret") ?? "",
-                        Proxy = Str(d, "proxy") ?? "",
-                        Locale = Str(d, "locale") ?? "",
-                        AccessToken = Str(d, "access_token") ?? "",
-                        SessionToken = Str(d, "session_token") ?? "",
-                        Plan = Str(d, "plan") ?? "",
-                        AtExpires = Str(d, "at_expires") ?? "",
-                        Message = Str(d, "message") ?? "",
-                        UpdatedAt = Str(d, "updated_at") ?? "",
-                        LastRebindAt = Str(d, "last_rebind_at") ?? "",
-                        PasswordChangedAt = Str(d, "password_changed_at") ?? "",
-                        Note = Str(d, "note") ?? ""
-                    };
-                    if (a.Email.Length > 0) list.Add(a);
-                }
-            }
-            catch { }
-            return list;
+            try { return ReadLoginAccountsForUpdate(); }
+            catch { return new List<LoginAccount>(); }
         }
 
         public int UpsertLoginAccounts(IEnumerable<LoginAccount> incoming)
         {
             if (incoming == null) return 0;
-            var all = LoadLoginAccounts();
+            var all = ReadLoginAccountsForUpdate();
             var byEmail = new Dictionary<string, LoginAccount>(StringComparer.OrdinalIgnoreCase);
             foreach (var cur in all)
             {
@@ -2596,26 +2608,7 @@ namespace CodexPanel
 
         public void SaveLoginAccounts(IEnumerable<LoginAccount> accounts)
         {
-            var list = new List<Dictionary<string, object>>();
-            foreach (var a in accounts)
-            {
-                var d = new Dictionary<string, object>();
-                d["email"] = a.Email ?? "";
-                d["password"] = a.Password ?? "";
-                d["totp_secret"] = a.TotpSecret ?? "";
-                d["proxy"] = a.Proxy ?? "";
-                d["locale"] = a.Locale ?? "";
-                d["access_token"] = a.AccessToken ?? "";
-                d["session_token"] = a.SessionToken ?? "";
-                d["plan"] = a.Plan ?? "";
-                d["at_expires"] = a.AtExpires ?? "";
-                d["message"] = a.Message ?? "";
-                d["updated_at"] = a.UpdatedAt ?? "";
-                d["last_rebind_at"] = a.LastRebindAt ?? "";
-                d["password_changed_at"] = a.PasswordChangedAt ?? "";
-                d["note"] = a.Note ?? "";
-                list.Add(d);
-            }
+            var list = accounts.Select(LoginAccountFields).ToList();
             var root = new Dictionary<string, object>();
             root["version"] = 2;
             root["accounts"] = list;
@@ -2862,7 +2855,10 @@ namespace CodexPanel
             try { text = File.ReadAllText(path, Encoding.UTF8); }
             catch (FileNotFoundException) { return new List<Dictionary<string, object>>(); }
             catch (DirectoryNotFoundException) { return new List<Dictionary<string, object>>(); }
-            var parsed = DeserializeAny(text);
+            object parsed;
+            try { parsed = DeserializeAny(text); }
+            catch (ArgumentException) { throw new InvalidDataException("本地清单解析失败，已取消写入"); }
+            catch (InvalidOperationException) { throw new InvalidDataException("本地清单解析失败，已取消写入"); }
             var root = parsed as Dictionary<string, object>;
             var rows = (root == null ? parsed : DictVal(root, key)) as IList;
             if (rows == null) throw new InvalidDataException("本地清单格式错误，已取消写入");
@@ -3201,20 +3197,7 @@ namespace CodexPanel
                 Directory.CreateDirectory(TrashDir);
                 string id = "login_" + DateTime.Now.ToString("yyyyMMddHHmmss") + "_" + Guid.NewGuid().ToString("N").Substring(0, 6);
                 string payloadName = id + ".json";
-                var payload = new Dictionary<string, object>();
-                payload["email"] = acc.Email;
-                payload["password"] = acc.Password;
-                payload["totp_secret"] = acc.TotpSecret;
-                payload["proxy"] = acc.Proxy;
-                payload["locale"] = acc.Locale;
-                payload["access_token"] = acc.AccessToken;
-                payload["session_token"] = acc.SessionToken;
-                payload["plan"] = acc.Plan;
-                payload["at_expires"] = acc.AtExpires;
-                payload["message"] = acc.Message;
-                payload["updated_at"] = acc.UpdatedAt;
-                payload["last_rebind_at"] = acc.LastRebindAt;
-                payload["note"] = acc.Note;
+                var payload = LoginAccountFields(acc);
 
                 var entry = new Dictionary<string, object>();
                 entry["id"] = id;
@@ -3300,24 +3283,12 @@ namespace CodexPanel
                 }
                 else
                 {
-                    var d = ReadJson(payloadPath);
-                    var restored = new LoginAccount
-                    {
-                        Email = Str(d, "email") ?? "",
-                        Password = Str(d, "password") ?? "",
-                        TotpSecret = Str(d, "totp_secret") ?? "",
-                        Proxy = Str(d, "proxy") ?? "",
-                        Locale = Str(d, "locale") ?? "",
-                        AccessToken = Str(d, "access_token") ?? "",
-                        SessionToken = Str(d, "session_token") ?? "",
-                        Plan = Str(d, "plan") ?? "",
-                        AtExpires = Str(d, "at_expires") ?? "",
-                        Message = "已从回收站还原",
-                        UpdatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
-                        LastRebindAt = Str(d, "last_rebind_at") ?? "",
-                        Note = Str(d, "note") ?? ""
-                    };
-                    var all = LoadLoginAccounts();
+                    var restored = ParseLoginAccount(ReadJson(payloadPath));
+                    if (string.IsNullOrWhiteSpace(restored.Email))
+                    { message = "登录备份缺少账号信息，已保留回收站副本"; return false; }
+                    restored.Message = "已从回收站还原";
+                    restored.UpdatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+                    var all = ReadLoginAccountsForUpdate();
                     all.RemoveAll(x => string.Equals(x.Email, restored.Email, StringComparison.OrdinalIgnoreCase));
                     all.Add(restored);
                     SaveLoginAccounts(all);

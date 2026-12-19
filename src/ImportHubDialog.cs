@@ -746,7 +746,7 @@ namespace CodexPanel
                     Ui(NotifyUpdated);
                 }
             }
-            catch { }
+            catch { AppendLog("本地登录列表读写失败，未同步保存。请检查文件占用和列表格式。"); }
 
             var list = new List<Dictionary<string, object>>();
             foreach (var a in accs)
@@ -881,7 +881,7 @@ namespace CodexPanel
                                                 }
                                             });
                                         }
-                                        catch { }
+                                        catch { AppendLog("存档已保存，登录列表同步失败。请检查文件占用和列表格式。"); }
                                     }
                                     AppendLog((poolOnly ? "✓ 已加入号池（仅 AT）「" : "✓ 已导入切号存档「") + fl + "」(" + em + " · " + (string.IsNullOrEmpty(plan) ? "—" : plan.ToUpperInvariant()) + ")");
                                     Ui(NotifyUpdated);

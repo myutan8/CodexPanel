@@ -33,6 +33,7 @@ namespace CodexPanel
                 case "atomic": AtomicFailure(); break;
                 case "trash-write": TrashWriteFailure(); break;
                 case "trash-purge": TrashPurgeFailure(); break;
+                case "trash-restore": TrashRestoreValidation(); break;
                 default: throw new ArgumentException("Unknown test");
             }
         }
@@ -159,6 +160,37 @@ namespace CodexPanel
             Check(svc.PurgeTrashItems(new[] { "case" }) == 0, "mismatched payload purged");
             Check(File.ReadAllText(svc.TrashManifestPath) == mismatched &&
                   File.Exists(Path.Combine(svc.TrashDir, "other.json")), "unrelated file changed");
+        }
+
+        static void TrashRestoreValidation()
+        {
+            var svc = new CodexService();
+            var account = new LoginAccount { Email = "roundtrip@example.invalid", Note = "original",
+                LastRebindAt = "2025-01-10", PasswordChangedAt = "2025-01-11" };
+            Check(svc.MoveLoginAccountToTrash(account), "setup login");
+            string msg;
+            var item = svc.LoadTrashItems()[0];
+            Check(svc.RestoreTrashItem(item.Id, out msg), "restore failed");
+            var saved = svc.LoadLoginAccounts()[0];
+            Check(saved.PasswordChangedAt == account.PasswordChangedAt && saved.LastRebindAt == account.LastRebindAt
+                  && saved.Note == account.Note, "login metadata lost");
+
+            Check(svc.MoveLoginAccountToTrash(account), "second backup");
+            item = svc.LoadTrashItems()[0];
+            File.WriteAllText(svc.LoginStorePath, "{");
+            Check(!svc.RestoreTrashItem(item.Id, out msg), "restore overwrote an unreadable store");
+            bool rejected = false;
+            try { svc.UpsertLoginAccounts(new[] { account }); }
+            catch (InvalidDataException) { rejected = true; }
+            Check(rejected, "import accepted an unreadable store");
+            Check(File.ReadAllText(svc.LoginStorePath) == "{" && svc.LoadTrashItems().Count == 1, "store overwritten");
+            File.WriteAllText(svc.LoginStorePath, "[]");
+            string payload = Path.Combine(svc.TrashDir, item.PayloadFile);
+            File.WriteAllText(payload, "{}");
+            Check(!svc.RestoreTrashItem(item.Id, out msg), "empty payload accepted");
+            Check(File.Exists(payload) && svc.LoadTrashItems().Count == 1, "invalid payload discarded");
+            File.WriteAllText(payload, "{\"email\":\"roundtrip@example.invalid\"}");
+            Check(svc.RestoreTrashItem(item.Id, out msg), "legacy payload rejected");
         }
 
         static void HelperRoot()

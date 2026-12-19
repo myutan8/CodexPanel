@@ -66,6 +66,7 @@ namespace CodexPanel
         System.Windows.Forms.Timer _totpTimer;
         Process _proc;
         bool _busy;
+        bool _storeUnavailable;
         int _doneCount;
         int _okCount;
         int _totalCount;
@@ -763,14 +764,38 @@ namespace CodexPanel
 
         void LoadStore()
         {
-            _accounts.Clear();
-            _accounts.AddRange(_svc.LoadLoginAccounts());
+            try
+            {
+                var loaded = _svc.ReadLoginAccountsForUpdate();
+                _accounts.Clear();
+                _accounts.AddRange(loaded);
+                _storeUnavailable = false;
+            }
+            catch
+            {
+                if (!_storeUnavailable) AppendLog("登录列表读取失败，已暂停修改。请检查文件或占用后按 F5 重试。");
+                _storeUnavailable = true;
+            }
         }
 
-        void SaveStore()
+        bool CanUpdateStore()
         {
-            try { _svc.SaveLoginAccounts(_accounts); }
-            catch (Exception ex) { AppendLog("保存账号列表失败：" + ex.Message); }
+            if (!_storeUnavailable) return true;
+            _toast("登录列表读取失败，请检查文件或占用后按 F5 重试", Theme.Red);
+            return false;
+        }
+
+        bool SaveStore()
+        {
+            if (!CanUpdateStore()) return false;
+            try { _svc.SaveLoginAccounts(_accounts); return true; }
+            catch
+            {
+                const string msg = "账号列表写入失败，本次修改未保存。请检查文件占用和磁盘空间";
+                AppendLog(msg);
+                _toast(msg, Theme.Red);
+                return false;
+            }
         }
 
         void AppendHistory(string tag, LoginAccount a, string oldSecret, string newSecret)
@@ -1143,6 +1168,7 @@ namespace CodexPanel
 
         void ImportRawText(string text, bool clearInput)
         {
+            if (!CanUpdateStore()) return;
             int added = 0, bad = 0;
             foreach (var raw in text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
             {
@@ -1177,7 +1203,7 @@ namespace CodexPanel
             }
             if (added > 0)
             {
-                SaveStore();
+                if (!SaveStore()) { ReloadFromStore(); return; }
                 RefreshGrid();
                 if (clearInput) _txtInput.Text = "";
             }
@@ -1188,6 +1214,7 @@ namespace CodexPanel
 
         void AddSingleAccount()
         {
+            if (!CanUpdateStore()) return;
             var acc = new LoginAccount();
             if (DarkDialogs.EditLoginAccount(FindForm(), acc, true))
             {
@@ -1199,7 +1226,7 @@ namespace CodexPanel
                 target.Note = acc.Note;
                 target.UpdatedAt = NowText();
                 if (string.IsNullOrEmpty(target.Message)) target.Message = "手动添加";
-                SaveStore();
+                if (!SaveStore()) { ReloadFromStore(); return; }
                 RefreshGrid();
                 _toast("已添加账号 " + target.Email, Theme.Emerald);
             }
@@ -1207,11 +1234,12 @@ namespace CodexPanel
 
         void EditAccount(LoginAccount acc)
         {
+            if (!CanUpdateStore()) return;
             if (_busy) { _toast("任务运行中暂不可编辑", Theme.Amber); return; }
             if (DarkDialogs.EditLoginAccount(FindForm(), acc, false))
             {
                 acc.UpdatedAt = NowText();
-                SaveStore();
+                if (!SaveStore()) { ReloadFromStore(); return; }
                 RefreshGrid();
                 _toast("已更新账号配置", Theme.Emerald);
             }
@@ -1219,6 +1247,7 @@ namespace CodexPanel
 
         void DeleteSelected()
         {
+            if (!CanUpdateStore()) return;
             if (_busy) { _toast("任务运行中暂不可移入回收站", Theme.Amber); return; }
             var sel = SelectedAccounts();
             if (sel.Count == 0) { _toast("请先选中要移入回收站的行", Theme.Amber); return; }
@@ -1440,7 +1469,7 @@ namespace CodexPanel
             }
             DarkDialogs.ShowTextViewer(owner ?? FindForm(),
                 "换绑结果 · 请妥善保存新的 2FA 素材",
-                "以下 " + lines.Count + " 个账号的新密钥已自动落盘到列表与 twofa_history.log（按最新换绑倒序，已按邮箱去重）：",
+                "以下 " + lines.Count + " 个账号的新密钥按最新换绑倒序排列，已按邮箱去重。请确认列表和留档已保存。",
                 string.Join("\r\n", lines.ToArray()),
                 "rebind_2fa_new_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".txt");
         }
@@ -1540,6 +1569,7 @@ namespace CodexPanel
 
         void RunOp(string op, List<LoginAccount> targets)
         {
+            if (!CanUpdateStore()) return;
             if (_busy) return;
             PersistOptions();
 
@@ -1771,7 +1801,7 @@ namespace CodexPanel
                         {
                             DarkDialogs.ShowTextViewer(FindForm(),
                                 "改密结果 · 请妥善保存最新账号密码",
-                                "以下 " + _lastPwdLines.Count + " 个账号的新密码已通过重登验证并写入本地列表（2FA 保持不变，关联切号存档已标记需重新授权）：",
+                                "以下 " + _lastPwdLines.Count + " 个账号的新密码已通过重登验证，2FA 保持不变。请确认本地列表已保存。",
                                 string.Join("\r\n", _lastPwdLines.ToArray()),
                                 "changed_passwords_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".txt");
                         }
@@ -1880,9 +1910,9 @@ namespace CodexPanel
             a.TotpSecret = TotpEngine.NormalizeSecret(secret);
             a.Message = "新 2FA 已生成，待激活确认";
             a.UpdatedAt = NowText();
-            SaveStore();
+            bool saved = SaveStore();
             AppendHistory("CANDIDATE", a, OldSecretOf(email), a.TotpSecret);
-            AppendLog("  " + email + " · 新 2FA 候选密钥已即时落盘");
+            if (saved) AppendLog("  " + email + " · 新 2FA 候选密钥已保存到账号列表");
             RefreshGrid();
         }
 
