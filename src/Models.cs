@@ -1,6 +1,7 @@
 // Models.cs —— 核心领域模型（账号快照、本地元数据/额度缓存、登录/2FA 账号、实例、自检与配置）
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 
 namespace CodexPanel
 {
@@ -17,6 +18,35 @@ namespace CodexPanel
         public bool Valid;
         public string Error;
         public string AuthMode;
+
+        // Team 工作区成员可能共用同一个 chatgpt_account_id，但 user_id/邮箱/Token 不同；
+        // 用复合标识区分同一工作区下的多个成员账号。
+        public string IdentityKey
+        {
+            get
+            {
+                if (string.IsNullOrEmpty(AccountId)) return "";
+                string discriminator = !string.IsNullOrEmpty(UserId)
+                    ? UserId.Trim().ToLowerInvariant()
+                    : (Email ?? "").Trim().ToLowerInvariant();
+                if (discriminator.Length == 0) return AccountId;
+                return AccountId + "|" + discriminator;
+            }
+        }
+
+        public static bool SameIdentity(AuthInfo a, AuthInfo b)
+        {
+            if (a == null || b == null) return false;
+            if (string.IsNullOrEmpty(a.AccountId) || string.IsNullOrEmpty(b.AccountId)) return false;
+            if (!string.Equals(a.AccountId, b.AccountId, StringComparison.OrdinalIgnoreCase)) return false;
+            string au = (a.UserId ?? "").Trim();
+            string bu = (b.UserId ?? "").Trim();
+            if (au.Length > 0 && bu.Length > 0) return string.Equals(au, bu, StringComparison.OrdinalIgnoreCase);
+            string ae = (a.Email ?? "").Trim();
+            string be = (b.Email ?? "").Trim();
+            if (ae.Length > 0 && be.Length > 0) return string.Equals(ae, be, StringComparison.OrdinalIgnoreCase);
+            return true;
+        }
     }
 
     internal sealed class AccountMeta
@@ -29,8 +59,29 @@ namespace CodexPanel
         public double? CachedWeekUsed;
         public string CachedWeekResetsAt = "";
         public string CachedQuotaAt = "";
+        public string CachedQuotaSource = ""; // "server" | "local_session"
+
+        public static bool IsResetTimePassed(string resetsAt)
+        {
+            string raw = (resetsAt ?? "").Trim();
+            if (raw.Length == 0) return false;
+            try
+            {
+                double epochSec;
+                if (double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out epochSec) && epochSec > 1000000000)
+                    return DateTimeOffset.FromUnixTimeSeconds((long)epochSec).LocalDateTime <= DateTime.Now;
+                DateTimeOffset dto;
+                if (DateTimeOffset.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out dto))
+                    return dto.LocalDateTime <= DateTime.Now;
+                DateTime dt;
+                if (DateTime.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out dt))
+                    return dt <= DateTime.Now;
+            }
+            catch { }
+            return false;
+        }
         public string SubscriptionUntil = ""; // YYYY-MM-DD (Plus / Pro / Team 订阅到期日)
-        public string AuthStatus = "";        // ok | rate_limited | auth_expired | at_only
+        public string AuthStatus = "";        // ok | quota_exhausted | rate_limited(模型容量限流) | auth_expired | at_only
         public string AuthStatusDetail = "";
         public string QuickStatus = "";       // full | light_risk | suspect_degraded | rate_limited | auth_expired | unknown | frozen
         public string QuickLabel = "";        // 满血 / 轻风控 / 疑似降智 / 限流 / 失效 / 未测 / 静置
@@ -112,7 +163,7 @@ namespace CodexPanel
         {
             get
             {
-                if (Info != null && !string.IsNullOrEmpty(Info.AccountId)) return Info.AccountId;
+                if (Info != null && !string.IsNullOrEmpty(Info.AccountId)) return Info.IdentityKey;
                 return "label:" + (Label ?? "");
             }
         }
@@ -186,6 +237,25 @@ namespace CodexPanel
 
         public bool IsSubscriptionExpiry { get { return SubscriptionExpiryDate.HasValue; } }
 
+        // 缓存里的已用百分比；如果该窗口的重置时间已经过去，按新窗口已用 0%（满额）展示，等待下次刷新拿到服务端最新值。
+        public double? EffectiveCached5hUsed
+        {
+            get
+            {
+                if (Meta == null || !Meta.Cached5hUsed.HasValue) return null;
+                return AccountMeta.IsResetTimePassed(Meta.Cached5hResetsAt) ? 0.0 : Meta.Cached5hUsed.Value;
+            }
+        }
+
+        public double? EffectiveCachedWeekUsed
+        {
+            get
+            {
+                if (Meta == null || !Meta.CachedWeekUsed.HasValue) return null;
+                return AccountMeta.IsResetTimePassed(Meta.CachedWeekResetsAt) ? 0.0 : Meta.CachedWeekUsed.Value;
+            }
+        }
+
         public string EffectiveStatusCode
         {
             get
@@ -195,9 +265,16 @@ namespace CodexPanel
                 string st = Meta != null ? (Meta.AuthStatus ?? "") : "";
                 if (st == "auth_expired") return "auth_expired";
                 if (st == "rate_limited") return "rate_limited";
-                if (Meta != null && ((HasFiveHourQuota && Meta.Cached5hUsed.HasValue && Meta.Cached5hUsed.Value >= 100.0) ||
-                                     (Meta.CachedWeekUsed.HasValue && Meta.CachedWeekUsed.Value >= 100.0)))
-                    return "rate_limited";
+                double? e5 = HasFiveHourQuota ? EffectiveCached5hUsed : null;
+                double? ew = EffectiveCachedWeekUsed;
+                if (Meta != null && ((e5.HasValue && e5.Value >= 100.0) || (ew.HasValue && ew.Value >= 100.0)))
+                    return "quota_exhausted";
+                if (st == "quota_exhausted")
+                {
+                    // 服务端上次标记额度用尽，但缓存窗口的重置时间已过且按当前有效额度已不满：
+                    // 旧的 quota_exhausted 状态已经过期，不再继续把账号筛进“额度用尽”。
+                    if (!e5.HasValue && !ew.HasValue) return "quota_exhausted";
+                }
                 if (IsExpired) return "auth_expired";
                 return "ok";
             }
@@ -223,14 +300,16 @@ namespace CodexPanel
             {
                 if (Meta == null || (!Meta.Cached5hUsed.HasValue && !Meta.CachedWeekUsed.HasValue)) return "—";
                 var parts = new List<string>();
-                if (HasFiveHourQuota && Meta.Cached5hUsed.HasValue)
+                double? e5 = HasFiveHourQuota ? EffectiveCached5hUsed : null;
+                if (e5.HasValue)
                 {
-                    double rem = Math.Max(0, Math.Min(100, 100.0 - Meta.Cached5hUsed.Value));
+                    double rem = Math.Max(0, Math.Min(100, 100.0 - e5.Value));
                     parts.Add("5h 剩余 " + Math.Round(rem).ToString("0") + "%");
                 }
-                if (Meta.CachedWeekUsed.HasValue)
+                double? ew = EffectiveCachedWeekUsed;
+                if (ew.HasValue)
                 {
-                    double rem = Math.Max(0, Math.Min(100, 100.0 - Meta.CachedWeekUsed.Value));
+                    double rem = Math.Max(0, Math.Min(100, 100.0 - ew.Value));
                     parts.Add("周 剩余 " + Math.Round(rem).ToString("0") + "%");
                 }
                 if (parts.Count == 0) return "—";
@@ -423,7 +502,7 @@ namespace CodexPanel
 
     internal sealed class AppSettings
     {
-        public bool MinimizeToTray = true;
+        public bool MinimizeToTray = false;
         public bool CloseToTray = false;
         public bool ShowTrayBalloon = true;
         public bool PrivacyMode = false;

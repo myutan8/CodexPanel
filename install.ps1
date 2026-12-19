@@ -93,7 +93,7 @@ if (-not $NoRegistry) {
         $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\CodexPanel'
         if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
         Set-ItemProperty -Path $key -Name 'DisplayName' -Value 'Codex 账号面板'
-        Set-ItemProperty -Path $key -Name 'DisplayVersion' -Value '1.2.0'
+        Set-ItemProperty -Path $key -Name 'DisplayVersion' -Value '1.3.0'
         Set-ItemProperty -Path $key -Name 'Publisher' -Value 'CodexPanel'
         Set-ItemProperty -Path $key -Name 'InstallLocation' -Value $InstallDir
         Set-ItemProperty -Path $key -Name 'DisplayIcon' -Value ($targetExe + ',0')

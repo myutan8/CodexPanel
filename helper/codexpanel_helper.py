@@ -578,16 +578,18 @@ def probe_usage_and_subscription(
             if parsed["plan"]:
                 res["plan"] = parsed["plan"]
             if parsed["limit_reached"]:
-                res["auth_status"] = "rate_limited"
-                res["auth_detail"] = "配额已达上限"
+                # 额度用尽与“模型容量限流（Selected model is at capacity）”是两类状态，不能混用“限流”标签。
+                res["auth_status"] = "quota_exhausted"
+                res["auth_detail"] = "额度已用尽"
         elif r.status_code in (401, 403):
             res["ok"] = False
             res["auth_status"] = "auth_expired"
             res["auth_detail"] = f"授权失效 (HTTP {r.status_code})"
             return res
         elif r.status_code == 429:
-            res["auth_status"] = "rate_limited"
-            res["auth_detail"] = "429 达上限"
+            # 额度查询接口本身被限频，不是模型容量限流；稍后重试即可，不覆盖为账号限流状态。
+            res["auth_status"] = "endpoint_rate_limited"
+            res["auth_detail"] = "额度查询接口 429（稍后再查）"
     except Exception as exc:
         last_net_err = str(exc)
         emit_log(f"wham/usage 查询跳过: {exc}")
@@ -1158,7 +1160,7 @@ def _parse_batch_options(req: dict):
     delay_single = _clamp_float(options.get("delay_seconds", 0), 0.0, 60.0, 0.0)
     delay_min = _clamp_float(options.get("delay_min", delay_single), 0.0, 60.0, delay_single)
     delay_max = _clamp_float(options.get("delay_max", max(delay_min, delay_single)), delay_min, 120.0, max(delay_min, delay_single))
-    timeout = _clamp_float(options.get("timeout", 40), 10.0, 120.0, 40.0)
+    timeout = _clamp_float(options.get("timeout", 40), 10.0, 1800.0, 40.0)
     locale = norm_locale(options.get("locale", ""))
     cb_limit = _clamp_int(options.get("circuit_breaker_limit", 6), 0, 100, 6)
     raw_pool = options.get("proxy_pool") or []
@@ -2259,10 +2261,16 @@ def _extract_svg(text: str) -> tuple[str, dict]:
     """从模型输出中提取并净化 <svg>...</svg>，返回 (svg_code, stats)。"""
     raw = str(text or "")
     m = re.search(r"<svg\b[^>]*>[\s\S]*?</svg>", raw, flags=re.IGNORECASE)
-    if not m:
+    start = re.search(r"<svg\b[^>]*>", raw, flags=re.IGNORECASE)
+    if not m and not start:
         return "", {"valid": False, "elements": 0, "chars": 0, "grade": "fail", "grade_label": "未产出 SVG"}
-
-    svg = m.group(0)
+    if m:
+        svg = m.group(0)
+    else:
+        # 模型偶尔输出超长 HTML/SVG 或漏掉闭合标签：保留从 <svg> 开始的部分并补齐闭合标签，尽量仍能预览。
+        svg = raw[start.start():].strip()
+        if not re.search(r"</svg>\s*$", svg, flags=re.IGNORECASE):
+            svg += "</svg>"
     # 剥离潜在脚本/外部对象/内联事件处理器，保证本地渲染安全
     svg = re.sub(r"<script\b[^>]*>[\s\S]*?</script>", "", svg, flags=re.IGNORECASE)
     svg = re.sub(r"<foreignObject\b[^>]*>[\s\S]*?</foreignObject>", "", svg, flags=re.IGNORECASE)
@@ -2344,7 +2352,8 @@ def _send_codex_ping(
     default_chain = DEFAULT_WAKE_MODELS if prefer_cheapest else DEFAULT_INTEL_MODELS
     models_to_try = [model] if model else list(default_chain)
     # 单一指定模型遇到临时上游错误时也允许重试 1 次
-    if len(models_to_try) == 1:
+    # 长超时的大生成请求（如鹈鹕高推理）不自动重复第二次，避免在固定超时点被连续截断两次。
+    if len(models_to_try) == 1 and float(timeout or 0) < 300.0:
         models_to_try = [models_to_try[0], models_to_try[0]]
     last_err = ""
     last_status = 0
@@ -2643,14 +2652,15 @@ def probe_account_intelligence(
             prompt = str(custom_prompt or "").strip() or "Explain in 2 sentences what a closure is."
             instr = "Answer clearly, accurately, and concisely."
 
-        llm_timeout = max(float(timeout or 60), 75.0)
+        llm_timeout = max(float(timeout or 60), 180.0)
         ping = _send_codex_ping(
             access_token, acct_id,
             prompt=prompt,
             instructions=instr,
             model=model,
             reasoning_effort=reasoning_effort,
-            max_reply_chars=45000,
+            # 鹈鹕可能输出超长 HTML/SVG，必须在完整回复上提取 <svg>，不能被 45000 字截断切掉闭合标签。
+            max_reply_chars=(0 if mode == "pelican" else 45000),
             proxy=proxy,
             timeout=llm_timeout,
         )
@@ -2761,8 +2771,10 @@ def do_probe_intelligence(req: dict) -> int:
     stage_text = stage_labels.get(test_mode, "账号测智")
     if test_mode == "fingerprint":
         req_timeout = max(float(timeout or 60), 150.0)
-    elif test_mode in ("pelican", "logic", "custom"):
-        req_timeout = max(float(timeout or 60), 75.0)
+    elif test_mode == "pelican":
+        req_timeout = max(float(timeout or 60), 1200.0)
+    elif test_mode in ("logic", "custom"):
+        req_timeout = max(float(timeout or 60), 300.0)
     else:
         req_timeout = min(30.0, timeout)
 

@@ -12,6 +12,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
+using System.Management;
 using Microsoft.Win32;
 
 namespace CodexPanel
@@ -164,6 +165,9 @@ namespace CodexPanel
 
         readonly object _stateLock = new object();
         readonly Dictionary<string, AccountMeta> _metaByAccountId = new Dictionary<string, AccountMeta>(StringComparer.OrdinalIgnoreCase);
+        readonly object _liveQuotaGate = new object();
+        string _lastLiveQuotaKey = "";
+        readonly List<string> _tagLibrary = new List<string>();
 
         static JavaScriptSerializer NewJson()
         {
@@ -409,7 +413,10 @@ namespace CodexPanel
                 if (!File.Exists(SettingsPath)) return;
                 var d = NewJson().Deserialize<Dictionary<string, object>>(File.ReadAllText(SettingsPath, Encoding.UTF8));
                 if (d == null) return;
-                Settings.MinimizeToTray = BoolVal(d, "minimize_to_tray", true);
+                // v1.2.0：最小化默认保留任务栏图标（隐藏到托盘会导致任务栏图标不亮、无法点击还原）；
+                // 旧版本默认 true 的配置一次性迁移为 false，之后用户仍可在设置中主动开启隐藏到托盘。
+                int settingsVer = IntVal(d, "version", 1);
+                Settings.MinimizeToTray = settingsVer < 3 ? false : BoolVal(d, "minimize_to_tray", false);
                 Settings.CloseToTray = BoolVal(d, "close_to_tray", false);
                 Settings.ShowTrayBalloon = BoolVal(d, "show_tray_balloon", true);
                 Settings.PrivacyMode = BoolVal(d, "privacy_mode", false);
@@ -447,7 +454,7 @@ namespace CodexPanel
             try
             {
                 var d = new Dictionary<string, object>();
-                d["version"] = 2;
+                d["version"] = 3;
                 d["minimize_to_tray"] = Settings.MinimizeToTray;
                 d["close_to_tray"] = Settings.CloseToTray;
                 d["show_tray_balloon"] = Settings.ShowTrayBalloon;
@@ -486,10 +493,30 @@ namespace CodexPanel
             lock (_stateLock)
             {
                 _metaByAccountId.Clear();
+                _tagLibrary.Clear();
                 try
                 {
                     if (!File.Exists(MetaPath)) return;
                     var root = NewJson().Deserialize<Dictionary<string, object>>(File.ReadAllText(MetaPath, Encoding.UTF8));
+                    try
+                    {
+                        object tagsObj;
+                        if (root != null && root.TryGetValue("tags", out tagsObj) && tagsObj != null)
+                        {
+                            var arr = tagsObj as object[];
+                            if (arr == null && tagsObj is ArrayList) arr = ((ArrayList)tagsObj).ToArray();
+                            if (arr != null)
+                            {
+                                foreach (var o in arr)
+                                {
+                                    string t = (o ?? "").ToString().Trim();
+                                    if (t.Length == 0) continue;
+                                    if (!_tagLibrary.Any(x => string.Equals(x, t, StringComparison.OrdinalIgnoreCase))) _tagLibrary.Add(t);
+                                }
+                            }
+                        }
+                    }
+                    catch { }
                     var items = GetChildDict(root, "accounts");
                     if (items == null) return;
                     foreach (var kv in items)
@@ -507,6 +534,7 @@ namespace CodexPanel
                         if (d.TryGetValue("cached_week_used", out vw) && vw != null) m.CachedWeekUsed = Num(vw);
                         m.CachedWeekResetsAt = Str(d, "cached_week_resets_at") ?? "";
                         m.CachedQuotaAt = Str(d, "cached_quota_at") ?? "";
+                        m.CachedQuotaSource = Str(d, "cached_quota_source") ?? "";
                         m.SubscriptionUntil = Str(d, "subscription_until") ?? "";
                         m.AuthStatus = Str(d, "auth_status") ?? "";
                         m.AuthStatusDetail = Str(d, "auth_status_detail") ?? "";
@@ -549,6 +577,7 @@ namespace CodexPanel
                         if (m.CachedWeekUsed.HasValue) d["cached_week_used"] = m.CachedWeekUsed.Value;
                         if (!string.IsNullOrEmpty(m.CachedWeekResetsAt)) d["cached_week_resets_at"] = m.CachedWeekResetsAt;
                         if (!string.IsNullOrEmpty(m.CachedQuotaAt)) d["cached_quota_at"] = m.CachedQuotaAt;
+                        if (!string.IsNullOrEmpty(m.CachedQuotaSource)) d["cached_quota_source"] = m.CachedQuotaSource;
                         if (!string.IsNullOrEmpty(m.SubscriptionUntil)) d["subscription_until"] = m.SubscriptionUntil;
                         if (!string.IsNullOrEmpty(m.AuthStatus)) d["auth_status"] = m.AuthStatus;
                         if (!string.IsNullOrEmpty(m.AuthStatusDetail)) d["auth_status_detail"] = m.AuthStatusDetail;
@@ -569,6 +598,7 @@ namespace CodexPanel
                     }
                     var root = new Dictionary<string, object>();
                     root["version"] = 2;
+                    root["tags"] = new List<string>(_tagLibrary);
                     root["accounts"] = map;
                     AtomicWriteText(MetaPath, NewJson().Serialize(root));
                 }
@@ -595,10 +625,39 @@ namespace CodexPanel
         {
             if (string.IsNullOrEmpty(accountId)) return;
             var m = GetOrCreateMeta(accountId);
-            m.Tag = AccountMeta.JoinTags(AccountMeta.ParseTags(tag));
+            var parsed = AccountMeta.ParseTags(tag);
+            m.Tag = AccountMeta.JoinTags(parsed);
             m.Note = (note ?? "").Trim();
             m.Pinned = pinned;
+            lock (_stateLock) { AddTagsToLibraryLocked(parsed); }
             SaveMeta();
+        }
+
+        bool AddTagsToLibraryLocked(IEnumerable<string> tags)
+        {
+            if (tags == null) return false;
+            bool changed = false;
+            foreach (var raw in tags)
+            {
+                if (string.IsNullOrWhiteSpace(raw)) continue;
+                foreach (var t in AccountMeta.ParseTags(raw))
+                {
+                    if (!_tagLibrary.Any(x => string.Equals(x, t, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        _tagLibrary.Add(t);
+                        changed = true;
+                    }
+                }
+            }
+            return changed;
+        }
+
+        // 记录用户创建/使用过的标签；即使之后某个标签暂时没有账号使用，也会保留在筛选/快捷选择里。
+        public void RememberTags(IEnumerable<string> tags)
+        {
+            bool changed = false;
+            lock (_stateLock) { changed = AddTagsToLibraryLocked(tags); }
+            if (changed) SaveMeta();
         }
 
         public List<KeyValuePair<string, int>> GetAllTagCounts(IEnumerable<AccountSnapshot> accounts)
@@ -617,6 +676,15 @@ namespace CodexPanel
                         map.TryGetValue(t, out c);
                         map[t] = c + 1;
                     }
+                }
+            }
+            lock (_stateLock)
+            {
+                foreach (var t in _tagLibrary)
+                {
+                    if (string.IsNullOrWhiteSpace(t)) continue;
+                    if (!display.ContainsKey(t)) display[t] = t;
+                    if (!map.ContainsKey(t)) map[t] = 0;
                 }
             }
             var res = new List<KeyValuePair<string, int>>();
@@ -639,6 +707,10 @@ namespace CodexPanel
                 {
                     foreach (var parsed in AccountMeta.ParseTags(t)) tagList.Add(parsed);
                 }
+            }
+            if ((mode == "add" || mode == "replace") && tagList.Count > 0)
+            {
+                lock (_stateLock) { AddTagsToLibraryLocked(tagList); }
             }
             int updated = 0;
             foreach (var a in targets)
@@ -709,6 +781,7 @@ namespace CodexPanel
             }
             string upd = quota.UpdatedAt.HasValue ? quota.UpdatedAt.Value.ToString("yyyy-MM-dd HH:mm") : DateTime.Now.ToString("yyyy-MM-dd HH:mm");
             if (m.CachedQuotaAt != upd) { m.CachedQuotaAt = upd; changed = true; }
+            if (m.CachedQuotaSource != "local_session") { m.CachedQuotaSource = "local_session"; changed = true; }
             if (changed) SaveMeta();
         }
 
@@ -725,6 +798,7 @@ namespace CodexPanel
             if (!string.IsNullOrEmpty(authStatus)) m.AuthStatus = authStatus;
             m.AuthStatusDetail = authDetail ?? "";
             m.CachedQuotaAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm");
+            m.CachedQuotaSource = "server";
             SaveMeta();
         }
 
@@ -795,10 +869,13 @@ namespace CodexPanel
             finalAccountId = acct;
 
             string email = Str(idp, "email") ?? Str(idp, "preferred_username") ?? Str(accp, "email") ?? emailHint ?? "";
+            var saveOai = GetChildDict(accp, "https://api.openai.com/auth") ?? GetChildDict(idp, "https://api.openai.com/auth");
+            string saveUserId = Str(saveOai, "chatgpt_user_id") ?? FindAnyString(idp, "sub") ?? "";
+            var saveIdentity = new AuthInfo { AccountId = acct, UserId = saveUserId, Email = email };
             bool hasFull = !string.IsNullOrEmpty(idToken) && !string.IsNullOrEmpty(refreshToken);
 
             EnsureDirs();
-            string existing = FindLabelByAccountId(acct);
+            string existing = FindLabelByAuth(saveIdentity);
             if (!string.IsNullOrEmpty(existing))
             {
                 if (!allowOverwriteSameAccount) { finalLabel = existing; error = "duplicate"; return false; }
@@ -829,7 +906,7 @@ namespace CodexPanel
             AtomicWriteText(Path.Combine(AccDir, finalLabel + ".json"), NewJson().Serialize(rootOut));
             if (!hasFull)
             {
-                var m = GetOrCreateMeta(acct);
+                var m = GetOrCreateMeta(saveIdentity.IdentityKey);
                 if (string.IsNullOrEmpty(m.AuthStatus)) m.AuthStatus = "at_only";
                 SaveMeta();
             }
@@ -860,7 +937,7 @@ namespace CodexPanel
                 if (!string.IsNullOrEmpty(acctId) && File.Exists(AuthPath) && GetRunningClients().Count == 0)
                 {
                     var cur = ReadAuthInfo(AuthPath);
-                    if (cur != null && string.Equals(cur.AccountId, acctId, StringComparison.OrdinalIgnoreCase))
+                    if (cur != null && AuthInfo.SameIdentity(cur, guardInfo))
                         AtomicWriteText(AuthPath, serialized);
                 }
                 return true;
@@ -1071,8 +1148,8 @@ namespace CodexPanel
         {
             EnsureDirs();
             currentAuth = GetCurrentAuth();
-            string curId = currentAuth != null ? currentAuth.AccountId : null;
             var list = new List<AccountSnapshot>();
+            bool metaMigrated = false;
 
             var instSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             try
@@ -1096,7 +1173,22 @@ namespace CodexPanel
                     AccountMeta meta = null;
                     if (!string.IsNullOrEmpty(info.AccountId))
                     {
-                        lock (_stateLock) { _metaByAccountId.TryGetValue(info.AccountId, out meta); }
+                        string identityKey = info.IdentityKey;
+                        lock (_stateLock)
+                        {
+                            if (!_metaByAccountId.TryGetValue(identityKey, out meta) &&
+                                !string.Equals(identityKey, info.AccountId, StringComparison.OrdinalIgnoreCase))
+                            {
+                                AccountMeta legacy;
+                                if (_metaByAccountId.TryGetValue(info.AccountId, out legacy))
+                                {
+                                    _metaByAccountId.Remove(info.AccountId);
+                                    _metaByAccountId[identityKey] = legacy;
+                                    meta = legacy;
+                                    metaMigrated = true;
+                                }
+                            }
+                        }
                     }
                     list.Add(new AccountSnapshot
                     {
@@ -1107,15 +1199,16 @@ namespace CodexPanel
                         Bytes = fi.Length,
                         LastModified = fi.LastWriteTime,
                         ImportedAt = fi.CreationTime,
-                        IsActive = !string.IsNullOrEmpty(curId) && string.Equals(info.AccountId, curId, StringComparison.OrdinalIgnoreCase),
+                        IsActive = AuthInfo.SameIdentity(info, currentAuth),
                         HasInstance = instSet.Contains(label)
                     });
                 }
             }
             catch { }
 
+            if (metaMigrated) SaveMeta();
             var counts = list.Where(a => a.Info != null && !string.IsNullOrEmpty(a.Info.AccountId))
-                             .GroupBy(a => a.Info.AccountId, StringComparer.OrdinalIgnoreCase)
+                             .GroupBy(a => a.Info.IdentityKey, StringComparer.OrdinalIgnoreCase)
                              .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
 
             foreach (var a in list)
@@ -1124,7 +1217,7 @@ namespace CodexPanel
                 if (a.Info != null && !string.IsNullOrEmpty(a.Info.AccountId))
                 {
                     int c;
-                    if (counts.TryGetValue(a.Info.AccountId, out c) && c > 1) a.Warnings.Add("重复身份");
+                    if (counts.TryGetValue(a.Info.IdentityKey, out c) && c > 1) a.Warnings.Add("重复身份");
                 }
                 if (a.IsExpired) a.Warnings.Add("token 已过期");
                 else if (a.IsExpiringSoon) a.Warnings.Add("即将过期");
@@ -1158,6 +1251,34 @@ namespace CodexPanel
             return null;
         }
 
+        public string FindLabelByAuth(AuthInfo target)
+        {
+            if (target == null || string.IsNullOrEmpty(target.AccountId) || !Directory.Exists(AccDir)) return null;
+            foreach (var f in Directory.GetFiles(AccDir, "*.json"))
+            {
+                if (string.Equals(Path.GetFileNameWithoutExtension(f), "_last", StringComparison.OrdinalIgnoreCase)) continue;
+                var info = ReadAuthInfo(f);
+                if (AuthInfo.SameIdentity(info, target)) return Path.GetFileNameWithoutExtension(f);
+            }
+            return null;
+        }
+
+        public string GetMetaKeyForLabel(string label)
+        {
+            if (string.IsNullOrEmpty(label)) return "";
+            try
+            {
+                string p = Path.Combine(AccDir, label + ".json");
+                if (File.Exists(p))
+                {
+                    var info = ReadAuthInfo(p);
+                    if (info != null && !string.IsNullOrEmpty(info.AccountId)) return info.IdentityKey;
+                }
+            }
+            catch { }
+            return "label:" + label;
+        }
+
         static bool IsExistingSnapshotNewer(AuthInfo existing, AuthInfo incoming)
         {
             if (existing == null || !existing.Valid || incoming == null) return false;
@@ -1179,7 +1300,7 @@ namespace CodexPanel
             if (IsAccountFrozen(cur.Email, cur.AccountId)) return null;
             if (string.IsNullOrEmpty(cur.AccountId) || !cur.Valid) return null;
 
-            string label = FindLabelByAccountId(cur.AccountId);
+            string label = FindLabelByAuth(cur);
             if (string.IsNullOrEmpty(label))
             {
                 string baseLabel = SuggestLabelFromEmail(cur.Email, cur.AccountId);
@@ -1243,7 +1364,7 @@ namespace CodexPanel
                 return false;
             }
 
-            string existingLabel = FindLabelByAccountId(cur.AccountId);
+            string existingLabel = FindLabelByAuth(cur);
             if (!string.IsNullOrEmpty(existingLabel) && !string.Equals(existingLabel, label, StringComparison.OrdinalIgnoreCase))
             {
                 label = existingLabel;
@@ -1253,7 +1374,7 @@ namespace CodexPanel
             if (File.Exists(dest))
             {
                 var old = ReadAuthInfo(dest);
-                if (!string.IsNullOrEmpty(old.AccountId) && !string.Equals(old.AccountId, cur.AccountId, StringComparison.OrdinalIgnoreCase))
+                if (!string.IsNullOrEmpty(old.AccountId) && !AuthInfo.SameIdentity(old, cur))
                 {
                     message = "标签「" + label + "」已被另一个账号占用，请换一个标签。";
                     return false;
@@ -1307,12 +1428,12 @@ namespace CodexPanel
             if (File.Exists(AuthPath))
             {
                 var cur = ReadAuthInfo(AuthPath);
-                if (!string.IsNullOrEmpty(cur.AccountId) && string.Equals(cur.AccountId, target.AccountId, StringComparison.OrdinalIgnoreCase))
+                if (AuthInfo.SameIdentity(cur, target))
                 {
                     message = "「" + label + "」已经是当前使用中的账号";
                     return true;
                 }
-                fromLabel = FindLabelByAccountId(cur.AccountId) ?? cur.Email ?? "";
+                fromLabel = FindLabelByAuth(cur) ?? cur.Email ?? "";
                 AtomicCopy(AuthPath, LastPath);
                 hadOldAuth = true;
             }
@@ -1326,7 +1447,7 @@ namespace CodexPanel
                 return false;
             }
             var verify = ReadAuthInfo(AuthPath);
-            if (!verify.Valid || !string.Equals(verify.AccountId ?? "", target.AccountId ?? "", StringComparison.OrdinalIgnoreCase))
+            if (!verify.Valid || !AuthInfo.SameIdentity(verify, target))
             {
                 try
                 {
@@ -1372,7 +1493,7 @@ namespace CodexPanel
             if (File.Exists(AuthPath))
             {
                 var cur = ReadAuthInfo(AuthPath);
-                fromLabel = FindLabelByAccountId(cur.AccountId) ?? cur.Email ?? "";
+                fromLabel = FindLabelByAuth(cur) ?? cur.Email ?? "";
             }
             SyncCurrentSnapshot();
             string preRevertBackup = null;
@@ -1397,7 +1518,7 @@ namespace CodexPanel
                 return false;
             }
             var verify = ReadAuthInfo(AuthPath);
-            if (!verify.Valid || !string.Equals(verify.AccountId ?? "", target.AccountId ?? "", StringComparison.OrdinalIgnoreCase))
+            if (!verify.Valid || !AuthInfo.SameIdentity(verify, target))
             {
                 try
                 {
@@ -1410,7 +1531,7 @@ namespace CodexPanel
                 return false;
             }
             try { if (preRevertBackup != null && File.Exists(preRevertBackup)) File.Delete(preRevertBackup); } catch { }
-            string toLabel = FindLabelByAccountId(target.AccountId) ?? target.Email ?? "_last";
+            string toLabel = FindLabelByAuth(target) ?? target.Email ?? "_last";
             RecordSwitch(fromLabel, toLabel, target.AccountId ?? "");
             message = "已安全回滚到上一次切换前的账号（" + toLabel + "，已校验目标身份）" +
                       (allowRunningClients ? " —— 注意：本次为强制回滚，客户端仍在运行，存在 Token 冲突风险" : "");
@@ -1645,9 +1766,12 @@ namespace CodexPanel
             }
 
             bool hasFull = !string.IsNullOrEmpty(id) && !string.IsNullOrEmpty(refresh);
+            var importOai = GetChildDict(accp, "https://api.openai.com/auth") ?? GetChildDict(idp, "https://api.openai.com/auth");
+            string importUserId = Str(importOai, "chatgpt_user_id") ?? FindAnyString(idp, "sub") ?? "";
             info = new AuthInfo
             {
                 AccountId = acct,
+                UserId = importUserId,
                 HasRefresh = !string.IsNullOrEmpty(refresh),
                 Valid = hasFull,
                 AuthMode = hasFull ? "chatgpt" : "access_token_only",
@@ -1700,7 +1824,7 @@ namespace CodexPanel
                     string normalized, extractErr;
                     if (TryExtractImport(cand, out info, out normalized, out extractErr))
                     {
-                        if (FindLabelByAccountId(info.AccountId) != null) { dup++; continue; }
+                        if (FindLabelByAuth(info) != null) { dup++; continue; }
                         string baseLabel = !string.IsNullOrEmpty(info.Email) ? SuggestLabelFromEmail(info.Email, info.AccountId) : (fallbackName ?? "account");
                         string label = UniqueLabel(baseLabel);
                         try
@@ -1709,7 +1833,7 @@ namespace CodexPanel
                             if (info.Valid) okFull++;
                             else
                             {
-                                string mk = !string.IsNullOrEmpty(info.AccountId) ? info.AccountId : ("label:" + label);
+                                string mk = !string.IsNullOrEmpty(info.AccountId) ? info.IdentityKey : ("label:" + label);
                                 var m = GetOrCreateMeta(mk);
                                 m.AuthStatus = "at_only";
                                 SaveMeta();
@@ -1795,7 +1919,7 @@ namespace CodexPanel
                 AuthInfo info;
                 string normalized, extractErr;
                 if (!TryExtractImport(cand, out info, out normalized, out extractErr)) { bad++; continue; }
-                if (FindLabelByAccountId(info.AccountId) != null) { dup++; continue; }
+                if (FindLabelByAuth(info) != null) { dup++; continue; }
 
                 string baseLabel = !string.IsNullOrEmpty(info.Email)
                     ? SuggestLabelFromEmail(info.Email, info.AccountId)
@@ -2707,8 +2831,14 @@ namespace CodexPanel
             if (em.Length == 0 && id.Length == 0) return false;
             foreach (var e in ReadFrozenRaw())
             {
-                if (SameIdentityText(em, Str(e, "email"))) return true;
-                if (SameIdentityText(id, Str(e, "account_id"))) return true;
+                string eEmail = Str(e, "email") ?? "";
+                if (em.Length > 0 && eEmail.Length > 0)
+                {
+                    if (SameIdentityText(em, eEmail)) return true;
+                    continue;
+                }
+                if (em.Length > 0 && SameIdentityText(em, eEmail)) return true;
+                if (em.Length == 0 && id.Length > 0 && SameIdentityText(id, Str(e, "account_id"))) return true;
             }
             return false;
         }
@@ -2729,8 +2859,14 @@ namespace CodexPanel
                 Dictionary<string, object> hit = null;
                 foreach (var e in items)
                 {
-                    if ((em.Length > 0 && SameIdentityText(em, Str(e, "email"))) ||
-                        (id.Length > 0 && SameIdentityText(id, Str(e, "account_id"))))
+                    string eEmail = Str(e, "email") ?? "";
+                    if (em.Length > 0)
+                    {
+                        if (eEmail.Length > 0 && SameIdentityText(em, eEmail)) { hit = e; break; }
+                        continue;
+                    }
+                    if ((id.Length > 0 && SameIdentityText(id, Str(e, "account_id")))
+                        && eEmail.Length == 0)
                     { hit = e; break; }
                 }
                 if (hit == null)
@@ -2759,8 +2895,9 @@ namespace CodexPanel
                 var items = ReadFrozenRaw();
                 int removed = items.RemoveAll(delegate(Dictionary<string, object> e)
                 {
-                    return (em.Length > 0 && SameIdentityText(em, Str(e, "email"))) ||
-                           (id.Length > 0 && SameIdentityText(id, Str(e, "account_id")));
+                    string eEmail = Str(e, "email") ?? "";
+                    if (em.Length > 0) return eEmail.Length > 0 && SameIdentityText(em, eEmail);
+                    return id.Length > 0 && eEmail.Length == 0 && SameIdentityText(id, Str(e, "account_id"));
                 });
                 if (removed > 0) WriteFrozenRaw(items);
             }
@@ -2773,8 +2910,15 @@ namespace CodexPanel
             {
                 if (string.IsNullOrEmpty(path) || !File.Exists(path)) return false;
                 var info = ReadAuthInfo(path);
-                if (SameIdentityText(info.Email, email)) return true;
-                if (SameIdentityText(info.AccountId, accountId)) return true;
+                if (!string.IsNullOrEmpty(email) && !string.IsNullOrEmpty(info.Email))
+                {
+                    if (SameIdentityText(info.Email, email)) return true;
+                }
+                else
+                {
+                    if (SameIdentityText(info.Email, email)) return true;
+                    if (SameIdentityText(info.AccountId, accountId)) return true;
+                }
                 var raw = ReadRawTokens(path);
                 string rt = raw.ContainsKey("refresh_token") ? raw["refresh_token"] : "";
                 string at = raw.ContainsKey("access_token") ? raw["access_token"] : "";
@@ -2785,17 +2929,34 @@ namespace CodexPanel
             return false;
         }
 
-        // 深静置：登记冻结身份 -> 若官方/独立实例正在使用该账号则先关闭客户端 ->
-        // 隔离（复制到 quarantine 后移除）匹配的 auth.json / _last.json，绝不调用任何服务器接口。
+        bool QuarantineAuthFile(string sourcePath, string tag, string stamp)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(sourcePath) || !File.Exists(sourcePath)) return false;
+                Directory.CreateDirectory(QuarantineDir);
+                string safe = Regex.Replace(tag ?? "auth.json", @"[^\w.\-]+", "_");
+                string dst = Path.Combine(QuarantineDir, stamp + "_" + safe);
+                int seq = 1;
+                while (File.Exists(dst)) { dst = Path.Combine(QuarantineDir, stamp + "_" + seq + "_" + safe); seq++; }
+                File.Copy(sourcePath, dst, true);
+                File.Delete(sourcePath);
+                return !File.Exists(sourcePath);
+            }
+            catch { return false; }
+        }
+
+        // 深静置：登记冻结身份 -> 仅当“当前官方登录账号”正是被冻结账号时才关闭运行中的 Codex 客户端 ->
+        // 隔离匹配的官方 auth.json / 历史回滚 _last.json / 独立实例 auth.json，绝不调用任何服务器接口。
         public string FreezeIdentity(string email, string accountId, string label, string refreshToken, string accessToken)
         {
             var notes = new List<string>();
             try
             {
                 AddFrozenIdentity(email, accountId, label, refreshToken, accessToken);
-                var targets = new List<string>();
-                if (AuthFileMatchesIdentity(AuthPath, email, accountId, refreshToken, accessToken)) targets.Add(AuthPath);
-                if (AuthFileMatchesIdentity(LastPath, email, accountId, refreshToken, accessToken)) targets.Add(LastPath);
+                bool officialMatch = AuthFileMatchesIdentity(AuthPath, email, accountId, refreshToken, accessToken);
+                bool lastMatch = AuthFileMatchesIdentity(LastPath, email, accountId, refreshToken, accessToken);
+                var instanceMatches = new List<string>();
                 try
                 {
                     if (Directory.Exists(InstDir))
@@ -2804,41 +2965,33 @@ namespace CodexPanel
                         {
                             string instAuth = Path.Combine(d, "auth.json");
                             if (AuthFileMatchesIdentity(instAuth, email, accountId, refreshToken, accessToken))
-                                targets.Add(instAuth);
+                                instanceMatches.Add(instAuth);
                         }
                     }
                 }
                 catch { }
-                if (targets.Count > 0)
+                string stamp = DateTime.Now.ToString("yyyyMMddHHmmss");
+                int isolatedOfficial = 0, isolatedLast = 0, isolatedInstances = 0;
+
+                // 只有当前官方登录态就是被移入回收站的账号时，运行中的官方客户端才真的在用这个账号，才需要关闭。
+                // _last.json 只是历史回滚备份，独立实例凭据也只代表对应实例；它们匹配时绝不能关闭正在使用其它账号的客户端。
+                if (officialMatch)
                 {
                     int closed = 0;
                     try { CloseAllLocalCodexAndGptGracefully(1200, out closed); } catch { }
-                    if (closed > 0) notes.Add("已关闭 " + closed + " 个 Codex 客户端进程");
-                    try { Directory.CreateDirectory(QuarantineDir); } catch { }
-                    string stamp = DateTime.Now.ToString("yyyyMMddHHmmss");
-                    int isolated = 0;
-                    foreach (var p in targets)
-                    {
-                        try
-                        {
-                            if (!File.Exists(p)) continue;
-                            string tag = "auth.json";
-                            if (string.Equals(p, AuthPath, StringComparison.OrdinalIgnoreCase)) tag = "official_auth.json";
-                            else if (string.Equals(p, LastPath, StringComparison.OrdinalIgnoreCase)) tag = "last.json";
-                            else tag = "instance_" + Path.GetFileName(Path.GetDirectoryName(p)) + "_auth.json";
-                            string safe = Regex.Replace(tag, @"[^\w.\-]+", "_");
-                            string dst = Path.Combine(QuarantineDir, stamp + "_" + safe);
-                            int seq = 1;
-                            while (File.Exists(dst)) { dst = Path.Combine(QuarantineDir, stamp + "_" + seq + "_" + safe); seq++; }
-                            File.Copy(p, dst, true);
-                            File.Delete(p);
-                            if (!File.Exists(p)) isolated++;
-                        }
-                        catch { }
-                    }
-                    if (isolated > 0) notes.Add("已隔离 " + isolated + " 份登录凭据（官方/实例）");
-                    else notes.Add("登录凭据占用中，未能隔离，请手动关闭相关客户端");
+                    if (closed > 0) notes.Add("当前官方客户端正在使用该账号，已关闭 " + closed + " 个 Codex 客户端进程");
+                    if (QuarantineAuthFile(AuthPath, "official_auth.json", stamp)) isolatedOfficial = 1;
+                    else if (File.Exists(AuthPath)) notes.Add("官方登录凭据占用中，未能隔离，请手动关闭相关客户端");
                 }
+                if (lastMatch && QuarantineAuthFile(LastPath, "last.json", stamp)) isolatedLast = 1;
+                foreach (var instAuth in instanceMatches)
+                {
+                    string tag = "instance_" + Path.GetFileName(Path.GetDirectoryName(instAuth)) + "_auth.json";
+                    if (QuarantineAuthFile(instAuth, tag, stamp)) isolatedInstances++;
+                }
+                if (isolatedOfficial > 0) notes.Add("已隔离当前官方登录凭据");
+                if (isolatedLast > 0) notes.Add("已隔离历史回滚备份 _last.json（未触碰运行中的客户端）");
+                if (isolatedInstances > 0) notes.Add("已隔离 " + isolatedInstances + " 份独立实例凭据");
             }
             catch { }
             return notes.Count > 0 ? string.Join("；", notes.ToArray()) : "已登记静置（无活动登录态需要隔离）";
@@ -2989,7 +3142,7 @@ namespace CodexPanel
                     var md = GetChildDict(found, "meta");
                     if (!string.IsNullOrEmpty(acctId) && md != null)
                     {
-                        var m = GetOrCreateMeta(acctId);
+                        var m = GetOrCreateMeta(GetMetaKeyForLabel(destLabel));
                         m.Tag = Str(md, "tag") ?? m.Tag;
                         m.Note = Str(md, "note") ?? m.Note;
                         m.Pinned = BoolVal(md, "pinned", m.Pinned);
@@ -3140,72 +3293,152 @@ namespace CodexPanel
             catch { return null; }
         }
 
+        static QuotaWindow QuotaWindowFromCached(double? used, string resetsAt)
+        {
+            if (!used.HasValue) return null;
+            DateTime dt = DateTime.MinValue;
+            bool hasReset = false;
+            string raw = (resetsAt ?? "").Trim();
+            if (raw.Length > 0)
+            {
+                double epochSec;
+                DateTimeOffset dto;
+                if (double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out epochSec) && epochSec > 1000000000)
+                {
+                    dt = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddSeconds(epochSec).ToLocalTime();
+                    hasReset = true;
+                }
+                else if (DateTimeOffset.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out dto))
+                {
+                    dt = dto.LocalDateTime;
+                    hasReset = true;
+                }
+                else
+                {
+                    DateTime localDt;
+                    if (DateTime.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out localDt))
+                    {
+                        dt = localDt;
+                        hasReset = true;
+                    }
+                }
+            }
+            var w = new QuotaWindow();
+            double effectiveUsed = (hasReset && dt <= DateTime.Now) ? 0.0 : used.Value;
+            w.UsedPercent = Math.Max(0, Math.Min(100, effectiveUsed));
+            w.ResetsAt = dt;
+            w.HasResetTime = hasReset;
+            return w;
+        }
+
+        // 只从“按账号身份保存的服务端刷新缓存”(meta.json) 读取额度。
+        // 不再扫描 ~/.codex/sessions：本地会话可能跨越切号继续写入，rate_limits 无法可靠归属到某个账号，
+        // 之前会把旧账号的额度错显示/错缓存到刚切换的新账号上。
         public QuotaData LoadQuota(string activeAccountId)
         {
             var data = new QuotaData();
-            if (!Directory.Exists(SessionsDir))
+            if (string.IsNullOrEmpty(activeAccountId))
             {
-                data.Message = "未找到本机会话目录，使用一次 Codex 后自动显示";
+                data.Message = "未登录";
                 return data;
             }
+            AccountMeta m = null;
+            lock (_stateLock) { _metaByAccountId.TryGetValue(activeAccountId, out m); }
+            if (m == null || (!m.Cached5hUsed.HasValue && !m.CachedWeekUsed.HasValue))
+            {
+                data.Message = "暂无本机额度记录，请点击「一键体检」刷新";
+                return data;
+            }
+            data.FiveHour = QuotaWindowFromCached(m.Cached5hUsed, m.Cached5hResetsAt);
+            data.Weekly = QuotaWindowFromCached(m.CachedWeekUsed, m.CachedWeekResetsAt);
+            DateTime dt;
+            if (DateTime.TryParseExact(m.CachedQuotaAt ?? "", "yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out dt))
+                data.UpdatedAt = dt;
+            data.Message = m.CachedQuotaSource == "local_session"
+                ? "来自官方客户端本地会话（零网络）"
+                : "来自服务端刷新缓存（一键体检）";
+            return data;
+        }
 
-            List<FileInfo> files;
+        // 客户端在线时，把官方客户端本地会话里最新一次的用量事件同步到“当前官方登录账号”。
+        // 仅在客户端进程确实运行、会话文件/事件都在近 15 分钟内时才采用，避免把旧会话/旧账号历史数据串给新账号。
+        // 纯本地读取，不发任何网络请求，也不消耗额度/不刷新 Token。
+        public bool SyncActiveQuotaFromClientSession()
+        {
             try
             {
-                files = new DirectoryInfo(SessionsDir).GetFiles("*.jsonl", SearchOption.AllDirectories)
-                    .OrderByDescending(f => f.LastWriteTimeUtc).Take(10).ToList();
-            }
-            catch
-            {
-                data.Message = "读取本机会话目录失败";
-                return data;
-            }
-
-            foreach (var file in files)
-            {
-                string last = FindLastRateLimitLine(file.FullName);
-                if (last == null) continue;
+                if (!File.Exists(AuthPath) || !Directory.Exists(SessionsDir)) return false;
+                var cur = ReadAuthInfo(AuthPath);
+                if (cur == null || !cur.Valid || string.IsNullOrEmpty(cur.AccountId)) return false;
+                if (IsAccountFrozen(cur.Email, cur.AccountId)) return false;
+                FileInfo newest = null;
                 try
                 {
-                    var rootObj = NewJson().Deserialize<Dictionary<string, object>>(last);
-                    var payload = GetChildDict(rootObj, "payload");
-                    var rl = GetChildDict(payload, "rate_limits");
-                    if (rl == null) continue;
-
-                    data.FiveHour = PickQuotaWindow(rl, 300, "primary");
-                    data.Weekly = PickQuotaWindow(rl, 10080, "secondary");
-                    data.SourceFile = file.Name;
-                    object tsObj = DictVal(rootObj, "timestamp");
-                    if (tsObj != null)
+                    newest = new DirectoryInfo(SessionsDir).GetFiles("*.jsonl", SearchOption.AllDirectories)
+                        .OrderByDescending(f => f.LastWriteTimeUtc).FirstOrDefault();
+                }
+                catch { return false; }
+                if (newest == null) return false;
+                if ((DateTime.UtcNow - newest.LastWriteTimeUtc).TotalMinutes > 15.0) return false;
+                string liveKey;
+                try
+                {
+                    liveKey = cur.IdentityKey + "|" + File.GetLastWriteTimeUtc(AuthPath).Ticks + "|" + newest.FullName + "|" +
+                        newest.LastWriteTimeUtc.Ticks + "|" + newest.Length;
+                }
+                catch { liveKey = ""; }
+                // 先比对会话文件变化；文件没变直接返回，避免每 10 秒重复枚举进程/解析日志。
+                if (!string.IsNullOrEmpty(liveKey))
+                {
+                    lock (_liveQuotaGate)
                     {
-                        DateTime dt;
-                        if (DateTime.TryParse(tsObj.ToString(), CultureInfo.InvariantCulture,
-                            DateTimeStyles.RoundtripKind, out dt))
-                            data.UpdatedAt = dt.ToLocalTime();
-                    }
-                    if (data.FiveHour != null || data.Weekly != null)
-                    {
-                        if (!string.IsNullOrEmpty(activeAccountId))
-                        {
-            // 本地会话记录只作兜底：如果该账号已有更新的服务端配额缓存（「刷新状态」写入），
-                            // 不能被更旧的本地 session 记录覆盖。
-                            var existing = GetOrCreateMeta(activeAccountId);
-                            bool hasCached = existing.Cached5hUsed.HasValue || existing.CachedWeekUsed.HasValue;
-                            DateTime cachedAt;
-                            bool cachedAtOk = DateTime.TryParseExact(existing.CachedQuotaAt ?? "",
-                                "yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out cachedAt);
-                            bool useLocal = !hasCached || !cachedAtOk || !data.UpdatedAt.HasValue ||
-                                data.UpdatedAt.Value >= cachedAt;
-                            if (useLocal) CacheQuotaForAccount(activeAccountId, data);
-                        }
-                        return data;
+                        if (liveKey == _lastLiveQuotaKey) return false;
                     }
                 }
-                catch { }
-            }
+                if (GetRunningClients().Count == 0) return false;
+                if (!string.IsNullOrEmpty(liveKey))
+                {
+                    lock (_liveQuotaGate) { _lastLiveQuotaKey = liveKey; }
+                }
+                string last = FindLastRateLimitLine(newest.FullName);
+                if (last == null) return false;
+                var rootObj = NewJson().Deserialize<Dictionary<string, object>>(last);
+                var payload = GetChildDict(rootObj, "payload");
+                var rl = GetChildDict(payload, "rate_limits");
+                if (rl == null) return false;
+                var data = new QuotaData();
+                data.FiveHour = PickQuotaWindow(rl, 300, "primary");
+                data.Weekly = PickQuotaWindow(rl, 10080, "secondary");
+                if (data.FiveHour == null && data.Weekly == null) return false;
+                object tsObj = DictVal(rootObj, "timestamp");
+                DateTime dt;
+                if (tsObj != null && DateTime.TryParse(tsObj.ToString(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out dt))
+                    data.UpdatedAt = dt.ToLocalTime();
+                if (!data.UpdatedAt.HasValue || (DateTime.Now - data.UpdatedAt.Value).TotalMinutes > 15.0) return false;
+                data.SourceFile = newest.Name;
 
-            data.Message = "暂无本机额度记录，使用一次 Codex 后自动显示";
-            return data;
+                AccountMeta existing = null;
+                string curIdentity = cur.IdentityKey;
+                lock (_stateLock) { _metaByAccountId.TryGetValue(curIdentity, out existing); }
+                DateTime cachedAt = DateTime.MinValue;
+                bool hasCachedAt = existing != null;
+                if (hasCachedAt)
+                    hasCachedAt = DateTime.TryParseExact(existing.CachedQuotaAt ?? "",
+                        "yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out cachedAt);
+                if (hasCachedAt && data.UpdatedAt.Value < cachedAt) return false;
+                string old5 = existing != null && existing.Cached5hUsed.HasValue ? existing.Cached5hUsed.Value.ToString("0.0") + "|" + (existing.Cached5hResetsAt ?? "") : "";
+                string oldW = existing != null && existing.CachedWeekUsed.HasValue ? existing.CachedWeekUsed.Value.ToString("0.0") + "|" + (existing.CachedWeekResetsAt ?? "") : "";
+                string oldAt = existing != null ? (existing.CachedQuotaAt ?? "") : "";
+                string oldSrc = existing != null ? (existing.CachedQuotaSource ?? "") : "";
+                CacheQuotaForAccount(curIdentity, data);
+                AccountMeta after = null;
+                lock (_stateLock) { _metaByAccountId.TryGetValue(curIdentity, out after); }
+                if (after == null) return false;
+                string new5 = after.Cached5hUsed.HasValue ? after.Cached5hUsed.Value.ToString("0.0") + "|" + (after.Cached5hResetsAt ?? "") : "";
+                string newW = after.CachedWeekUsed.HasValue ? after.CachedWeekUsed.Value.ToString("0.0") + "|" + (after.CachedWeekResetsAt ?? "") : "";
+                return old5 != new5 || oldW != newW || oldAt != (after.CachedQuotaAt ?? "") || oldSrc != (after.CachedQuotaSource ?? "");
+            }
+            catch { return false; }
         }
 
         // ────────────────────────────── 客户端进程检测（低内存、零句柄泄漏） ──────────────────────────────
@@ -3242,6 +3475,54 @@ namespace CodexPanel
                    name.Equals("chatgpt-desktop", StringComparison.OrdinalIgnoreCase);
         }
 
+        // CodexPanel 自己的测智/指纹 helper 会启动 codex.exe exec（CODEX_HOME 在 fp_tmp 临时目录）。
+        // 它不是官方客户端：不能计入“客户端运行中”，也不能被“关闭 Codex/GPT 进程”误杀。
+        static bool IsCodexPanelOwnedCodexProcess(int pid, string processName)
+        {
+            if (!string.Equals(processName, "codex", StringComparison.OrdinalIgnoreCase)) return false;
+            try
+            {
+                using (var searcher = new ManagementObjectSearcher(
+                    "SELECT CommandLine,ParentProcessId FROM Win32_Process WHERE ProcessId=" + pid))
+                {
+                    foreach (ManagementObject mo in searcher.Get())
+                    {
+                        try
+                        {
+                            string cmd = Convert.ToString(mo["CommandLine"] ?? "");
+                            if (cmd.IndexOf("CodexPanel\\fp_tmp", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                cmd.IndexOf("CodexPanel/fp_tmp", StringComparison.OrdinalIgnoreCase) >= 0)
+                                return true;
+                            uint ppid;
+                            if (uint.TryParse(Convert.ToString(mo["ParentProcessId"] ?? ""), out ppid) && ppid > 0)
+                            {
+                                using (var ps = new ManagementObjectSearcher(
+                                    "SELECT Name,CommandLine FROM Win32_Process WHERE ProcessId=" + ppid))
+                                {
+                                    foreach (ManagementObject po in ps.Get())
+                                    {
+                                        try
+                                        {
+                                            string pn = Convert.ToString(po["Name"] ?? "");
+                                            string pc = Convert.ToString(po["CommandLine"] ?? "");
+                                            if ((pn.Equals("python.exe", StringComparison.OrdinalIgnoreCase) ||
+                                                 pn.Equals("pythonw.exe", StringComparison.OrdinalIgnoreCase)) &&
+                                                pc.IndexOf("codexpanel_helper.py", StringComparison.OrdinalIgnoreCase) >= 0)
+                                                return true;
+                                        }
+                                        finally { po.Dispose(); }
+                                    }
+                                }
+                            }
+                        }
+                        finally { mo.Dispose(); }
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
         public List<ClientProcessInfo> GetRunningClients()
         {
             var list = new List<ClientProcessInfo>();
@@ -3253,6 +3534,7 @@ namespace CodexPanel
                     string name = p.ProcessName;
                     // 先按进程名 O(1) 过滤，避免对系统 200+ 无关进程打开 MainModule 导致内存与句柄暴涨
                     if (!IsCandidateClientName(name) || IsHelperProcessName(name)) continue;
+                    if (IsCodexPanelOwnedCodexProcess(p.Id, name)) continue;
 
                     string path = null;
                     try { path = p.MainModule.FileName; } catch { }
@@ -3375,6 +3657,7 @@ namespace CodexPanel
                     string name = p.ProcessName ?? "";
                     if (IsBrowserProcessName(name) || name.IndexOf("codexpanel", StringComparison.OrdinalIgnoreCase) >= 0) continue;
                     if (!IsCandidateClientName(name)) continue;
+                    if (IsCodexPanelOwnedCodexProcess(p.Id, name)) continue;
 
                     string path = null;
                     try { path = p.MainModule.FileName; } catch { }
@@ -3644,8 +3927,7 @@ namespace CodexPanel
                     if (item.SnapshotExists)
                     {
                         var snap = ReadAuthInfo(snapPath);
-                        item.InSync = !string.IsNullOrEmpty(snap.AccountId) &&
-                                      string.Equals(snap.AccountId, item.AccountId, StringComparison.OrdinalIgnoreCase);
+                        item.InSync = AuthInfo.SameIdentity(snap, info);
                     }
                 }
                 else
@@ -3707,7 +3989,7 @@ namespace CodexPanel
             if (File.Exists(instAuth))
             {
                 var inst = ReadAuthInfo(instAuth);
-                if (!string.IsNullOrEmpty(inst.AccountId) && string.Equals(inst.AccountId, snap.AccountId, StringComparison.OrdinalIgnoreCase))
+                if (AuthInfo.SameIdentity(inst, snap))
                     AtomicCopy(instAuth, snapPath);
                 else if (!string.IsNullOrEmpty(inst.AccountId))
                 {
@@ -3725,7 +4007,7 @@ namespace CodexPanel
             if (File.Exists(AuthPath))
             {
                 var cur = ReadAuthInfo(AuthPath);
-                if (!string.IsNullOrEmpty(cur.AccountId) && string.Equals(cur.AccountId, snap.AccountId, StringComparison.OrdinalIgnoreCase))
+                if (AuthInfo.SameIdentity(cur, snap))
                 {
                     var ans = MessageBox.Show(owner,
                         "「" + label + "」也是当前默认环境登录的账号。\n" +
@@ -4451,7 +4733,7 @@ namespace CodexPanel
         {
             if (snaps == null || snaps.Count == 0) return null;
             var candidates = snaps.Where(a => !a.IsActive && a.Info != null && a.Info.Valid && !a.IsExpired
-                && a.EffectiveStatusCode != "rate_limited"
+                && a.EffectiveStatusCode != "rate_limited" && a.EffectiveStatusCode != "quota_exhausted"
                 && !string.Equals((a.Info.Plan ?? "").Trim(), "free", StringComparison.OrdinalIgnoreCase)).ToList();
             if (candidates.Count == 0) return null;
 
@@ -4472,17 +4754,17 @@ namespace CodexPanel
                 // 优先选已知剩余额度高的（Pro 无 5h 窗口，按周额度满权重 1.0 计分）
                 if (a.HasFiveHourQuota)
                 {
-                    if (a.Meta != null && a.Meta.Cached5hUsed.HasValue)
-                        s += (100.0 - a.Meta.Cached5hUsed.Value) * 0.6;
+                    if (a.EffectiveCached5hUsed.HasValue)
+                        s += (100.0 - a.EffectiveCached5hUsed.Value) * 0.6;
                     else s += 45; // 未知默认中性偏高
-                    if (a.Meta != null && a.Meta.CachedWeekUsed.HasValue)
-                        s += (100.0 - a.Meta.CachedWeekUsed.Value) * 0.4;
+                    if (a.EffectiveCachedWeekUsed.HasValue)
+                        s += (100.0 - a.EffectiveCachedWeekUsed.Value) * 0.4;
                     else s += 30;
                 }
                 else
                 {
-                    if (a.Meta != null && a.Meta.CachedWeekUsed.HasValue)
-                        s += (100.0 - a.Meta.CachedWeekUsed.Value) * 1.0;
+                    if (a.EffectiveCachedWeekUsed.HasValue)
+                        s += (100.0 - a.EffectiveCachedWeekUsed.Value) * 1.0;
                     else s += 75;
                 }
                 // 冷却加分：最近未切过的号优先

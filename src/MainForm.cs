@@ -48,6 +48,9 @@ namespace CodexPanel
         ContextMenuStrip _trayMenu;
         Icon _appIcon;
         System.Windows.Forms.Timer _refreshTimer;
+        System.Windows.Forms.Timer _autoQuotaTimer;
+        System.Windows.Forms.Timer _sessionQuotaDebounce;
+        FileSystemWatcher _sessionWatcher;
         System.Windows.Forms.Timer _debounceTimer;
         FileSystemWatcher _watcher;
         FileSystemWatcher _dataWatcher;
@@ -500,7 +503,7 @@ namespace CodexPanel
                 return;
             }
             if (_btnCloseClients != null) { _btnCloseClients.Enabled = false; _btnCloseClients.Text = "正在关闭…"; }
-            ShowToast("正在关闭 " + running.Count + " 个本地 Codex / ChatGPT 进程（不影响浏览器）…", Theme.Sky);
+            ShowToast("正在关闭 " + running.Count + " 个本地 Codex / ChatGPT 进程（不影响浏览器与面板内测试任务）…", Theme.Sky);
             ThreadPool.QueueUserWorkItem(delegate
             {
                 int closed = 0;
@@ -516,7 +519,7 @@ namespace CodexPanel
                             RefreshAll();
                             ShowToast(clean
                                 ? ("已关闭 " + closed + " 个本地 Codex / ChatGPT 进程（浏览器未受影响）")
-                                : ("已尝试关闭 " + closed + " 个进程，仍有残留（可能需要管理员权限）"),
+                                : ("已尝试关闭 " + closed + " 个进程，仍有残留（可能受系统保护、需要管理员权限，或刚被重新拉起）"),
                                 clean ? Theme.Emerald : Theme.Amber);
                         }));
                     }
@@ -527,6 +530,11 @@ namespace CodexPanel
 
         void LaunchCodexNow()
         {
+            if (_dashView != null && _dashView.AnyOpsRunning())
+            {
+                ShowToast("测智 / 指纹 / 唤醒任务正在运行，暂不启动官方客户端；请等待任务结束或先手动停止任务。", Theme.Amber);
+                return;
+            }
             string mode = _svc.Settings.LaunchTargetMode;
             if (string.Equals(mode, "none", StringComparison.OrdinalIgnoreCase)) mode = "desktop";
             string msg;
@@ -536,9 +544,26 @@ namespace CodexPanel
 
         void RestoreWindow()
         {
-            Show();
-            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
-            Activate();
+            if (IsDisposed) return;
+            if (InvokeRequired)
+            {
+                try { BeginInvoke(new Action(RestoreWindow)); } catch { }
+                return;
+            }
+            try
+            {
+                ShowInTaskbar = true;
+                // 先恢复正常状态再显示，避免“最小化后被 Hide 的窗体”Show() 仍保持最小化/不可见。
+                if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+                if (!Visible) Show();
+                if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+                BringToFront();
+                Activate();
+                TopMost = true;
+                TopMost = false;
+                Activate();
+            }
+            catch { }
         }
 
         // ────────────────────────────── 定时刷新、文件监听与单实例唤醒 ──────────────────────────────
@@ -555,10 +580,53 @@ namespace CodexPanel
                 {
                     _runningClients = clients.Count;
                     _clientPill.Invalidate();
+                    try { _dashView.UpdateClientProtection(clients.Count); } catch { }
                 }
                 UpdateCloseClientsButton();
             };
             if (_svc.Settings.AutoRefreshSeconds > 0) _refreshTimer.Start();
+
+            // 本地额度实时同步：客户端在线时每 10 秒只读最新会话用量，零网络请求，不与客户端争抢 Token。
+            _autoQuotaTimer = new System.Windows.Forms.Timer { Interval = 10000 };
+            _autoQuotaTimer.Tick += delegate { LiveQuotaTick(); };
+            _autoQuotaTimer.Start();
+            // 官方客户端写入会话时立即触发一次本地同步（600ms 防抖），10 秒定时器仅作兜底。
+            try
+            {
+                if (Directory.Exists(_svc.SessionsDir))
+                {
+                    _sessionWatcher = new FileSystemWatcher(_svc.SessionsDir)
+                    {
+                        IncludeSubdirectories = true,
+                        NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName | NotifyFilters.CreationTime,
+                        EnableRaisingEvents = true
+                    };
+                    FileSystemEventHandler onSessionFile = delegate
+                    {
+                        try
+                        {
+                            BeginInvoke(new Action(delegate
+                            {
+                                if (_sessionQuotaDebounce != null && !IsDisposed)
+                                {
+                                    _sessionQuotaDebounce.Stop();
+                                    _sessionQuotaDebounce.Start();
+                                }
+                            }));
+                        }
+                        catch { }
+                    };
+                    _sessionWatcher.Changed += onSessionFile;
+                    _sessionWatcher.Created += onSessionFile;
+                }
+            }
+            catch { }
+            _sessionQuotaDebounce = new System.Windows.Forms.Timer { Interval = 600 };
+            _sessionQuotaDebounce.Tick += delegate
+            {
+                _sessionQuotaDebounce.Stop();
+                LiveQuotaTick();
+            };
 
             _debounceTimer = new System.Windows.Forms.Timer { Interval = 700 };
             _debounceTimer.Tick += delegate
@@ -605,6 +673,21 @@ namespace CodexPanel
                 else if (_watcher != null)
                 {
                     _watcher.IncludeSubdirectories = true;
+                }
+            }
+            catch { }
+        }
+
+        void LiveQuotaTick()
+        {
+            if (!string.IsNullOrEmpty(_captureDir)) return;
+            // 窗口最小化/隐藏到托盘时暂停；恢复后下一次 tick 自动继续。
+            if (!Visible || WindowState == FormWindowState.Minimized) return;
+            try
+            {
+                if (_svc.SyncActiveQuotaFromClientSession())
+                {
+                    try { _dashView.RefreshData(); } catch { }
                 }
             }
             catch { }
@@ -695,7 +778,10 @@ namespace CodexPanel
             if (_loginView != null && _loginView.IsBusy) _loginView.StopHelper();
             if (_watcher != null) { _watcher.EnableRaisingEvents = false; _watcher.Dispose(); }
             if (_dataWatcher != null) { _dataWatcher.EnableRaisingEvents = false; _dataWatcher.Dispose(); }
+            if (_sessionWatcher != null) { _sessionWatcher.EnableRaisingEvents = false; _sessionWatcher.Dispose(); }
             if (_refreshTimer != null) { _refreshTimer.Stop(); _refreshTimer.Dispose(); }
+            if (_autoQuotaTimer != null) { _autoQuotaTimer.Stop(); _autoQuotaTimer.Dispose(); }
+            if (_sessionQuotaDebounce != null) { _sessionQuotaDebounce.Stop(); _sessionQuotaDebounce.Dispose(); }
             if (_debounceTimer != null) { _debounceTimer.Stop(); _debounceTimer.Dispose(); }
             if (_tray != null) { _tray.Visible = false; _tray.Dispose(); }
             if (_trayMenu != null) _trayMenu.Dispose();

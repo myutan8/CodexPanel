@@ -95,14 +95,14 @@ namespace CodexPanel
             _numMax10m = new DarkStepper(1, 30, 3, 1) { Size = Theme.Sz(74, 28), Margin = Theme.Pad(0, 0, 18, 4) };
             c1Row.Controls.Add(_numMax10m);
 
-            c1Row.Controls.Add(new Label { Text = "自动刷新周期(秒,0关)：", AutoSize = true, ForeColor = Theme.TextSecondary, Margin = Theme.Pad(0, 5, 4, 4) });
+            c1Row.Controls.Add(new Label { Text = "本地界面刷新周期(秒,0关，仅重绘/不联网)：", AutoSize = true, ForeColor = Theme.TextSecondary, Margin = Theme.Pad(0, 5, 4, 4) });
             _numAutoRefresh = new DarkStepper(0, 600, 30, 10) { Size = Theme.Sz(84, 28), Margin = Theme.Pad(0, 0, 0, 4) };
             c1Row.Controls.Add(_numAutoRefresh);
             c1.Controls.Add(c1Row);
 
             var lblC1Note = new Label
             {
-                Text = "说明：切号前始终执行客户端进程锁检测 + 自动回写最新 Refresh Token，并保留 _last.json 一键回滚点。",
+                Text = "说明：切号前始终执行客户端进程锁检测 + 自动回写最新 Refresh Token，并保留 _last.json 一键回滚点。客户端运行时每 10 秒自动读取本机会话同步当前账号额度（零网络请求）。",
                 AutoSize = true,
                 ForeColor = Theme.TextMuted,
                 Font = Theme.FTiny,
@@ -142,7 +142,7 @@ namespace CodexPanel
             c2.Controls.Add(themeRow);
 
             _chkPrivacy = new CheckBox { Text = "开启隐私脱敏模式（隐藏邮箱、密钥、Token 与本机用户名路径，适合截图/录屏）", AutoSize = true, ForeColor = Theme.TextPrimary, Margin = Theme.Pad(0, 2, 0, 6) };
-            _chkMinTray = new CheckBox { Text = "最小化窗口时隐藏到系统托盘（托盘右键支持快速切号）", AutoSize = true, ForeColor = Theme.TextPrimary, Margin = Theme.Pad(0, 0, 0, 6) };
+            _chkMinTray = new CheckBox { Text = "最小化窗口时隐藏到系统托盘（默认关闭：最小化保留任务栏图标，点击任务栏即可还原；开启后需从托盘双击恢复）", AutoSize = true, ForeColor = Theme.TextPrimary, Margin = Theme.Pad(0, 0, 0, 6) };
             _chkCloseTray = new CheckBox { Text = "点击关闭按钮时最小化到托盘（需从托盘右键「退出程序」关闭）", AutoSize = true, ForeColor = Theme.TextPrimary, Margin = Theme.Pad(0, 0, 0, 6) };
             _chkBalloon = new CheckBox { Text = "最小化到托盘时显示系统气泡提示", AutoSize = true, ForeColor = Theme.TextSecondary, Margin = new Padding(0) };
             c2.Controls.AddRange(new Control[] { _chkPrivacy, _chkMinTray, _chkCloseTray, _chkBalloon });

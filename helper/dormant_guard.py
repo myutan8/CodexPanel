@@ -45,9 +45,15 @@ def is_frozen_email_or_id(email: str = "", account_id: str = "") -> bool:
     for entry in _load_entries():
         e_email = str(entry.get("email") or "").strip().lower()
         e_acct = str(entry.get("account_id") or "").strip().lower()
-        if email_l and e_email and email_l == e_email:
-            return True
-        if acct_l and e_acct and acct_l == e_acct:
+        # Team 工作区成员可能共用 account_id；有邮箱时只按邮箱精确匹配，避免误伤同工作区的其它成员账号。
+        if email_l:
+            if e_email:
+                if email_l == e_email:
+                    return True
+                continue
+            if acct_l and e_acct and acct_l == e_acct:
+                return True
+        elif acct_l and e_acct and acct_l == e_acct:
             return True
     return False
 
@@ -84,7 +90,13 @@ def is_frozen_key(key: str) -> bool:
         if not value:
             return False
         for entry in _load_entries():
-            if value in (str(entry.get("email") or "").strip().lower(), str(entry.get("account_id") or "").strip().lower()):
+            e_email = str(entry.get("email") or "").strip().lower()
+            if "@" in value:
+                if e_email and value == e_email:
+                    return True
+            elif e_email:
+                continue
+            elif value == str(entry.get("account_id") or "").strip().lower():
                 return True
         return False
     if k.startswith("rt:"):

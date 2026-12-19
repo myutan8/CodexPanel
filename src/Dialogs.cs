@@ -52,6 +52,69 @@ namespace CodexPanel
             t.Start();
         }
 
+        static ModernButton MakeSmallCopyButton(string text, int width)
+        {
+            return new ModernButton(text, ButtonVariant.Secondary, width)
+            {
+                CornerRadius = 6,
+                Height = Theme.S(28),
+                Font = Theme.FTiny,
+                Margin = Theme.Pad(0, 0, 4, 0)
+            };
+        }
+
+        // 输入框占 72%（与下方专属代理框同宽），右侧 28% 放小复制按钮。
+        static TableLayoutPanel MakeCopyInputRow(Control input, params Control[] buttons)
+        {
+            var row = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                ColumnCount = 2,
+                RowCount = 1,
+                BackColor = Theme.BgCanvas,
+                Margin = new Padding(0),
+                Padding = new Padding(0)
+            };
+            row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 72));
+            row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 28));
+            row.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            input.Dock = DockStyle.Fill;
+            row.Controls.Add(input, 0, 0);
+            var flow = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = false,
+                BackColor = Theme.BgCanvas,
+                Margin = Theme.Pad(6, 5, 0, 4),
+                Padding = new Padding(0)
+            };
+            if (buttons != null)
+            {
+                foreach (var b in buttons) if (b != null) flow.Controls.Add(b);
+            }
+            row.Controls.Add(flow, 1, 0);
+            return row;
+        }
+
+        static void CopyWithFlash(Form owner, ModernButton btn, string text, string label)
+        {
+            if (string.IsNullOrEmpty(text))
+            {
+                MessageBox.Show(owner, "没有可复制的" + label + "。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            try
+            {
+                Clipboard.SetText(text);
+                FlashCopied(btn, btn.Text);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(owner, "复制" + label + "失败：" + ex.Message, "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
         public static string PromptText(IWin32Window owner, string title, string prompt, string defaultValue)
         {
             using (var f = CreateBaseDialog(title, 480, 210, false))
@@ -318,11 +381,15 @@ namespace CodexPanel
 
                 body.Controls.Add(new Label { Text = "邮箱：", Dock = DockStyle.Fill, ForeColor = Theme.TextSecondary, Font = Theme.FTiny, TextAlign = ContentAlignment.BottomLeft }, 0, 0);
                 var tbEmail = new ModernInputBox { Text = acc.Email, Placeholder = "user@example.com", Dock = DockStyle.Fill, Margin = Theme.Pad(0, 4, 0, 4) };
-                body.Controls.Add(tbEmail, 0, 1);
+                var btnCopyEmail = MakeSmallCopyButton("复制", 60);
+                btnCopyEmail.Click += delegate { CopyWithFlash(f, btnCopyEmail, tbEmail.Text.Trim(), "邮箱"); };
+                body.Controls.Add(MakeCopyInputRow(tbEmail, btnCopyEmail), 0, 1);
 
                 body.Controls.Add(new Label { Text = "密码：", Dock = DockStyle.Fill, ForeColor = Theme.TextSecondary, Font = Theme.FTiny, TextAlign = ContentAlignment.BottomLeft }, 0, 2);
                 var tbPwd = new ModernInputBox { Text = acc.Password, Placeholder = "登录密码", Dock = DockStyle.Fill, Margin = Theme.Pad(0, 4, 0, 4) };
-                body.Controls.Add(tbPwd, 0, 3);
+                var btnCopyPwd = MakeSmallCopyButton("复制", 60);
+                btnCopyPwd.Click += delegate { CopyWithFlash(f, btnCopyPwd, tbPwd.Text, "密码"); };
+                body.Controls.Add(MakeCopyInputRow(tbPwd, btnCopyPwd), 0, 3);
 
                 var totpHeader = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, BackColor = Theme.BgCanvas, Margin = new Padding(0), Padding = new Padding(0) };
                 totpHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -334,7 +401,16 @@ namespace CodexPanel
                 body.Controls.Add(totpHeader, 0, 4);
 
                 var tbTotp = new ModernInputBox { Text = acc.TotpSecret, Placeholder = "例如：GEZDGNBVGY3TQOJQ...", Dock = DockStyle.Fill, Margin = Theme.Pad(0, 4, 0, 4) };
-                body.Controls.Add(tbTotp, 0, 5);
+                var btnCopyTotp = MakeSmallCopyButton("复制密钥", 60);
+                var btnCopyCode = MakeSmallCopyButton("复制实时码", 72);
+                btnCopyTotp.Click += delegate { CopyWithFlash(f, btnCopyTotp, TotpEngine.NormalizeSecret(tbTotp.Text), "2FA 密钥"); };
+                btnCopyCode.Click += delegate
+                {
+                    int rem;
+                    string liveCode = TotpEngine.GenerateCode(tbTotp.Text, out rem);
+                    CopyWithFlash(f, btnCopyCode, liveCode ?? "", "实时 2FA 验证码");
+                };
+                body.Controls.Add(MakeCopyInputRow(tbTotp, btnCopyTotp, btnCopyCode), 0, 5);
 
                 var netLabels = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, BackColor = Theme.BgCanvas, Margin = new Padding(0), Padding = new Padding(0) };
                 netLabels.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 72));

@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
+using System.Linq;
 using System.Windows.Forms;
 
 namespace CodexPanel
@@ -16,6 +17,7 @@ namespace CodexPanel
         readonly Action _notifyGlobalRefresh;
 
         readonly List<TrashItem> _allItems = new List<TrashItem>();
+        readonly HashSet<string> _checkedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         ModernInputBox _txtSearch;
         DarkDropdown _cmbFilter;
         DataGridView _grid;
@@ -85,9 +87,9 @@ namespace CodexPanel
             _cmbFilter.SelectedIndexChanged += delegate { ApplyFilter(); };
 
             var right = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = false, BackColor = Theme.BgCanvas, Padding = Theme.Pad(0, 4, 0, 0), Margin = new Padding(0) };
-            var btnRestore = new ModernButton("还原选中", ButtonVariant.Primary, 88) { Height = Theme.S(32), Margin = Theme.Pad(0, 0, 6, 0) };
+            var btnRestore = new ModernButton("还原选中", ButtonVariant.Primary, 96) { Height = Theme.S(32), Margin = Theme.Pad(0, 0, 6, 0) };
             btnRestore.Click += delegate { RestoreSelected(); };
-            var btnPurge = new ModernButton("彻底删除", ButtonVariant.Danger, 84) { Height = Theme.S(32), Margin = Theme.Pad(0, 0, 6, 0) };
+            var btnPurge = new ModernButton("彻底删除", ButtonVariant.Danger, 96) { Height = Theme.S(32), Margin = Theme.Pad(0, 0, 6, 0) };
             btnPurge.Click += delegate { PurgeSelected(); };
             var btnEmpty = new ModernButton("清空回收站", ButtonVariant.Danger, 94) { Height = Theme.S(32), Margin = Theme.Pad(0, 0, 6, 0) };
             btnEmpty.Click += delegate { EmptyAll(); };
@@ -106,6 +108,18 @@ namespace CodexPanel
             // 3. 回收站表格
             var gridShell = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Border, Padding = new Padding(1), Margin = Theme.Pad(0, 0, 0, 6) };
             _grid = GridHelper.CreateDarkGrid(true);
+            var colChk = new DataGridViewTextBoxColumn
+            {
+                Name = "chk",
+                HeaderText = "",
+                Width = Theme.S(38),
+                MinimumWidth = Theme.S(34),
+                AutoSizeMode = DataGridViewAutoSizeColumnMode.None,
+                Resizable = DataGridViewTriState.False,
+                SortMode = DataGridViewColumnSortMode.NotSortable
+            };
+            colChk.DefaultCellStyle.Padding = new Padding(0);
+            _grid.Columns.Add(colChk);
             _grid.Columns.Add(GridHelper.MakeCol("kind", "类型", 98, true));
             _grid.Columns.Add(GridHelper.MakeCol("label", "原标签", 136, true));
             _grid.Columns.Add(GridHelper.MakeCol("email", "账号邮箱", 220, true));
@@ -113,8 +127,32 @@ namespace CodexPanel
             _grid.Columns.Add(GridHelper.MakeCol("deleted", "删除时间", 156, true));
             _grid.Columns.Add(GridHelper.MakeCol("detail", "内容与备注", 190, false));
             _grid.CellPainting += Grid_CellPainting;
-            _grid.CellDoubleClick += delegate(object s, DataGridViewCellEventArgs e) { if (e.RowIndex >= 0) RestoreSelected(); };
-            _grid.KeyDown += delegate(object s, KeyEventArgs e) { if (e.KeyCode == Keys.Delete) { e.Handled = true; PurgeSelected(); } };
+            _grid.ColumnHeaderMouseClick += delegate(object s, DataGridViewCellMouseEventArgs e)
+            {
+                if (e.ColumnIndex == 0 && e.Button == MouseButtons.Left) ToggleCheckAllVisible();
+            };
+            _grid.CellMouseClick += delegate(object s, DataGridViewCellMouseEventArgs e)
+            {
+                if (e.RowIndex < 0 || e.Button != MouseButtons.Left || e.ColumnIndex != 0) return;
+                var it = _grid.Rows[e.RowIndex].Tag as TrashItem;
+                if (it != null) ToggleRowCheck(it, e.RowIndex);
+            };
+            _grid.CellDoubleClick += delegate(object s, DataGridViewCellEventArgs e)
+            {
+                if (e.RowIndex < 0 || e.ColumnIndex == 0) return;
+                var it = _grid.Rows[e.RowIndex].Tag as TrashItem;
+                if (it != null) RestoreItems(new List<TrashItem> { it });
+            };
+            _grid.KeyDown += delegate(object s, KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Space && _grid.CurrentRow != null)
+                {
+                    e.Handled = true;
+                    var it = _grid.CurrentRow.Tag as TrashItem;
+                    if (it != null) ToggleRowCheck(it, _grid.CurrentRow.Index);
+                }
+                else if (e.KeyCode == Keys.Delete) { e.Handled = true; PurgeSelected(); }
+            };
 
             var ctx = Theme.CreateDarkMenu();
             ctx.Items.Add("还原选中项目", null, delegate { RestoreSelected(); });
@@ -147,8 +185,10 @@ namespace CodexPanel
         {
             _allItems.Clear();
             _allItems.AddRange(_svc.LoadTrashItems());
+            var validIds = new HashSet<string>(_allItems.Select(x => x.Id), StringComparer.OrdinalIgnoreCase);
+            _checkedIds.RemoveWhere(id => !validIds.Contains(id));
             ApplyFilter();
-            _lblFoot.Text = "回收站共 " + _allItems.Count + " 项 · 静置期间零请求（不刷新/不探测/不唤醒）· 还原后需重新切换官方登录 · " + _svc.TrashDir;
+            _lblFoot.Text = "回收站共 " + _allItems.Count + " 项 · 勾选后可批量还原/彻底删除（空格勾选）· 静置期间零请求 · 还原后需重新切换官方登录";
         }
 
         void ApplyFilter()
@@ -169,6 +209,7 @@ namespace CodexPanel
                     if (hay.IndexOf(kw, StringComparison.Ordinal) < 0) continue;
                 }
                 int i = _grid.Rows.Add(
+                    "",
                     it.Kind == "snapshot" ? "切号存档" : "登录 / 2FA",
                     it.Kind == "login_2fa" ? PrivacyHelper.MaskEmail(it.Label, mask) : it.Label,
                     PrivacyHelper.MaskEmail(it.Email, mask),
@@ -178,11 +219,59 @@ namespace CodexPanel
                 _grid.Rows[i].Tag = it;
             }
             _grid.ResumeLayout();
+            _grid.Invalidate();
+        }
+
+        void ToggleRowCheck(TrashItem it, int rowIndex)
+        {
+            if (it == null || string.IsNullOrEmpty(it.Id)) return;
+            if (_checkedIds.Contains(it.Id)) _checkedIds.Remove(it.Id);
+            else _checkedIds.Add(it.Id);
+            if (rowIndex >= 0 && rowIndex < _grid.Rows.Count) _grid.InvalidateRow(rowIndex);
+            _grid.InvalidateCell(0, -1);
+        }
+
+        void ToggleCheckAllVisible()
+        {
+            var items = new List<TrashItem>();
+            foreach (DataGridViewRow row in _grid.Rows)
+            {
+                var it = row.Tag as TrashItem;
+                if (it != null) items.Add(it);
+            }
+            if (items.Count == 0) return;
+            bool allChecked = items.All(it => _checkedIds.Contains(it.Id));
+            foreach (var it in items)
+            {
+                if (allChecked) _checkedIds.Remove(it.Id);
+                else _checkedIds.Add(it.Id);
+            }
+            _grid.Invalidate();
         }
 
         void Grid_CellPainting(object sender, DataGridViewCellPaintingEventArgs e)
         {
-            if (e.RowIndex < 0 || (e.ColumnIndex != 0 && e.ColumnIndex != 3)) return;
+            if (e.RowIndex == -1 && e.ColumnIndex == 0)
+            {
+                var gh = e.Graphics;
+                gh.SmoothingMode = SmoothingMode.AntiAlias;
+                using (var bg = new SolidBrush(Theme.BgHeader)) gh.FillRectangle(bg, e.CellBounds);
+                using (var sep = new Pen(Theme.BorderStrong, 1f))
+                    gh.DrawLine(sep, e.CellBounds.Left, e.CellBounds.Bottom - 1, e.CellBounds.Right, e.CellBounds.Bottom - 1);
+                int visible = 0, checkedCnt = 0;
+                foreach (DataGridViewRow row in _grid.Rows)
+                {
+                    var rowItem = row.Tag as TrashItem;
+                    if (rowItem == null) continue;
+                    visible++;
+                    if (_checkedIds.Contains(rowItem.Id)) checkedCnt++;
+                }
+                int st = (visible > 0 && checkedCnt == visible) ? 1 : (checkedCnt > 0 ? 2 : 0);
+                Theme.DrawCheckBox(gh, e.CellBounds, st);
+                e.Handled = true;
+                return;
+            }
+            if (e.RowIndex < 0 || (e.ColumnIndex != 0 && e.ColumnIndex != 1 && e.ColumnIndex != 4)) return;
             var it = _grid.Rows[e.RowIndex].Tag as TrashItem;
             if (it == null) return;
             e.PaintBackground(e.CellBounds, true);
@@ -192,13 +281,18 @@ namespace CodexPanel
 
             if (e.ColumnIndex == 0)
             {
+                Theme.DrawCheckBox(e.Graphics, e.CellBounds, _checkedIds.Contains(it.Id) ? 1 : 0);
+                e.Handled = true;
+            }
+            else if (e.ColumnIndex == 1)
+            {
                 if (it.Kind == "snapshot")
                     Theme.DrawPill(e.Graphics, e.CellBounds.X + Theme.Sf(6f), py, pillH, "切号存档", Theme.FTiny, Theme.SkyBg, Theme.Sky, Theme.SkyBorder);
                 else
                     Theme.DrawPill(e.Graphics, e.CellBounds.X + Theme.Sf(6f), py, pillH, "登录/2FA", Theme.FTiny, Theme.VioletBg, Theme.Violet, Theme.VioletBorder);
                 e.Handled = true;
             }
-            else if (e.ColumnIndex == 3)
+            else if (e.ColumnIndex == 4)
             {
                 Color bg, fg, bd;
                 string plan = string.IsNullOrEmpty(it.Plan) ? "—" : it.Plan;
@@ -211,6 +305,12 @@ namespace CodexPanel
         List<TrashItem> SelectedItems()
         {
             var list = new List<TrashItem>();
+            if (_checkedIds.Count > 0)
+            {
+                foreach (var it in _allItems)
+                    if (_checkedIds.Contains(it.Id)) list.Add(it);
+                if (list.Count > 0) return list;
+            }
             foreach (DataGridViewRow row in _grid.SelectedRows)
             {
                 var it = row.Tag as TrashItem;
@@ -227,7 +327,13 @@ namespace CodexPanel
         void RestoreSelected()
         {
             var sel = SelectedItems();
-            if (sel.Count == 0) { _toast("请先选中要还原的项目", Theme.Amber); return; }
+            if (sel.Count == 0) { _toast("请先勾选要还原的项目", Theme.Amber); return; }
+            RestoreItems(sel);
+        }
+
+        void RestoreItems(List<TrashItem> sel)
+        {
+            if (sel == null || sel.Count == 0) return;
             int ok = 0;
             string lastMsg = "";
             foreach (var it in sel)
@@ -243,7 +349,7 @@ namespace CodexPanel
         void PurgeSelected()
         {
             var sel = SelectedItems();
-            if (sel.Count == 0) { _toast("请先选中要彻底删除的项目", Theme.Amber); return; }
+            if (sel.Count == 0) { _toast("请先勾选要彻底删除的项目", Theme.Amber); return; }
             if (MessageBox.Show(FindForm(),
                     "彻底销毁选中的 " + sel.Count + " 项记录？\n\n此操作将永久删除磁盘上的凭据副本，无法再还原！",
                     "确认彻底删除", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)

@@ -671,7 +671,7 @@ namespace CodexPanel
 
         public static void DrawCheckBox(Graphics g, Rectangle bounds, int state)
         {
-            // state: 0 = unchecked, 1 = checked, 2 = indeterminate
+            // state: 0 = unchecked, 1 = checked, 2 = indeterminate, 3 = disabled (protected)
             float sz = Sf(15f);
             float cx = bounds.Left + (bounds.Width - sz) / 2f;
             float cy = bounds.Top + (bounds.Height - sz) / 2f;
@@ -698,6 +698,17 @@ namespace CodexPanel
                     using (var pen = new Pen(Emerald, 1.2f)) g.DrawPath(pen, path);
                     using (var dp = new Pen(Emerald, Sf(2f)) { StartCap = LineCap.Round, EndCap = LineCap.Round })
                         g.DrawLine(dp, cx + sz * 0.26f, cy + sz * 0.5f, cx + sz * 0.74f, cy + sz * 0.5f);
+                }
+                else if (state == 3)
+                {
+                    using (var br = new SolidBrush(BgCard)) g.FillPath(br, path);
+                    using (var pen = new Pen(Border, 1.2f)) g.DrawPath(pen, path);
+                    using (var lp = new Pen(TextMuted, Sf(1.4f)) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    {
+                        // 简化锁形标识：锁环 + 锁体
+                        g.DrawArc(lp, cx + sz * 0.31f, cy + sz * 0.14f, sz * 0.38f, sz * 0.42f, 180f, 180f);
+                        g.DrawRectangle(lp, cx + sz * 0.23f, cy + sz * 0.44f, sz * 0.54f, sz * 0.38f);
+                    }
                 }
                 else
                 {

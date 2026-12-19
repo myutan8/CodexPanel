@@ -25,7 +25,7 @@ LABELS = {
     "light_risk": "轻风控",
     "high_risk": "风控高",
     "suspect_degraded": "疑似降智",
-    "rate_limited": "限流",
+    "rate_limited": "请求受限",
     "auth_expired": "失效",
     "unknown": "未测",
     "frozen": "静置",

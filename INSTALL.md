@@ -190,7 +190,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
 构建会编译 `CodexPanel.exe`、`Uninstall.exe`、`CodexPanel-Setup.exe`（内嵌前两者与 `helper\`），并生成
-`dist\CodexPanel-1.2.0-win-x64\` 与对应 zip。
+`dist\CodexPanel-1.3.0-win-x64\` 与对应 zip。
 
 发布前建议检查：
 

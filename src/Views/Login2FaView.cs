@@ -1967,7 +1967,7 @@ namespace CodexPanel
                     {
                         double? u5 = d.ContainsKey("five_hour_used") && d["five_hour_used"] != null ? (double?)CodexService.Num(d["five_hour_used"]) : null;
                         double? uw = d.ContainsKey("weekly_used") && d["weekly_used"] != null ? (double?)CodexService.Num(d["weekly_used"]) : null;
-                        _svc.UpdateQuotaAndStatus(fa, u5, CodexService.Str(d, "five_hour_resets_at") ?? "",
+                        _svc.UpdateQuotaAndStatus(_svc.GetMetaKeyForLabel(fl), u5, CodexService.Str(d, "five_hour_resets_at") ?? "",
                             uw, CodexService.Str(d, "weekly_resets_at") ?? "",
                             CodexService.Str(d, "subscription_until") ?? "",
                             CodexService.Str(d, "auth_status") ?? "ok",

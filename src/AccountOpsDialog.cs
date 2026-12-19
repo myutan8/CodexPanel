@@ -34,6 +34,10 @@ namespace CodexPanel
         public int ReasoningTokens;
         public int LatencyMs;
         public string Detail = "";
+        public bool Ok;
+        public bool? LogicPassed;
+        public string LogicAnswer = "";
+        public string RunningStage = "";
     }
 
     internal sealed class AccountOpsDialog : Form
@@ -58,7 +62,10 @@ namespace CodexPanel
         DarkStepper _numDelay;
         ModernButton _btnStart;
         ModernButton _btnStop;
+        ModernButton _btnHistory;
         ModernButton _btnGallery;
+        ModernButton _btnPlayAnim;
+        ModernButton _btnAddTag;
         StatusPill _hdrBadge;
         StatusPill _wakeHintPill;
         ModernProgressBar _progress;
@@ -78,9 +85,21 @@ namespace CodexPanel
 
         Process _proc;
         bool _busy;
+
+        public bool IsRunning { get { return _busy; } }
         int _done;
         int _okCount;
         int _total;
+        List<string> _runLabels = new List<string>();
+        string _runMode = "";
+        string _runModeLabel = "";
+        string _runModel = "";
+        string _runEffort = "";
+        int _runConcurrency = 1;
+        DateTime _runStartedAt = DateTime.MinValue;
+        bool _runHistorySaved;
+        System.Windows.Forms.Timer _elapsedTimer;
+        readonly Dictionary<string, DateTime> _rowStartedAt = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
 
         static readonly string[] ModeKeys = new[] { "pelican", "logic", "custom", "fingerprint", "pow" };
 
@@ -120,9 +139,17 @@ namespace CodexPanel
 
             FormClosing += delegate
             {
-                if (_busy) StopWorker();
+                if (_busy)
+                {
+                    StopWorker();
+                    if (_kind == "intel") { try { SaveIntelHistory(); } catch { } }
+                }
             };
-            FormClosed += delegate { ReleaseSvgBrowser(); };
+            FormClosed += delegate
+            {
+                if (_elapsedTimer != null) { try { _elapsedTimer.Stop(); _elapsedTimer.Dispose(); } catch { } }
+                ReleaseSvgBrowser();
+            };
         }
 
         void BuildUi()
@@ -307,11 +334,20 @@ namespace CodexPanel
                 Height = Theme.S(31),
                 Font = Theme.FTiny,
                 Enabled = false,
-                Margin = new Padding(0)
+                Margin = Theme.Pad(0, 0, 6, 0)
             };
             _btnStop.Click += delegate { StopWorker(); };
+            _btnHistory = new ModernButton("历史记录", ButtonVariant.Secondary, 82)
+            {
+                CornerRadius = 8,
+                Height = Theme.S(31),
+                Font = Theme.FTiny,
+                Margin = new Padding(0)
+            };
+            _btnHistory.Click += delegate { OpenHistoryDialog(); };
             r1Right.Controls.Add(_btnStart);
             r1Right.Controls.Add(_btnStop);
+            r1Right.Controls.Add(_btnHistory);
             row1.Controls.Add(r1Right, 10, 0);
             inner.Controls.Add(row1, 0, 0);
 
@@ -376,6 +412,12 @@ namespace CodexPanel
             {
                 int found = items.FindIndex(x => string.Equals(x, prev, StringComparison.OrdinalIgnoreCase));
                 if (found > 0) nextIdx = found;
+            }
+            // 测智默认推理强度使用 xhigh；用户手动改成其它档位后保持不变。
+            if (nextIdx == 0)
+            {
+                int xh = items.FindIndex(x => string.Equals(x, "xhigh", StringComparison.OrdinalIgnoreCase));
+                if (xh > 0) nextIdx = xh;
             }
             _cmbEffort.SetItems(items, nextIdx);
         }
@@ -599,7 +641,7 @@ namespace CodexPanel
                 Height = Theme.S(30),
                 Font = Theme.FTiny,
                 Enabled = false,
-                Margin = Theme.Pad(8, 6, 0, 0)
+                Margin = Theme.Pad(0, 0, 0, 0)
             };
             _btnCopyResult.Click += delegate
             {
@@ -616,10 +658,42 @@ namespace CodexPanel
                 catch { }
             };
 
+            _btnPlayAnim = new ModernButton("▶ 播放动画", ButtonVariant.Primary, 94)
+            {
+                CornerRadius = 8,
+                Height = Theme.S(30),
+                Font = Theme.FTiny,
+                Enabled = false,
+                Margin = Theme.Pad(0, 0, 6, 0)
+            };
+            _btnPlayAnim.Click += delegate { PlaySelectedAnimation(); };
+
+            _btnAddTag = new ModernButton("＋标签", ButtonVariant.Secondary, 64)
+            {
+                CornerRadius = 8,
+                Height = Theme.S(30),
+                Font = Theme.FTiny,
+                Margin = Theme.Pad(0, 0, 6, 0)
+            };
+            _btnAddTag.Click += delegate { EditSelectedAccountTags(); };
+
+            var previewActions = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                WrapContents = false,
+                BackColor = Theme.BgCard,
+                Padding = Theme.Pad(0, 6, 0, 0),
+                Margin = new Padding(0)
+            };
+            previewActions.Controls.Add(_btnPlayAnim);
+            previewActions.Controls.Add(_btnAddTag);
+            previewActions.Controls.Add(_btnCopyResult);
+
             topBar.Controls.Add(_lblPreviewTitle, 0, 0);
             topBar.Controls.Add(_lblPreviewMeta, 0, 1);
-            topBar.Controls.Add(_btnCopyResult, 1, 0);
-            topBar.SetRowSpan(_btnCopyResult, 2);
+            topBar.Controls.Add(previewActions, 1, 0);
+            topBar.SetRowSpan(previewActions, 2);
             layout.Controls.Add(topBar, 0, 0);
 
             // 预览体容器：文本详情常驻；SVG 渲染器（IE11 Edge 模式原生 SVG）按需创建。
@@ -695,6 +769,19 @@ namespace CodexPanel
             if (_cmbMode == null) return "pelican";
             int idx = _cmbMode.SelectedIndex;
             return (idx >= 0 && idx < ModeKeys.Length) ? ModeKeys[idx] : "pelican";
+        }
+
+        static string IntelModeDisplayName(string key)
+        {
+            switch ((key ?? "").ToLowerInvariant())
+            {
+                case "pelican": return "鹈鹕骑车 2D 动画";
+                case "logic": return "逻辑推理盲测";
+                case "custom": return "自定义 Prompt";
+                case "fingerprint": return "模型指纹检测";
+                case "pow": return "无损 PoW 测智";
+                default: return key ?? "账号测智";
+            }
         }
 
         void SyncModeUi()
@@ -923,7 +1010,9 @@ namespace CodexPanel
             IntelResultRecord rec;
             if (!_records.TryGetValue(lbl, out rec)) return;
 
-            _lblPreviewTitle.Text = rec.Label + "  [" + rec.Plan + "]";
+            AccountSnapshot previewSnap;
+            string previewTags = _byLabel.TryGetValue(rec.Label ?? "", out previewSnap) && previewSnap != null && previewSnap.Meta != null ? (previewSnap.Meta.Tag ?? "") : "";
+            _lblPreviewTitle.Text = rec.Label + "  [" + rec.Plan + "]" + (string.IsNullOrEmpty(previewTags) ? "" : ("  · 标签：" + previewTags));
             var metaParts = new List<string>();
             if (!string.IsNullOrEmpty(rec.Model)) metaParts.Add("模型 " + rec.Model);
             if (rec.ReasoningTokens > 0 || rec.OutputTokens > 0) metaParts.Add("推理 " + rec.ReasoningTokens + " / 输出 " + rec.OutputTokens + " tok");
@@ -949,6 +1038,11 @@ namespace CodexPanel
             }
             _currentPreviewText = sb.ToString();
             _btnCopyResult.Enabled = !string.IsNullOrEmpty(_currentPreviewSvg) || !string.IsNullOrEmpty(rec.Reply) || rec.Verdict != "idle";
+            string playProbe = rec.Reply ?? "";
+            _btnPlayAnim.Enabled = !string.IsNullOrEmpty(rec.SvgCode) ||
+                playProbe.IndexOf("<svg", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                playProbe.IndexOf("<html", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                playProbe.IndexOf("<!doctype", StringComparison.OrdinalIgnoreCase) >= 0;
 
             bool wantSvg = !string.IsNullOrEmpty(_currentPreviewSvg) && CurrentIntelModeKey() == "pelican";
             if (wantSvg)
@@ -1038,54 +1132,187 @@ namespace CodexPanel
             return s.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;").Replace("\"", "&quot;");
         }
 
+        void SaveIntelHistory()
+        {
+            if (_kind != "intel" || _runLabels == null || _runLabels.Count == 0 || _runHistorySaved) return;
+            var batch = new IntelHistoryBatch
+            {
+                Id = Guid.NewGuid().ToString("N"),
+                Time = (_runStartedAt == DateTime.MinValue ? DateTime.Now : _runStartedAt).ToString("yyyy-MM-dd HH:mm:ss"),
+                Mode = _runMode ?? "",
+                ModeLabel = _runModeLabel ?? IntelModeDisplayName(_runMode),
+                Model = _runModel ?? "",
+                Effort = _runEffort ?? "",
+                Concurrency = _runConcurrency,
+                Results = new List<IntelHistoryResult>()
+            };
+            bool anyFinished = false;
+            foreach (var lbl in _runLabels)
+            {
+                IntelResultRecord rec;
+                if (string.IsNullOrEmpty(lbl) || !_records.TryGetValue(lbl, out rec) || rec == null) continue;
+                bool pending = string.IsNullOrEmpty(rec.Verdict) || rec.Verdict == "idle" || rec.Verdict == "running";
+                if (!pending) anyFinished = true;
+                var hr = new IntelHistoryResult
+                {
+                    Label = rec.Label ?? lbl,
+                    Email = rec.Email ?? "",
+                    Plan = rec.Plan ?? "",
+                    TestMode = rec.TestMode ?? "",
+                    Ok = pending ? false : rec.Ok,
+                    Verdict = pending ? "stopped" : (rec.Verdict ?? ""),
+                    VerdictLabel = pending ? "已停止" : (rec.VerdictLabel ?? ""),
+                    PowLabel = rec.PowLabel ?? "",
+                    Model = rec.Model ?? "",
+                    ModelsPreview = rec.ModelsPreview ?? "",
+                    Reply = rec.Reply ?? "",
+                    SvgCode = rec.SvgCode ?? "",
+                    SvgElements = rec.SvgElements,
+                    SvgGradeLabel = rec.SvgGradeLabel ?? "",
+                    InputTokens = rec.InputTokens,
+                    OutputTokens = rec.OutputTokens,
+                    ReasoningTokens = rec.ReasoningTokens,
+                    LatencyMs = rec.LatencyMs,
+                    Detail = pending ? "任务被手动停止或未执行" : (rec.Detail ?? ""),
+                    LogicPassed = rec.LogicPassed,
+                    LogicAnswer = rec.LogicAnswer ?? ""
+                };
+                batch.Results.Add(hr);
+            }
+            if (!anyFinished || batch.Results.Count == 0) return;
+            if (IntelHistoryStore.SaveBatch(_svc, batch)) _runHistorySaved = true;
+        }
+
+        void OpenHistoryDialog()
+        {
+            var batches = IntelHistoryStore.Load(_svc);
+            if (batches == null || batches.Count == 0)
+            {
+                MessageBox.Show(this, "暂无测智历史记录。\n完成一次测智（或手动停止并产生部分结果）后会自动保存最近 10 个批次。",
+                    "测智历史记录", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            string html = IntelGalleryHtml.Build(batches);
+            string err;
+            if (!IntelGalleryHtml.OpenInAppWindow(html, "CodexPanel-intel-history-", out err))
+            {
+                MessageBox.Show(this, "打开历史画廊失败：" + err, "测智历史记录", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        IntelHistoryBatch BuildGalleryBatch(IEnumerable<IntelResultRecord> recs, bool single)
+        {
+            var batch = new IntelHistoryBatch
+            {
+                Id = Guid.NewGuid().ToString("N"),
+                Time = (_runStartedAt == DateTime.MinValue ? DateTime.Now : _runStartedAt).ToString("yyyy-MM-dd HH:mm:ss"),
+                Mode = _runMode ?? (CurrentIntelModeKey()),
+                ModeLabel = string.IsNullOrEmpty(_runModeLabel) ? IntelModeDisplayName(_runMode ?? CurrentIntelModeKey()) : _runModeLabel,
+                Model = _runModel ?? "",
+                Effort = _runEffort ?? "",
+                Concurrency = _runConcurrency > 0 ? _runConcurrency : 1,
+                Results = new List<IntelHistoryResult>()
+            };
+            foreach (var rec in recs)
+            {
+                if (rec == null) continue;
+                batch.Results.Add(new IntelHistoryResult
+                {
+                    Label = rec.Label ?? "",
+                    Email = rec.Email ?? "",
+                    Plan = rec.Plan ?? "",
+                    TestMode = rec.TestMode ?? "",
+                    Ok = rec.Ok,
+                    Verdict = rec.Verdict ?? "",
+                    VerdictLabel = rec.VerdictLabel ?? "",
+                    PowLabel = rec.PowLabel ?? "",
+                    Model = rec.Model ?? "",
+                    ModelsPreview = rec.ModelsPreview ?? "",
+                    Reply = rec.Reply ?? "",
+                    SvgCode = rec.SvgCode ?? "",
+                    SvgElements = rec.SvgElements,
+                    SvgGradeLabel = rec.SvgGradeLabel ?? "",
+                    InputTokens = rec.InputTokens,
+                    OutputTokens = rec.OutputTokens,
+                    ReasoningTokens = rec.ReasoningTokens,
+                    LatencyMs = rec.LatencyMs,
+                    Detail = rec.Detail ?? "",
+                    LogicPassed = rec.LogicPassed,
+                    LogicAnswer = rec.LogicAnswer ?? ""
+                });
+            }
+            return batch;
+        }
+
+        void PlaySelectedAnimation()
+        {
+            if (_grid == null || _grid.CurrentRow == null)
+            {
+                MessageBox.Show(this, "请先选中一个已完成的测智结果。", "播放动画", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            string lbl = LabelOfRow(_grid.CurrentRow.Index);
+            IntelResultRecord rec;
+            if (string.IsNullOrEmpty(lbl) || !_records.TryGetValue(lbl, out rec) || rec == null)
+            {
+                MessageBox.Show(this, "当前行没有可播放的结果。", "播放动画", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            string probe = (rec.Reply ?? "") + " " + (rec.SvgCode ?? "");
+            if (probe.IndexOf("<svg", StringComparison.OrdinalIgnoreCase) < 0 &&
+                probe.IndexOf("<html", StringComparison.OrdinalIgnoreCase) < 0 &&
+                probe.IndexOf("<!doctype", StringComparison.OrdinalIgnoreCase) < 0)
+            {
+                MessageBox.Show(this, "当前结果没有可渲染的 HTML/SVG 动画。", "播放动画", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            var batch = BuildGalleryBatch(new List<IntelResultRecord> { rec }, true);
+            string html = IntelGalleryHtml.Build(new List<IntelHistoryBatch> { batch });
+            string err;
+            if (!IntelGalleryHtml.OpenInAppWindow(html, "CodexPanel-intel-preview-", out err))
+                MessageBox.Show(this, "打开动画预览失败：" + err, "播放动画", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+
+        void EditSelectedAccountTags()
+        {
+            if (_grid == null || _grid.CurrentRow == null)
+            {
+                MessageBox.Show(this, "请先选中一个账号行。", "添加标签", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            string lbl = LabelOfRow(_grid.CurrentRow.Index);
+            AccountSnapshot snap;
+            if (string.IsNullOrEmpty(lbl) || !_byLabel.TryGetValue(lbl, out snap) || snap == null)
+            {
+                MessageBox.Show(this, "当前行没有对应的账号存档。", "添加标签", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            var existing = _svc.GetAllTagCounts(_byLabel.Values.ToList()).Select(kv => kv.Key).ToList();
+            string init = snap.Meta != null ? (snap.Meta.Tag ?? "") : "";
+            List<string> tags;
+            string mode;
+            if (DarkDialogs.PromptBatchTags(FindForm(), "账号：" + snap.Label + "（" + snap.EmailText + "）", existing, init, out tags, out mode))
+            {
+                _svc.BatchUpdateTags(new List<AccountSnapshot> { snap }, tags, mode);
+                if (_onAccountsUpdated != null) _onAccountsUpdated();
+                RefreshSelectedPreview();
+            }
+        }
+
         void OpenBrowserGallery()
         {
-            var doneList = _records.Values.Where(r => r.Verdict != "idle").ToList();
+            var doneList = _records.Values.Where(r => r.Verdict != "idle" && r.Verdict != "running" && !string.IsNullOrEmpty(r.Verdict)).ToList();
             if (doneList.Count == 0)
             {
-                MessageBox.Show(this, "当前暂无已完成的测智结果。\n请先勾选账号并点击「开始测智」，完成后即可在浏览器中并排放大对比所有画作与推理结果。",
+                MessageBox.Show(this, "当前暂无已完成的测智结果。\n请先勾选账号并点击「开始测智」，完成后即可在独立窗口中并排查看所有画作与推理结果。",
                     "浏览器画廊对比", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
-            bool light = Theme.IsLight;
-            var sb = new StringBuilder();
-            sb.AppendLine("<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>CodexPanel 账号测智对比画廊</title><style>");
-            sb.AppendLine("body{margin:0;padding:24px;font-family:'Microsoft YaHei UI',system-ui,sans-serif;background:" + (light ? "#F8FAFC" : "#090D16") + ";color:" + (light ? "#0F172A" : "#F1F5F9") + ";}");
-            sb.AppendLine("h1{margin:0 0 6px;font-size:20px;} .sub{color:#64748B;font-size:13px;margin-bottom:20px;}");
-            sb.AppendLine(".grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(360px,1fr));gap:16px;}");
-            sb.AppendLine(".card{background:" + (light ? "#FFFFFF" : "#111827") + ";border:1px solid " + (light ? "#E2E8F0" : "#1E293B") + ";border-radius:12px;overflow:hidden;display:flex;flex-direction:column;}");
-            sb.AppendLine(".chead{padding:12px 14px;border-bottom:1px solid " + (light ? "#E2E8F0" : "#1E293B") + ";display:flex;justify-content:space-between;align-items:center;}");
-            sb.AppendLine(".pill{padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;background:" + (light ? "#ECFDF5" : "#0B2922") + ";color:" + (light ? "#059669" : "#10B981") + ";}");
-            sb.AppendLine(".stage{height:270px;background:" + (light ? "#FFFFFF" : "#0B1120") + ";display:flex;align-items:center;justify-content:center;padding:10px;overflow:hidden;}");
-            sb.AppendLine(".stage svg{max-width:100%;max-height:100%;width:auto;height:auto;}");
-            sb.AppendLine(".reply{padding:12px 14px;font-family:Consolas,monospace;font-size:12px;white-space:pre-wrap;max-height:240px;overflow:auto;background:" + (light ? "#F8FAFC" : "#0B1120") + ";}");
-            sb.AppendLine(".meta{padding:10px 14px;font-size:12px;color:#94A3B8;border-top:1px solid " + (light ? "#E2E8F0" : "#1E293B") + ";}");
-            sb.AppendLine("</style></head><body>");
-            sb.AppendLine("<h1>CodexPanel 账号测智对比画廊</h1>");
-            sb.AppendLine("<div class=\"sub\">生成时间：" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " · 共 " + doneList.Count + " 个账号结果</div><div class=\"grid\">");
-            foreach (var r in doneList)
-            {
-                sb.AppendLine("<div class=\"card\"><div class=\"chead\"><div><strong>" + HtmlEnc(r.Label) + "</strong> <span style=\"color:#64748B;font-size:12px\">(" + HtmlEnc(r.Plan) + ")</span></div><span class=\"pill\">" + HtmlEnc(string.IsNullOrEmpty(r.Model) ? "已完成" : r.Model) + "</span></div>");
-                if (!string.IsNullOrEmpty(r.SvgCode))
-                    sb.AppendLine("<div class=\"stage\">" + SanitizeSvg(r.SvgCode) + "</div>");
-                else
-                    sb.AppendLine("<div class=\"reply\">" + HtmlEnc(string.IsNullOrEmpty(r.Reply) ? r.Detail : r.Reply) + "</div>");
-                sb.AppendLine("<div class=\"meta\">模型：" + HtmlEnc(string.IsNullOrEmpty(r.Model) ? "—" : r.Model) +
-                              " · 推理Token：" + r.ReasoningTokens + " · 输出Token：" + r.OutputTokens +
-                              " · PoW：" + HtmlEnc(r.PowLabel) + " · 耗时：" + (r.LatencyMs / 1000.0).ToString("0.0") + "s</div></div>");
-            }
-            sb.AppendLine("</div></body></html>");
-
-            try
-            {
-                string path = Path.Combine(Path.GetTempPath(), "CodexPanel-intel-gallery-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".html");
-                File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
-                CodexService.StartDetached(path, "", true);
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show(this, "打开浏览器画廊失败：" + ex.Message, "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            }
+            var batch = BuildGalleryBatch(doneList, false);
+            string html = IntelGalleryHtml.Build(new List<IntelHistoryBatch> { batch });
+            string err;
+            if (!IntelGalleryHtml.OpenInAppWindow(html, "CodexPanel-intel-gallery-", out err))
+                MessageBox.Show(this, "打开画廊失败：" + err, "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
 
         // 仅用于自动化截图自检：注入一份高质量鹈鹕 SVG 演示样本，确保画布与预览零遮挡
@@ -1165,6 +1392,38 @@ namespace CodexPanel
                 MessageBox.Show(this, "请至少勾选一个左侧账号后再开始执行。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
+            // 客户端运行保护：即使窗口打开时已勾选，只要官方客户端正在使用当前登录账号，也不允许对它测智/唤醒。
+            bool clientRunningNow = _svc.GetRunningClients().Count > 0;
+            if (clientRunningNow)
+            {
+                string protectedId = "";
+                var curNow = _svc.GetCurrentAuth();
+                if (curNow != null) protectedId = curNow.AccountId ?? "";
+                if (!string.IsNullOrEmpty(protectedId))
+                {
+                    int skipped = 0;
+                    var filtered = new List<AccountSnapshot>();
+                    foreach (var a in selectedTargets)
+                    {
+                        if (a.Info != null && string.Equals(a.Info.AccountId ?? "", protectedId, StringComparison.OrdinalIgnoreCase))
+                        { skipped++; continue; }
+                        filtered.Add(a);
+                    }
+                    if (skipped > 0)
+                    {
+                        selectedTargets = filtered;
+                        if (selectedTargets.Count == 0)
+                        {
+                            MessageBox.Show(this,
+                                "当前官方 Codex/ChatGPT 客户端正在运行，并使用所选账号。\n\n为避免与客户端并发使用同一账号（可能引发 Refresh Token 冲突、会话失效或风控），该账号已被保护，暂时不能进行测智/唤醒。\n\n请先关闭官方客户端后再试。",
+                                "当前账号受保护", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                            return;
+                        }
+                        _progress.SetProgress(0, Math.Max(1, selectedTargets.Count),
+                            "官方客户端运行中：已自动跳过当前登录账号（受保护），继续处理其它账号", false);
+                    }
+                }
+            }
 
             if (_kind == "intel" && CurrentIntelModeKey() == "custom" && string.IsNullOrWhiteSpace(_txtCustomPrompt.Text))
             {
@@ -1195,6 +1454,36 @@ namespace CodexPanel
                 return;
             }
 
+            if (_kind == "intel")
+            {
+                _runLabels = new List<string>();
+                foreach (var d in payloadAccounts)
+                {
+                    string rl = Convert.ToString(d.ContainsKey("label") ? d["label"] : "") ?? "";
+                    if (!string.IsNullOrEmpty(rl)) _runLabels.Add(rl);
+                }
+                _runMode = CurrentIntelModeKey();
+                _runModeLabel = IntelModeDisplayName(_runMode);
+                _runModel = _cmbModel != null && _cmbModel.SelectedIndex > 0 ? (_cmbModel.SelectedText ?? "自动默认") : "自动默认";
+                _runEffort = _cmbEffort != null && _cmbEffort.SelectedIndex > 0 ? (_cmbEffort.SelectedText ?? "默认") : "默认";
+                _runConcurrency = _numConcurrency != null ? _numConcurrency.Value : 1;
+                _runStartedAt = DateTime.Now;
+                _runHistorySaved = false;
+                // 新批次只观察本次勾选的账号；重置这些账号的旧结果，避免历史批次串入上一轮数据。
+                foreach (var lbl in _runLabels)
+                {
+                    AccountSnapshot ss;
+                    if (!_byLabel.TryGetValue(lbl, out ss)) continue;
+                    _rowStartedAt.Remove(lbl);
+                    _records[lbl] = new IntelResultRecord
+                    {
+                        Label = lbl,
+                        Email = PrivacyHelper.MaskEmail(ss.EmailText, _svc.Settings.PrivacyMode),
+                        Plan = ss.PlanText
+                    };
+                }
+            }
+
             var opts = new Dictionary<string, object>();
             int conc = _numConcurrency != null ? _numConcurrency.Value : 2;
             opts["concurrency"] = conc;
@@ -1206,7 +1495,8 @@ namespace CodexPanel
             {
                 string mk = CurrentIntelModeKey();
                 opts["test_mode"] = mk;
-                opts["timeout"] = mk == "pow" ? 30 : (mk == "fingerprint" ? 120 : 85);
+                // 鹈鹕是完整 HTML/SVG 2D 动画，高推理强度可能超过 10 分钟；单独给 1200 秒/次。逻辑/自定义 300 秒。
+                opts["timeout"] = mk == "pow" ? 30 : (mk == "fingerprint" ? 120 : (mk == "pelican" ? 1200 : 300));
                 if (_cmbModel != null && _cmbModel.SelectedIndex > 0) opts["model"] = _cmbModel.SelectedText;
                 if (_cmbEffort != null && _cmbEffort.SelectedIndex > 0) opts["reasoning_effort"] = _cmbEffort.SelectedText;
                 if (mk == "custom") opts["custom_prompt"] = _txtCustomPrompt.Text.Trim();
@@ -1287,6 +1577,10 @@ namespace CodexPanel
                 Ui(delegate
                 {
                     SetBusy(false);
+                    if (_kind == "intel")
+                    {
+                        try { SaveIntelHistory(); } catch { }
+                    }
                     if (!string.IsNullOrEmpty(fatalErr))
                         _progress.SetProgress(_done, Math.Max(1, _total), "失败：" + fatalErr, true);
                     else
@@ -1332,7 +1626,16 @@ namespace CodexPanel
                     {
                         if (_kind == "intel")
                         {
-                            _grid.Rows[ridx].Cells[3].Value = "执行中 · " + stage;
+                            IntelResultRecord rrec;
+                            if (_records.TryGetValue(lbl, out rrec) && rrec != null)
+                            {
+                                rrec.Verdict = "running";
+                                rrec.RunningStage = stage;
+                                DateTime started;
+                                if (!_rowStartedAt.TryGetValue(lbl, out started)) { started = DateTime.Now; _rowStartedAt[lbl] = started; }
+                                _grid.Rows[ridx].Cells[3].Value = "执行中 · " + stage + " · " + FormatElapsed(DateTime.Now - started);
+                            }
+                            else _grid.Rows[ridx].Cells[3].Value = "执行中 · " + stage;
                         }
                         else
                         {
@@ -1392,6 +1695,7 @@ namespace CodexPanel
                     IntelResultRecord rec;
                     if (!_records.TryGetValue(lbl, out rec)) { rec = new IntelResultRecord { Label = lbl }; _records[lbl] = rec; }
 
+                    rec.Ok = ok;
                     rec.TestMode = CodexService.Str(ev, "test_mode") ?? CurrentIntelModeKey();
                     rec.Verdict = CodexService.Str(ev, "verdict") ?? (ok ? "clean" : "error");
                     rec.VerdictLabel = CodexService.Str(ev, "verdict_label") ?? (ok ? "满血纯净" : "检测失败");
@@ -1409,6 +1713,11 @@ namespace CodexPanel
                     rec.ReasoningTokens = CodexService.IntVal(ev, "reasoning_tokens", 0);
                     rec.LatencyMs = CodexService.IntVal(ev, "latency_ms", 0);
                     rec.Detail = CodexService.Str(ev, "detail") ?? "";
+                    if (ev.ContainsKey("logic_passed") && ev["logic_passed"] != null)
+                    {
+                        try { rec.LogicPassed = Convert.ToBoolean(ev["logic_passed"]); } catch { }
+                    }
+                    rec.LogicAnswer = CodexService.Str(ev, "logic_answer") ?? "";
                     if (rec.TestMode == "fingerprint" && snap != null)
                     {
                         try
@@ -1441,7 +1750,7 @@ namespace CodexPanel
                     string col2 = rec.TestMode == "fingerprint" && !string.IsNullOrEmpty(rec.Model)
                         ? ("指纹: " + rec.Model)
                         : (!string.IsNullOrEmpty(rec.Model)
-                        ? (rec.Model + (rec.ReasoningTokens > 0 || rec.OutputTokens > 0 ? (" · R:" + rec.ReasoningTokens + "/O:" + rec.OutputTokens) : ""))
+                        ? rec.Model
                         : rec.PowLabel);
                     string stateStr;
                     if (rec.TestMode == "fingerprint" && !string.IsNullOrEmpty(rec.VerdictLabel))
@@ -1452,12 +1761,17 @@ namespace CodexPanel
                             : (rec.TestMode == "fingerprint"
                                 ? "指纹完成"
                                 : (rec.SvgElements > 0 ? ("完成 · " + rec.SvgElements + " 图元") : "完成"));
-                    string col3 = stateStr + (rec.LatencyMs > 0 ? (" · " + (rec.LatencyMs / 1000.0).ToString("0.0") + "s") : "");
+                    string col3 = stateStr +
+                        (rec.LatencyMs > 0 ? (" · 耗时 " + (rec.LatencyMs / 1000.0).ToString("0.0") + "s") : "") +
+                        ((rec.ReasoningTokens > 0 || rec.OutputTokens > 0)
+                            ? (" · Token 推理 " + rec.ReasoningTokens + " / 输出 " + rec.OutputTokens)
+                            : "");
                     if (!ok && !string.IsNullOrEmpty(rec.Detail)) col3 += " (" + rec.Detail + ")";
 
                     row.Cells[1].Value = rec.Label + " [" + rec.Plan + "]";
                     row.Cells[2].Value = col2;
                     row.Cells[3].Value = col3;
+                    row.Cells[3].ToolTipText = col3;
                     _grid.InvalidateRow(rowIdx);
 
                     // 选中首个完成项或当前正在查看的行，即时刷新右侧 SVG/详情画布
@@ -1485,10 +1799,10 @@ namespace CodexPanel
 
                     IntelResultRecord rec;
                     if (!_records.TryGetValue(lbl, out rec)) { rec = new IntelResultRecord { Label = lbl }; _records[lbl] = rec; }
-                    rec.Verdict = ok ? "ok" : (stCode == "rate_limited" ? "rate_limited" : "error");
+                    rec.Verdict = ok ? "ok" : (stCode == "quota_exhausted" ? "quota_exhausted" : (stCode == "rate_limited" ? "rate_limited" : "error"));
 
                     row.Cells[2].Value = refreshed ? "已续期 ✓" : "保持有效";
-                    row.Cells[3].Value = ok ? "✓ 唤醒成功" : (stCode == "rate_limited" ? "429 达上限" : "唤醒失败");
+                    row.Cells[3].Value = ok ? "✓ 唤醒成功" : (stCode == "quota_exhausted" ? "额度已用尽" : (stCode == "rate_limited" ? "429 模型限流" : "唤醒失败"));
                     row.Cells[4].Value = qDisp;
                     row.Cells[5].Value = wakeDetail;
                     _grid.InvalidateRow(rowIdx);
@@ -1524,6 +1838,19 @@ namespace CodexPanel
         void SetBusy(bool busy)
         {
             _busy = busy;
+            if (busy && _kind == "intel")
+            {
+                if (_elapsedTimer == null)
+                {
+                    _elapsedTimer = new System.Windows.Forms.Timer { Interval = 1000 };
+                    _elapsedTimer.Tick += delegate { TickRunningElapsed(); };
+                }
+                _elapsedTimer.Start();
+            }
+            else if (_elapsedTimer != null)
+            {
+                _elapsedTimer.Stop();
+            }
             _btnStart.Enabled = !busy;
             _btnStop.Enabled = busy;
             if (_cmbMode != null) _cmbMode.Enabled = !busy;
@@ -1532,6 +1859,28 @@ namespace CodexPanel
             if (_cmbModel != null && _kind == "intel") _cmbModel.Enabled = !busy && CurrentIntelModeKey() != "pow";
             if (_cmbEffort != null && _kind == "intel") _cmbEffort.Enabled = !busy && CurrentIntelModeKey() != "pow";
             if (_kind == "wake") SyncWakeModeUi();
+        }
+
+        static string FormatElapsed(TimeSpan span)
+        {
+            int sec = Math.Max(0, (int)span.TotalSeconds);
+            return sec >= 60 ? (sec / 60).ToString("00") + ":" + (sec % 60).ToString("00") : (sec + "s");
+        }
+
+        void TickRunningElapsed()
+        {
+            if (!_busy || _kind != "intel" || _grid == null) return;
+            DateTime now = DateTime.Now;
+            foreach (var kv in _records)
+            {
+                var rec = kv.Value;
+                if (rec == null || rec.Verdict != "running") continue;
+                int ridx;
+                if (!_rowByLabel.TryGetValue(kv.Key, out ridx) || ridx < 0 || ridx >= _grid.Rows.Count) continue;
+                DateTime started;
+                if (!_rowStartedAt.TryGetValue(kv.Key, out started)) started = now;
+                _grid.Rows[ridx].Cells[3].Value = "执行中 · " + (rec.RunningStage ?? "") + " · " + FormatElapsed(now - started);
+            }
         }
 
         void Ui(Action act)

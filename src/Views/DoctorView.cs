@@ -117,7 +117,7 @@ namespace CodexPanel
             {
                 AuthInfo cur;
                 snaps = _svc.LoadSnapshots(out cur);
-                if (quota == null) quota = _svc.LoadQuota(cur != null ? cur.AccountId : null);
+                if (quota == null) quota = _svc.LoadQuota(cur != null ? cur.IdentityKey : null);
             }
             _report = cachedReport ?? _svc.EvaluateAntiBan(snaps, quota);
             _items = _svc.RunDoctorChecks(_pyEnv, snaps, null);

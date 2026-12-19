@@ -265,11 +265,15 @@ def update_local_snapshots(entry: dict, old_refresh_tokens: tuple[str, ...] | li
         tok_account = str(tokens.get("account_id") or "").strip()
         file_email = str(obj.get("email") or "").strip().lower()
         tok_rt = str(tokens.get("refresh_token") or "").strip()
-        matched = bool(
-            (account_id and tok_account and account_id == tok_account)
-            or (email and file_email and email == file_email)
-            or (tok_rt and tok_rt in old_tokens)
-        )
+        # Team 工作区成员可能共用 account_id：有邮箱时按邮箱/旧 RT 精确匹配，
+        # 不能仅凭 account_id 把 A 的新 Token 写入同工作区的 B 存档。
+        if email and file_email:
+            matched = bool((email == file_email) or (tok_rt and tok_rt in old_tokens))
+        else:
+            matched = bool(
+                (account_id and tok_account and account_id == tok_account)
+                or (tok_rt and tok_rt in old_tokens)
+            )
         if not matched:
             continue
         changed = False

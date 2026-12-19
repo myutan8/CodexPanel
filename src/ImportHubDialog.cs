@@ -861,7 +861,7 @@ namespace CodexPanel
                                     ImportedTotal++;
                                     double? u5 = ev.ContainsKey("five_hour_used") && ev["five_hour_used"] != null ? (double?)CodexService.Num(ev["five_hour_used"]) : null;
                                     double? uw = ev.ContainsKey("weekly_used") && ev["weekly_used"] != null ? (double?)CodexService.Num(ev["weekly_used"]) : null;
-                                    _svc.UpdateQuotaAndStatus(fa, u5, CodexService.Str(ev, "five_hour_resets_at") ?? "",
+                                    _svc.UpdateQuotaAndStatus(_svc.GetMetaKeyForLabel(fl), u5, CodexService.Str(ev, "five_hour_resets_at") ?? "",
                                         uw, CodexService.Str(ev, "weekly_resets_at") ?? "",
                                         CodexService.Str(ev, "subscription_until") ?? "",
                                         CodexService.Str(ev, "auth_status") ?? (poolOnly ? "at_only" : "ok"),
@@ -1069,7 +1069,7 @@ namespace CodexPanel
                             {
                                 double? u5 = ev.ContainsKey("five_hour_used") && ev["five_hour_used"] != null ? (double?)CodexService.Num(ev["five_hour_used"]) : null;
                                 double? uw = ev.ContainsKey("weekly_used") && ev["weekly_used"] != null ? (double?)CodexService.Num(ev["weekly_used"]) : null;
-                                _svc.UpdateQuotaAndStatus(acctId, u5, CodexService.Str(ev, "five_hour_resets_at") ?? "",
+                                _svc.UpdateQuotaAndStatus(_svc.GetMetaKeyForLabel(label), u5, CodexService.Str(ev, "five_hour_resets_at") ?? "",
                                     uw, CodexService.Str(ev, "weekly_resets_at") ?? "",
                                     CodexService.Str(ev, "subscription_until") ?? "",
                                     CodexService.Str(ev, "auth_status") ?? "ok",

@@ -12,7 +12,7 @@
 #   dist\CodexPanel-<Version>-win-x64.zip
 
 param(
-    [string]$Version = '1.2.0'
+    [string]$Version = '1.3.0'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -57,7 +57,7 @@ $setupExe = Join-Path $buildStage 'CodexPanel-Setup.exe'
 
 Write-Host ('编译 CodexPanel.exe（' + $srcFiles.Count + ' 个源码模块）...')
 & $csc /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /out:"$appExe" /win32icon:"$icon" `
-    /r:"$fx\System.Windows.Forms.dll" /r:"$fx\System.Drawing.dll" /r:"$fx\System.Web.Extensions.dll" `
+    /r:"$fx\System.Windows.Forms.dll" /r:"$fx\System.Drawing.dll" /r:"$fx\System.Web.Extensions.dll" /r:"$fx\System.Management.dll" `
     @srcFiles
 if ($LASTEXITCODE -ne 0) { throw '编译主程序失败' }
 

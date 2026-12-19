@@ -27,6 +27,8 @@ namespace CodexPanel
         readonly List<string> _tagFilterValues = new List<string>();
         readonly Dictionary<string, AccountOpsDialog> _modelessOps = new Dictionary<string, AccountOpsDialog>(StringComparer.OrdinalIgnoreCase);
         bool _suppressTagFilterEvent;
+        string _quotaSortKey = "";          // "" | "5h" | "7d"
+        bool _quotaSortDescending = true;   // true: 剩余额度从高到低
 
         AccountSnapshot _recommended;
         QuotaData _lastQuota;
@@ -43,7 +45,6 @@ namespace CodexPanel
         DarkDropdown _cmbFilter;
         DarkDropdown _cmbTagFilter;
         ModernButton _btnClearCheck;
-        ModernButton _btnBatchTag;
         ModernButton _btnIntel;
         ModernButton _btnBatchTrash;
         ModernButton _btnWake;
@@ -63,6 +64,8 @@ namespace CodexPanel
         bool _reauthorizing;
         int _hoverTagRow = -1;
         int _trashCount;
+        bool _clientRunning;
+        string _protectedActiveAccountId = "";
 
         public int AccountCount { get { return _allAccounts.Count; } }
         public AntiBanReport LastAntiBan { get { return _lastAntiBan; } }
@@ -157,7 +160,7 @@ namespace CodexPanel
             mid.Controls.Add(kpiStack, 2, 0);
             root.Controls.Add(mid, 0, 1);
 
-            // 3. 主操作条（左侧：OAuth / 导入 / 导出 / 刷新状态 / 保存当前；右侧：切换 / 切换并登录 / 更多）
+            // 3. 主操作条（左侧：OAuth / 导入 / 导出 / 刷新状态 / 重新授权；右侧：切换 / 切换并登录 / 更多）
             var actionBar = new Panel { Dock = DockStyle.Fill, BackColor = Theme.BgCanvas, Margin = Theme.Pad(0, 0, 0, 2) };
             var actLeft = new FlowLayoutPanel
             {
@@ -182,15 +185,11 @@ namespace CodexPanel
             _btnReauth = new ModernButton("重新授权", ButtonVariant.Amber, 82) { Margin = Theme.Pad(0, 0, 6, 0) };
             _btnReauth.Click += delegate { TriggerReauthorizeFromButton(); };
 
-            var btnSave = new ModernButton("保存当前", ButtonVariant.Primary, 80) { Margin = new Padding(0) };
-            btnSave.Click += delegate { SaveCurrentLogin(); };
-
             actLeft.Controls.Add(_btnOAuth);
             actLeft.Controls.Add(_btnImportHub);
             actLeft.Controls.Add(_btnExport);
             actLeft.Controls.Add(_btnQuotaSync);
             actLeft.Controls.Add(_btnReauth);
-            actLeft.Controls.Add(btnSave);
 
             var actRight = new FlowLayoutPanel
             {
@@ -243,8 +242,8 @@ namespace CodexPanel
             };
             _txtSearch.TextChanged += delegate { ApplyFilter(); };
 
-            _cmbFilter = new DarkDropdown { Size = Theme.Sz(96, 30), Margin = Theme.Pad(0, 3, 6, 3) };
-            _cmbFilter.SetItems(new[] { "全部状态", "● 可用", "429 达上限", "授权过期", "即将到期", "Pro / Plus", "Free" }, 0);
+            _cmbFilter = new DarkDropdown { Size = Theme.Sz(164, 30), Margin = Theme.Pad(0, 3, 6, 3) };
+            _cmbFilter.SetItems(new[] { "全部状态", "● 有额度可用", "满血（指纹一致）", "疑似改派 / 已改派", "额度用尽", "模型限流", "授权异常 / 仅AT", "即将到期", "Pro / Plus", "Free" }, 0);
             _cmbFilter.SelectedIndexChanged += delegate { ApplyFilter(); };
 
             _cmbTagFilter = new DarkDropdown { Size = Theme.Sz(92, 30), Margin = Theme.Pad(0, 3, 8, 3) };
@@ -268,27 +267,23 @@ namespace CodexPanel
             _btnClearCheck = new ModernButton("✕ 取消", ButtonVariant.Secondary, 58) { PillShape = true, Height = Theme.S(30), Font = Theme.FTiny, Margin = Theme.Pad(0, 0, 6, 0), Visible = false };
             _btnClearCheck.Click += delegate { ClearAllChecks(); };
 
-            _btnBatchTag = new ModernButton("+ 标签", ButtonVariant.Secondary, 64) { PillShape = true, Height = Theme.S(30), Font = Theme.FTiny, Margin = Theme.Pad(0, 0, 6, 0) };
-            _btnBatchTag.Click += delegate { BatchManageTags(BatchTargets()); };
-
             _btnIntel = new ModernButton("账号测智", ButtonVariant.Secondary, 88) { PillShape = true, IconKey = "play", Height = Theme.S(30), Font = Theme.FTiny, Margin = Theme.Pad(0, 0, 6, 0) };
             _btnIntel.Click += delegate { OpenOpsDialog("intel"); };
 
-            _btnBatchTrash = new ModernButton("回收站", ButtonVariant.Secondary, 78) { PillShape = true, IconKey = "trash", Height = Theme.S(30), Font = Theme.FTiny, Margin = Theme.Pad(0, 0, 6, 0) };
+            _btnBatchTrash = new ModernButton("回收站", ButtonVariant.Secondary, 78) { PillShape = true, IconKey = "trash", Height = Theme.S(30), Font = Theme.FTiny, Margin = new Padding(0) };
             _btnBatchTrash.Click += delegate
             {
                 if (_checkedLabels.Count > 0) DeleteSelected();
                 else _navigate("trash");
             };
 
-            _btnWake = new ModernButton("唤醒账号", ButtonVariant.Secondary, 88) { PillShape = true, IconKey = "power", Height = Theme.S(30), Font = Theme.FTiny, Margin = new Padding(0) };
+            _btnWake = new ModernButton("唤醒账号", ButtonVariant.Secondary, 88) { PillShape = true, IconKey = "power", Height = Theme.S(30), Font = Theme.FTiny, Margin = Theme.Pad(0, 0, 6, 0) };
             _btnWake.Click += delegate { OpenOpsDialog("wake"); };
 
             batchFlow.Controls.Add(_btnClearCheck);
-            batchFlow.Controls.Add(_btnBatchTag);
             batchFlow.Controls.Add(_btnIntel);
-            batchFlow.Controls.Add(_btnBatchTrash);
             batchFlow.Controls.Add(_btnWake);
+            batchFlow.Controls.Add(_btnBatchTrash);
 
             filterBar.Controls.Add(_txtSearch, 0, 0);
             filterBar.Controls.Add(_cmbFilter, 1, 0);
@@ -320,6 +315,7 @@ namespace CodexPanel
             _grid.Columns.Add(colChk);
             _grid.Columns.Add(GridHelper.MakeCol("account", "账号 · 套餐 & 标签", 302, true));
             _grid.Columns.Add(GridHelper.MakeCol("quota", "剩余额度", 144, false));
+            _grid.Columns[2].ToolTipText = "点击表头右侧排序按钮，可按 5h / 7d 剩余额度正序或倒序排序";
             _grid.Columns.Add(GridHelper.MakeCol("expiry", "会员到期", 122, true));
             _grid.Columns.Add(GridHelper.MakeCol("status", "状态 · 标签", 162, false));
 
@@ -327,7 +323,9 @@ namespace CodexPanel
             _grid.CellFormatting += Grid_CellFormatting;
             _grid.ColumnHeaderMouseClick += delegate(object s, DataGridViewCellMouseEventArgs e)
             {
-                if (e.ColumnIndex == 0 && e.Button == MouseButtons.Left) ToggleCheckAllVisible();
+                if (e.Button != MouseButtons.Left) return;
+                if (e.ColumnIndex == 0) ToggleCheckAllVisible();
+                else if (e.ColumnIndex == 2) ShowQuotaSortMenu();
             };
             _grid.CellMouseMove += delegate(object s, DataGridViewCellMouseEventArgs e)
             {
@@ -381,8 +379,8 @@ namespace CodexPanel
                 if (e.ColumnIndex == 4 && _hoverTagRow == e.RowIndex) return;
                 var a = SelectedAccount();
                 if (a == null) return;
-                if (a.IsActive) DarkDialogs.ShowAccountDetail(FindForm(), a, _svc.Settings.PrivacyMode);
-                else SwitchAccountWithGuards(a.Label, _svc.Settings.AutoLaunchAfterSwitch);
+                // 双击只查看详情，绝不自动切号（避免误触）；切号必须通过按钮/菜单明确触发。
+                DarkDialogs.ShowAccountDetail(FindForm(), a, _svc.Settings.PrivacyMode);
             };
             _grid.KeyDown += delegate(object s, KeyEventArgs e)
             {
@@ -455,7 +453,9 @@ namespace CodexPanel
             _allAccounts.Clear();
             _allAccounts.AddRange(snaps);
 
-            string curId = curAuth != null ? curAuth.AccountId : null;
+            string curId = curAuth != null ? curAuth.IdentityKey : null;
+            // 官方客户端正在运行时，先把其当前会话里最新的本地用量事件同步给激活账号（纯本地读取，零网络请求）。
+            try { _svc.SyncActiveQuotaFromClientSession(); } catch { }
             _lastQuota = _svc.LoadQuota(curId);
             var validLabels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var a in _allAccounts)
@@ -479,7 +479,9 @@ namespace CodexPanel
                         q.FiveHour = MetaQuotaWindow(am.Cached5hUsed, am.Cached5hResetsAt) ?? _lastQuota.FiveHour;
                         q.Weekly = MetaQuotaWindow(am.CachedWeekUsed, am.CachedWeekResetsAt) ?? _lastQuota.Weekly;
                         q.UpdatedAt = metaAtOk ? (DateTime?)metaAt : null;
-                        q.Message = "来自状态刷新缓存";
+                        q.Message = am.CachedQuotaSource == "local_session"
+                            ? "来自官方客户端本地会话（零网络）"
+                            : "来自服务端刷新缓存（一键体检）";
                         _lastQuota = q;
                     }
                 }
@@ -490,10 +492,17 @@ namespace CodexPanel
 
             _lastAntiBan = _svc.EvaluateAntiBan(_allAccounts, _lastQuota);
             _recommended = _svc.RecommendNextAccount(_allAccounts);
+            _clientRunning = _lastAntiBan.RunningClientCount > 0;
+            _protectedActiveAccountId = (_clientRunning && curAuth != null) ? (curAuth.AccountId ?? "") : "";
+            if (_clientRunning && !string.IsNullOrEmpty(_protectedActiveAccountId))
+            {
+                var protectedSnap = _allAccounts.FirstOrDefault(x => x.IsActive);
+                if (protectedSnap != null) _checkedLabels.Remove(protectedSnap.Label);
+            }
 
             bool mask = _svc.Settings.PrivacyMode;
             bool loggedIn = curAuth != null && curAuth.Valid;
-            string activeLabel = loggedIn ? _svc.FindLabelByAccountId(curAuth.AccountId) : "";
+            string activeLabel = loggedIn ? _svc.FindLabelByAuth(curAuth) : "";
             string expText = "";
             if (loggedIn)
             {
@@ -582,7 +591,8 @@ namespace CodexPanel
                 }
             }
             var w = new QuotaWindow();
-            w.UsedPercent = Math.Max(0, Math.Min(100, used.Value));
+            double effectiveUsed = (hasReset && dt <= DateTime.Now) ? 0.0 : used.Value;
+            w.UsedPercent = Math.Max(0, Math.Min(100, effectiveUsed));
             w.ResetsAt = dt;
             w.HasResetTime = hasReset;
             return w;
@@ -595,6 +605,8 @@ namespace CodexPanel
                 ? _tagFilterValues[_cmbTagFilter.SelectedIndex]
                 : "";
             var counts = _svc.GetAllTagCounts(_allAccounts);
+            // 把当前账号上正在使用的标签也记入标签库，之后即使暂时没有账号使用也能继续筛选。
+            try { _svc.RememberTags(counts.Where(kv => kv.Value > 0).Select(kv => kv.Key)); } catch { }
             var labels = new List<string>();
             _tagFilterValues.Clear();
 
@@ -625,6 +637,12 @@ namespace CodexPanel
         void ToggleRowCheck(string label, int rowIndex)
         {
             if (string.IsNullOrEmpty(label)) return;
+            var target = _allAccounts.FirstOrDefault(x => string.Equals(x.Label, label, StringComparison.OrdinalIgnoreCase));
+            if (IsProtectedAccount(target))
+            {
+                _toast("当前官方客户端正在运行并使用该账号，已受保护：暂停勾选、测智、唤醒与体检。请先关闭客户端或切换账号。", Theme.Amber);
+                return;
+            }
             if (_checkedLabels.Contains(label)) _checkedLabels.Remove(label);
             else _checkedLabels.Add(label);
             if (rowIndex >= 0 && rowIndex < _grid.Rows.Count) _grid.InvalidateRow(rowIndex);
@@ -635,14 +653,20 @@ namespace CodexPanel
         void ToggleCheckAllVisible()
         {
             if (_filteredAccounts.Count == 0) return;
-            bool allChecked = _filteredAccounts.All(a => _checkedLabels.Contains(a.Label));
+            var selectable = _filteredAccounts.Where(a => !IsProtectedAccount(a)).ToList();
+            if (selectable.Count == 0)
+            {
+                _toast("当前可见账号正在被官方客户端使用，已受保护，无法勾选。请先关闭客户端。", Theme.Amber);
+                return;
+            }
+            bool allChecked = selectable.All(a => _checkedLabels.Contains(a.Label));
             if (allChecked)
             {
-                foreach (var a in _filteredAccounts) _checkedLabels.Remove(a.Label);
+                foreach (var a in selectable) _checkedLabels.Remove(a.Label);
             }
             else
             {
-                foreach (var a in _filteredAccounts) _checkedLabels.Add(a.Label);
+                foreach (var a in selectable) _checkedLabels.Add(a.Label);
             }
             _grid.Invalidate();
             UpdateBatchBar();
@@ -671,7 +695,6 @@ namespace CodexPanel
             {
                 _btnClearCheck.Visible = true;
                 _btnClearCheck.Text = "✕ 取消(" + n + ")";
-                _btnBatchTag.Text = "+ 标签 (" + n + ")";
                 _btnExport.Text = "导出 (" + n + ")";
                 if (_btnReauth != null && !_reauthorizing) _btnReauth.Text = "重新授权(" + n + ")";
                 _btnBatchTrash.Text = "移入回收站 (" + n + ")";
@@ -680,7 +703,6 @@ namespace CodexPanel
             else
             {
                 _btnClearCheck.Visible = false;
-                _btnBatchTag.Text = "+ 标签";
                 _btnExport.Text = "导出";
                 if (_btnReauth != null && !_reauthorizing) _btnReauth.Text = "重新授权";
                 _btnBatchTrash.Text = _trashCount > 0 ? ("回收站 (" + _trashCount + ")") : "回收站";
@@ -695,9 +717,85 @@ namespace CodexPanel
             if (_grid != null) _grid.Invalidate();
         }
 
+        bool IsProtectedAccount(AccountSnapshot a)
+        {
+            return _clientRunning && a != null && a.IsActive && !string.IsNullOrEmpty(_protectedActiveAccountId);
+        }
+
+        public void UpdateClientProtection(int runningCount)
+        {
+            bool running = runningCount > 0;
+            bool changed = running != _clientRunning;
+            _clientRunning = running;
+            if (!running)
+            {
+                _protectedActiveAccountId = "";
+            }
+            else
+            {
+                if (string.IsNullOrEmpty(_protectedActiveAccountId))
+                {
+                    var cur = _svc.GetCurrentAuth();
+                    if (cur != null) _protectedActiveAccountId = cur.AccountId ?? "";
+                }
+                var active = _allAccounts.FirstOrDefault(x => x.IsActive);
+                if (active != null && _checkedLabels.Remove(active.Label)) changed = true;
+            }
+            if (changed && _grid != null)
+            {
+                _grid.Invalidate();
+                UpdateBatchBar();
+            }
+        }
+
         public void FocusSearch()
         {
             if (_txtSearch != null) _txtSearch.Focus();
+        }
+
+        double? QuotaRemainingForSort(AccountSnapshot a, string key)
+        {
+            if (a == null || a.Meta == null) return null;
+            if (key == "5h")
+            {
+                if (!a.HasFiveHourQuota || !a.EffectiveCached5hUsed.HasValue) return null;
+                return Math.Max(0.0, Math.Min(100.0, 100.0 - a.EffectiveCached5hUsed.Value));
+            }
+            if (key == "7d")
+            {
+                if (!a.EffectiveCachedWeekUsed.HasValue) return null;
+                return Math.Max(0.0, Math.Min(100.0, 100.0 - a.EffectiveCachedWeekUsed.Value));
+            }
+            return null;
+        }
+
+        void SetQuotaSort(string key, bool descending)
+        {
+            _quotaSortKey = key ?? "";
+            _quotaSortDescending = descending;
+            ApplyFilter();
+            _grid.InvalidateCell(2, -1);
+        }
+
+        void ShowQuotaSortMenu()
+        {
+            if (_grid == null) return;
+            var m = Theme.CreateDarkMenu();
+            m.Items.Add((_quotaSortKey == "5h" && !_quotaSortDescending ? "● " : "    ") + "5h 剩余额度：低 → 高（正序）", null, delegate { SetQuotaSort("5h", false); });
+            m.Items.Add((_quotaSortKey == "5h" && _quotaSortDescending ? "● " : "    ") + "5h 剩余额度：高 → 低（倒序）", null, delegate { SetQuotaSort("5h", true); });
+            m.Items.Add(new ToolStripSeparator());
+            m.Items.Add((_quotaSortKey == "7d" && !_quotaSortDescending ? "● " : "    ") + "7d 剩余额度：低 → 高（正序）", null, delegate { SetQuotaSort("7d", false); });
+            m.Items.Add((_quotaSortKey == "7d" && _quotaSortDescending ? "● " : "    ") + "7d 剩余额度：高 → 低（倒序）", null, delegate { SetQuotaSort("7d", true); });
+            m.Items.Add(new ToolStripSeparator());
+            m.Items.Add((string.IsNullOrEmpty(_quotaSortKey) ? "● " : "    ") + "恢复默认排序", null, delegate { SetQuotaSort("", true); });
+            m.Closed += delegate { BeginInvoke(new Action(delegate { try { m.Dispose(); } catch { } })); };
+            m.Show(Cursor.Position);
+        }
+
+        Rectangle QuotaSortChipBounds(Rectangle cell)
+        {
+            int w = Theme.S(48), h = Theme.S(22);
+            return new Rectangle(cell.Right - w - Theme.S(6), cell.Top + (cell.Height - h) / 2, w, h);
         }
 
         void ApplyFilter()
@@ -713,20 +811,31 @@ namespace CodexPanel
             {
                 string st = a.EffectiveStatusCode;
                 if (mode == 1 && st != "ok") continue;
-                if (mode == 2 && st != "rate_limited") continue;
-                if (mode == 3 && st != "auth_expired" && st != "at_only") continue;
-                if (mode == 4)
+                if (mode == 2)
+                {
+                    string fp = a.Meta != null ? (a.Meta.FingerprintVerdict ?? "") : "";
+                    if (fp != "clean") continue;
+                }
+                if (mode == 3)
+                {
+                    string fp = a.Meta != null ? (a.Meta.FingerprintVerdict ?? "") : "";
+                    if (fp != "warn" && fp != "degraded") continue;
+                }
+                if (mode == 4 && st != "quota_exhausted") continue;
+                if (mode == 5 && st != "rate_limited") continue;
+                if (mode == 6 && st != "auth_expired" && st != "at_only") continue;
+                if (mode == 7)
                 {
                     if (!a.SubscriptionExpiryDate.HasValue) continue;
                     double days = (a.SubscriptionExpiryDate.Value - DateTime.Now).TotalDays;
                     if (days < 0 || days > 7) continue;
                 }
-                if (mode == 5)
+                if (mode == 8)
                 {
                     string p = a.Info != null ? (a.Info.Plan ?? "").ToLowerInvariant() : "";
                     if (p != "pro" && p != "plus" && p != "team") continue;
                 }
-                if (mode == 6)
+                if (mode == 9)
                 {
                     string p = a.Info != null ? (a.Info.Plan ?? "").ToLowerInvariant() : "";
                     if (p != "free") continue;
@@ -750,6 +859,22 @@ namespace CodexPanel
                 _filteredAccounts.Add(a);
             }
 
+            if (!string.IsNullOrEmpty(_quotaSortKey) && _filteredAccounts.Count > 1)
+            {
+                bool desc = _quotaSortDescending;
+                _filteredAccounts.Sort(delegate(AccountSnapshot x, AccountSnapshot y)
+                {
+                    double? rx = QuotaRemainingForSort(x, _quotaSortKey);
+                    double? ry = QuotaRemainingForSort(y, _quotaSortKey);
+                    if (!rx.HasValue && !ry.HasValue) return string.Compare(x.Label ?? "", y.Label ?? "", StringComparison.OrdinalIgnoreCase);
+                    if (!rx.HasValue) return 1;   // 没有该窗口数据（如 Free/Pro 无 5h）始终排在末尾
+                    if (!ry.HasValue) return -1;
+                    int cmp = rx.Value.CompareTo(ry.Value);
+                    if (cmp == 0) return string.Compare(x.Label ?? "", y.Label ?? "", StringComparison.OrdinalIgnoreCase);
+                    return desc ? -cmp : cmp;
+                });
+            }
+
             _grid.SuspendLayout();
             _grid.Rows.Clear();
             foreach (var a in _filteredAccounts)
@@ -758,6 +883,8 @@ namespace CodexPanel
                 int idx = _grid.Rows.Add("", a.Label, "", sortExp, a.EffectiveStatusCode);
                 _grid.Rows[idx].Tag = a;
                 _grid.Rows[idx].Height = Theme.S(64);
+                if (IsProtectedAccount(a))
+                    _grid.Rows[idx].Cells[0].ToolTipText = "当前官方客户端正在运行并使用该账号，已受保护：暂停勾选、测智、唤醒与体检；请先关闭客户端或切换账号";
                 try
                 {
                     string quickLabel = a.Meta != null ? (a.Meta.QuickLabel ?? "") : "";
@@ -848,9 +975,46 @@ namespace CodexPanel
                 using (var bg = new SolidBrush(Theme.BgHeader)) gh.FillRectangle(bg, e.CellBounds);
                 using (var sep = new Pen(Theme.BorderStrong, 1f))
                     gh.DrawLine(sep, e.CellBounds.Left, e.CellBounds.Bottom - 1, e.CellBounds.Right, e.CellBounds.Bottom - 1);
-                int checkedInView = _filteredAccounts.Count(x => _checkedLabels.Contains(x.Label));
-                int st = (_filteredAccounts.Count > 0 && checkedInView == _filteredAccounts.Count) ? 1 : (checkedInView > 0 ? 2 : 0);
+                int selectableInView = _filteredAccounts.Count(x => !IsProtectedAccount(x));
+                int checkedInView = _filteredAccounts.Count(x => !IsProtectedAccount(x) && _checkedLabels.Contains(x.Label));
+                int st = (selectableInView > 0 && checkedInView == selectableInView) ? 1 : (checkedInView > 0 ? 2 : 0);
                 Theme.DrawCheckBox(gh, e.CellBounds, st);
+                e.Handled = true;
+                return;
+            }
+
+            // Col 2 表头：标题「剩余额度」+ 右侧小排序按钮（点击表头任意位置弹出排序菜单）
+            if (e.RowIndex == -1 && e.ColumnIndex == 2)
+            {
+                var gh = e.Graphics;
+                gh.SmoothingMode = SmoothingMode.AntiAlias;
+                gh.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                using (var bg = new SolidBrush(Theme.BgHeader)) gh.FillRectangle(bg, e.CellBounds);
+                using (var sep = new Pen(Theme.BorderStrong, 1f))
+                    gh.DrawLine(sep, e.CellBounds.Left, e.CellBounds.Bottom - 1, e.CellBounds.Right, e.CellBounds.Bottom - 1);
+                var titleRect = new RectangleF(
+                    e.CellBounds.Left + Theme.Sf(8f), e.CellBounds.Top,
+                    Math.Max(Theme.Sf(10f), e.CellBounds.Width - Theme.Sf(68f)), e.CellBounds.Height);
+                using (var sfTitle = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
+                using (var tbTitle = new SolidBrush(Theme.TextSecondary))
+                    gh.DrawString("剩余额度", Theme.FSmallBold, tbTitle, titleRect, sfTitle);
+
+                Rectangle chip = QuotaSortChipBounds(e.CellBounds);
+                bool activeSort = !string.IsNullOrEmpty(_quotaSortKey);
+                Color chipBg = activeSort ? Theme.EmeraldBg : Theme.BgInput;
+                Color chipFg = activeSort ? Theme.Emerald : Theme.TextSecondary;
+                Color chipBd = activeSort ? Theme.EmeraldBorder : Theme.BorderStrong;
+                using (var path = Theme.RoundRect(new RectangleF(chip.X, chip.Y, chip.Width, chip.Height), Theme.Sf(6f)))
+                {
+                    using (var br = new SolidBrush(chipBg)) gh.FillPath(br, path);
+                    using (var pen = new Pen(chipBd, 1f)) gh.DrawPath(pen, path);
+                }
+                string chipText = _quotaSortKey == "5h"
+                    ? ("5h" + (_quotaSortDescending ? "↓" : "↑"))
+                    : (_quotaSortKey == "7d" ? ("7d" + (_quotaSortDescending ? "↓" : "↑")) : "排序▾");
+                using (var sfChip = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
+                using (var brText = new SolidBrush(chipFg))
+                    gh.DrawString(chipText, Theme.FTiny, brText, new RectangleF(chip.X, chip.Y, chip.Width, chip.Height), sfChip);
                 e.Handled = true;
                 return;
             }
@@ -873,7 +1037,8 @@ namespace CodexPanel
 
             if (e.ColumnIndex == 0)
             {
-                Theme.DrawCheckBox(g, b, _checkedLabels.Contains(a.Label) ? 1 : 0);
+                if (IsProtectedAccount(a)) Theme.DrawCheckBox(g, b, 3);
+                else Theme.DrawCheckBox(g, b, _checkedLabels.Contains(a.Label) ? 1 : 0);
                 e.Handled = true;
             }
             else if (e.ColumnIndex == 1)
@@ -947,13 +1112,13 @@ namespace CodexPanel
 
                 if (a.HasFiveHourQuota)
                 {
-                    DrawQuotaMiniRow(g, b, Theme.Sf(6f), has5h ? a.Meta.Cached5hUsed.Value : -1, a.Meta != null ? a.Meta.Cached5hResetsAt : "");
-                    DrawQuotaMiniRow(g, b, Theme.Sf(34f), has7d ? a.Meta.CachedWeekUsed.Value : -1, a.Meta != null ? a.Meta.CachedWeekResetsAt : "");
+                    DrawQuotaMiniRow(g, b, Theme.Sf(6f), has5h && a.EffectiveCached5hUsed.HasValue ? a.EffectiveCached5hUsed.Value : -1, a.Meta != null ? a.Meta.Cached5hResetsAt : "");
+                    DrawQuotaMiniRow(g, b, Theme.Sf(34f), has7d && a.EffectiveCachedWeekUsed.HasValue ? a.EffectiveCachedWeekUsed.Value : -1, a.Meta != null ? a.Meta.CachedWeekResetsAt : "");
                 }
                 else
                 {
                     // Free / Pro 没有 5h 额度，只显示一条剩余额度进度条
-                    DrawQuotaMiniRow(g, b, Theme.Sf(18f), has7d ? a.Meta.CachedWeekUsed.Value : -1, a.Meta != null ? a.Meta.CachedWeekResetsAt : "");
+                    DrawQuotaMiniRow(g, b, Theme.Sf(18f), has7d && a.EffectiveCachedWeekUsed.HasValue ? a.EffectiveCachedWeekUsed.Value : -1, a.Meta != null ? a.Meta.CachedWeekResetsAt : "");
                 }
                 e.Handled = true;
             }
@@ -999,7 +1164,20 @@ namespace CodexPanel
                 string qLabel = a.Meta != null ? (a.Meta.QuickLabel ?? "") : "";
                 string qStatus = a.Meta != null ? (a.Meta.QuickStatus ?? "") : "";
                 string fpVerdict = a.Meta != null ? (a.Meta.FingerprintVerdict ?? "") : "";
-                if (a.Meta != null && !string.IsNullOrEmpty(fpVerdict))
+                if (st == "rate_limited")
+                {
+                    // 仅“模型容量限流”（Selected model is at capacity / 429）显示限流；额度用尽只体现在进度条。
+                    qLabel = "限流"; qStatus = "rate_limited";
+                }
+                else if (st == "auth_expired")
+                {
+                    qLabel = "失效"; qStatus = "auth_expired";
+                }
+                else if (st == "at_only")
+                {
+                    qLabel = "仅 AT 授权"; qStatus = "at_only";
+                }
+                else if (a.Meta != null && !string.IsNullOrEmpty(fpVerdict))
                 {
                     if (fpVerdict == "clean") { qLabel = "满血"; qStatus = "fingerprint_clean"; }
                     else if (fpVerdict == "degraded") { qLabel = "已改派"; qStatus = "fingerprint_degraded"; }
@@ -1009,10 +1187,11 @@ namespace CodexPanel
                 if (!string.IsNullOrEmpty(qLabel))
                 {
                     Color qbg, qfg, qbd;
-                    if (qStatus == "normal" || qStatus == "fingerprint_clean") { qbg = Theme.EmeraldBg; qfg = Theme.Emerald; qbd = Theme.EmeraldBorder; }
-                    else if (qStatus == "light_risk" || qStatus == "rate_limited") { qbg = Theme.AmberBg; qfg = Theme.Amber; qbd = Theme.AmberBorder; }
+                if (qStatus == "normal" || qStatus == "fingerprint_clean") { qbg = Theme.EmeraldBg; qfg = Theme.Emerald; qbd = Theme.EmeraldBorder; }
+                else if (qStatus == "light_risk" || qStatus == "rate_limited" || qStatus == "quota_exhausted") { qbg = Theme.AmberBg; qfg = Theme.Amber; qbd = Theme.AmberBorder; }
                     else if (qStatus == "high_risk" || qStatus == "suspect_degraded" || qStatus == "auth_expired" || qStatus == "fingerprint_degraded") { qbg = Theme.RedBg; qfg = Theme.Red; qbd = Theme.RedBorder; }
-                    else if (qStatus == "fingerprint_warn") { qbg = Theme.AmberBg; qfg = Theme.Amber; qbd = Theme.AmberBorder; }
+                else if (qStatus == "fingerprint_warn") { qbg = Theme.AmberBg; qfg = Theme.Amber; qbd = Theme.AmberBorder; }
+                else if (qStatus == "at_only") { qbg = Theme.SkyBg; qfg = Theme.Sky; qbd = Theme.SkyBorder; }
                     else if (qStatus == "frozen") { qbg = Theme.SkyBg; qfg = Theme.Sky; qbd = Theme.SkyBorder; }
                     else { qbg = Theme.BgInput; qfg = Theme.TextSecondary; qbd = Theme.BorderStrong; }
                     DrawSquarePill(g, x, cy - Theme.Sf(11f), Theme.Sf(22f), qLabel, qbg, qfg, qbd);
@@ -1065,6 +1244,8 @@ namespace CodexPanel
 
         static void DrawQuotaMiniRow(Graphics g, Rectangle cell, float offsetY, double used, string resetsAt)
         {
+            bool resetPassed = AccountMeta.IsResetTimePassed(resetsAt);
+            if (resetPassed) used = 0.0;
             float x = cell.Left + Theme.Sf(10f);
             float y = cell.Top + offsetY;
             float pctW = Theme.Sf(36f);
@@ -1180,6 +1361,35 @@ namespace CodexPanel
                 _toast("当前号池为空，请先导入或保存账号存档", Theme.Amber);
                 return;
             }
+            // 客户端正在运行时，当前官方登录账号受保护：测智/唤醒目标自动排除它，避免与官方客户端并发使用同一账号。
+            bool clientRunningNow = _svc.GetRunningClients().Count > 0;
+            if (clientRunningNow)
+            {
+                string protectedId = "";
+                var curNow = _svc.GetCurrentAuth();
+                if (curNow != null) protectedId = curNow.AccountId ?? "";
+                if (!string.IsNullOrEmpty(protectedId))
+                {
+                    int skipped = 0;
+                    var filtered = new List<AccountSnapshot>();
+                    foreach (var a in targets)
+                    {
+                        if (a != null && a.Info != null && string.Equals(a.Info.AccountId ?? "", protectedId, StringComparison.OrdinalIgnoreCase))
+                        { skipped++; continue; }
+                        filtered.Add(a);
+                    }
+                    if (skipped > 0)
+                    {
+                        targets = filtered;
+                        if (targets.Count == 0)
+                        {
+                            _toast("官方客户端正在运行并使用当前登录账号（受保护），没有其它可测试账号；如需检测当前账号请先关闭客户端。", Theme.Amber);
+                            return;
+                        }
+                        _toast("官方客户端正在运行：已自动排除当前登录账号，不对其进行" + (kindKey == "wake" ? "唤醒" : "测智") + "。", Theme.Amber);
+                    }
+                }
+            }
             // 测智/唤醒使用独立的非模态窗口：测试期间可以单独最小化、还原和缩放，不会阻塞或带着主面板一起最小化。
             var dlg = new AccountOpsDialog(_svc, kindKey, targets, delegate { _notifyGlobalRefresh(); });
             dlg.FormClosed += delegate
@@ -1204,6 +1414,23 @@ namespace CodexPanel
                 if (checkedList.Count > 0) return checkedList;
             }
             return SelectedAccounts();
+        }
+
+        public bool AnyOpsRunning()
+        {
+            foreach (var kv in _modelessOps)
+            {
+                var d = kv.Value;
+                if (d != null && !d.IsDisposed && d.IsRunning) return true;
+            }
+            return false;
+        }
+
+        bool BlockSwitchIfOpsRunning()
+        {
+            if (!AnyOpsRunning()) return false;
+            _toast("测智 / 指纹 / 唤醒任务正在运行：已全局锁定切号与回滚，任务结束或手动停止后自动恢复。", Theme.Amber);
+            return true;
         }
 
         void BatchManageTags(List<AccountSnapshot> targets)
@@ -1236,6 +1463,37 @@ namespace CodexPanel
             if (targets == null || targets.Count == 0) targets = new List<AccountSnapshot>(_filteredAccounts);
             if (targets.Count == 0) { _toast("当前没有可查询的账号", Theme.Amber); return; }
 
+            // 客户端进程保护：当前官方登录账号正在被运行的 Codex/ChatGPT 客户端使用时，不对其发起额度探测/刷新。
+            int protectedSkipped = 0;
+            bool clientRunningNow = _svc.GetRunningClients().Count > 0;
+            if (clientRunningNow)
+            {
+                string protectedId = "";
+                var curNow = _svc.GetCurrentAuth();
+                if (curNow != null) protectedId = curNow.AccountId ?? "";
+                if (!string.IsNullOrEmpty(protectedId))
+                {
+                    var filtered = new List<AccountSnapshot>();
+                    foreach (var a in targets)
+                    {
+                        if (a != null && a.Info != null && string.Equals(a.Info.AccountId ?? "", protectedId, StringComparison.OrdinalIgnoreCase))
+                        {
+                            protectedSkipped++;
+                            continue;
+                        }
+                        filtered.Add(a);
+                    }
+                    targets = filtered;
+                }
+            }
+            if (protectedSkipped > 0)
+                _toast("官方客户端正在运行：已自动跳过当前登录账号（受保护），不会对其发起刷新。", Theme.Amber);
+            if (targets == null || targets.Count == 0)
+            {
+                _toast("没有可查询的其它账号（当前登录账号在客户端运行时受保护）", Theme.Amber);
+                return;
+            }
+
             var payloadList = new List<Dictionary<string, object>>();
             var byLabel = new Dictionary<string, AccountSnapshot>(StringComparer.OrdinalIgnoreCase);
             foreach (var a in targets)
@@ -1258,7 +1516,8 @@ namespace CodexPanel
             _syncingQuota = true;
             _btnQuotaSync.Enabled = false;
             _btnQuotaSync.Text = "体检中…";
-            _toast("正在检查 " + payloadList.Count + " 个账号的额度与轻量满血快筛…", Theme.Sky);
+            _toast("正在检查 " + payloadList.Count + " 个账号的额度与轻量满血快筛…" +
+                (protectedSkipped > 0 ? "（已跳过客户端正在使用的账号）" : ""), Theme.Sky);
 
             var req = new Dictionary<string, object>();
             req["op"] = "fetch_quota";
@@ -1266,10 +1525,10 @@ namespace CodexPanel
             req["proxy"] = _svc.Settings.DefaultProxy ?? "";
             req["use_system_proxy"] = _svc.Settings.UseSystemProxy;
             var opts = new Dictionary<string, object>();
+            opts["circuit_breaker_limit"] = _svc.Settings.CircuitBreakerLimit;
             opts["delay_min"] = Math.Min(1.5, _svc.Settings.DelayMinSeconds);
             opts["delay_max"] = Math.Min(3.0, _svc.Settings.DelayMaxSeconds);
             opts["timeout"] = 25;
-            opts["circuit_breaker_limit"] = _svc.Settings.CircuitBreakerLimit;
             opts["workers"] = Math.Max(1, Math.Min(8, _svc.Settings.Workers <= 1 ? 3 : _svc.Settings.Workers));
             opts["light_probe"] = true;
             opts["quick_max_age_seconds"] = 300;
@@ -1321,8 +1580,7 @@ namespace CodexPanel
                                         string lbl = CodexService.Str(ev, "label") ?? "";
                                         AccountSnapshot snap;
                                         if (!byLabel.TryGetValue(lbl, out snap)) continue;
-                                        string acctId = snap.Info != null ? snap.Info.AccountId : (CodexService.Str(ev, "account_id") ?? "");
-                                        string metaKey = !string.IsNullOrEmpty(acctId) ? acctId : snap.MetaKey;
+                                        string metaKey = snap.MetaKey;
 
                                         string newAt = CodexService.Str(ev, "refreshed_access_token") ?? "";
                                         if (!string.IsNullOrEmpty(newAt))
@@ -1354,6 +1612,7 @@ namespace CodexPanel
                                         if (string.IsNullOrEmpty(qStatus))
                                         {
                                             if (evErrCode == "account_frozen") { qStatus = "frozen"; qLabel = "静置"; qDetail = "回收站静置，已跳过联网操作"; }
+                                            else if (evAuthStatus == "quota_exhausted") { qStatus = "unknown"; qLabel = "未测"; qDetail = "额度已用尽（进度条已反映）；可照常查看指纹/快筛状态"; }
                                             else if (evAuthStatus == "rate_limited") { qStatus = "rate_limited"; qLabel = "限流"; qDetail = !string.IsNullOrEmpty(authDet) ? authDet : resErr; }
                                             else if (evAuthStatus == "auth_expired") { qStatus = "auth_expired"; qLabel = "失效"; qDetail = !string.IsNullOrEmpty(authDet) ? authDet : resErr; }
                                             else if (!CodexService.BoolVal(ev, "ok", false)) { qStatus = "unknown"; qLabel = "未测"; qDetail = !string.IsNullOrEmpty(authDet) ? authDet : resErr; }
@@ -1386,13 +1645,14 @@ namespace CodexPanel
                             _btnQuotaSync.Enabled = true;
                             _btnQuotaSync.Text = "一键体检";
                             _notifyGlobalRefresh();
-                            if (!string.IsNullOrEmpty(errMsg)) _toast("状态刷新失败：" + errMsg, Theme.Red);
+                            string prefix = "状态刷新";
+                            if (!string.IsNullOrEmpty(errMsg)) _toast(prefix + "失败：" + errMsg, Theme.Red);
                             else if (ok == 0 && !string.IsNullOrEmpty(firstFailDetail))
                             {
                                 string shortDet = firstFailDetail.Length > 80 ? firstFailDetail.Substring(0, 80) + "…" : firstFailDetail;
-                                _toast("状态刷新失败 (0/" + total + ")：" + shortDet, Theme.Amber);
+                                _toast(prefix + "失败 (0/" + total + ")：" + shortDet, Theme.Amber);
                             }
-                            else _toast("状态刷新完成：成功 " + ok + " / " + total, ok > 0 ? Theme.Emerald : Theme.Amber);
+                            else _toast(prefix + "完成：成功 " + ok + " / " + total, ok > 0 ? Theme.Emerald : Theme.Amber);
                         }));
                     }
                     catch { }
@@ -1443,6 +1703,34 @@ namespace CodexPanel
             {
                 _toast("请先勾选或选中需要重新授权的账号", Theme.Amber);
                 return;
+            }
+            bool clientRunningNow = _svc.GetRunningClients().Count > 0;
+            if (clientRunningNow)
+            {
+                string protectedId = "";
+                var curNow = _svc.GetCurrentAuth();
+                if (curNow != null) protectedId = curNow.AccountId ?? "";
+                if (!string.IsNullOrEmpty(protectedId))
+                {
+                    int skipped = 0;
+                    var filtered = new List<AccountSnapshot>();
+                    foreach (var a in targets)
+                    {
+                        if (a != null && a.Info != null && string.Equals(a.Info.AccountId ?? "", protectedId, StringComparison.OrdinalIgnoreCase))
+                        { skipped++; continue; }
+                        filtered.Add(a);
+                    }
+                    if (skipped > 0)
+                    {
+                        targets = filtered;
+                        if (targets.Count == 0)
+                        {
+                            _toast("官方客户端正在运行并使用当前登录账号（受保护），已取消重新授权；请先关闭客户端。", Theme.Amber);
+                            return;
+                        }
+                        _toast("官方客户端正在运行：已跳过当前登录账号，不进行重新授权。", Theme.Amber);
+                    }
+                }
             }
 
             var allLogins = _svc.LoadLoginAccounts();
@@ -1615,7 +1903,7 @@ namespace CodexPanel
                                             string plan = CodexService.Str(ev, "plan") ?? "";
                                             if (_svc.UpdateSnapshotTokens(snap.FilePath, idt, at, rt))
                                             {
-                                                string metaKey = !string.IsNullOrEmpty(aid) ? aid : snap.MetaKey;
+                                                string metaKey = snap.MetaKey;
                                                 double? u5 = ev.ContainsKey("five_hour_used") && ev["five_hour_used"] != null ? (double?)CodexService.Num(ev["five_hour_used"]) : null;
                                                 double? uw = ev.ContainsKey("weekly_used") && ev["weekly_used"] != null ? (double?)CodexService.Num(ev["weekly_used"]) : null;
                                                 string st = CodexService.Str(ev, "auth_status") ?? "";
@@ -1777,7 +2065,7 @@ namespace CodexPanel
                 _toast("当前没有有效的 auth.json，请先在官方 Codex 客户端登录", Theme.Red);
                 return;
             }
-            string existing = _svc.FindLabelByAccountId(cur.AccountId);
+            string existing = _svc.FindLabelByAuth(cur);
             string suggested = !string.IsNullOrEmpty(existing) ? existing : _svc.SuggestLabelFromEmail(cur.Email, cur.AccountId);
             string label = DarkDialogs.PromptText(FindForm(), "保存当前登录为存档",
                 "为当前登录账号（" + PrivacyHelper.MaskEmail(cur.Email ?? "", _svc.Settings.PrivacyMode) + "）起一个标签：", suggested);
@@ -1794,6 +2082,7 @@ namespace CodexPanel
 
         public void SwitchAccountWithGuards(string label, bool launchAfter)
         {
+            if (BlockSwitchIfOpsRunning()) return;
             if (string.IsNullOrEmpty(label) || _switching) return;
             // 切号前先预检目标存档合法性与套餐，避免先关闭运行中的 Codex 后才发现目标存档不可切换
             string srcPath = Path.Combine(_svc.AccDir, label + ".json");
@@ -1838,6 +2127,7 @@ namespace CodexPanel
 
         void SwitchSelected(bool launchAfter)
         {
+            if (BlockSwitchIfOpsRunning()) return;
             var a = SelectedAccount();
             if (a == null) { _toast("请先选中一个账号存档", Theme.Amber); return; }
             if (a.Info != null && !a.Info.Valid)
@@ -1863,6 +2153,7 @@ namespace CodexPanel
 
         void LaunchCurrentCodex()
         {
+            if (AnyOpsRunning()) { _toast("测智 / 指纹 / 唤醒任务正在运行，暂不启动官方客户端；请等待任务结束或先手动停止任务。", Theme.Amber); return; }
             string mode = _svc.Settings.LaunchTargetMode;
             if (string.IsNullOrEmpty(mode) || string.Equals(mode, "none", StringComparison.OrdinalIgnoreCase)) mode = "desktop";
             string message;
@@ -1873,6 +2164,7 @@ namespace CodexPanel
 
         public void RevertLast()
         {
+            if (BlockSwitchIfOpsRunning()) return;
             if (_switching) return;
             if (!File.Exists(_svc.LastPath)) { _toast("没有可回滚的备份（尚未执行过切号）", Theme.Amber); return; }
             if (!CheckSwitchFrequencyGuard()) return;
@@ -1897,6 +2189,7 @@ namespace CodexPanel
 
         void RunSwitchWorker(bool isRevert, string label, bool closeRunning, bool launchAfter, bool allowRunningClients)
         {
+            if (BlockSwitchIfOpsRunning()) return;
             _switching = true;
             if (_btnSwitchOnly != null) _btnSwitchOnly.Enabled = false;
             if (_btnSwitchLogin != null) _btnSwitchLogin.Enabled = false;
@@ -1962,6 +2255,7 @@ namespace CodexPanel
             if (targets.Count == 0) targets = new List<AccountSnapshot>(_allAccounts);
 
             m.Items.Add("添加 / 批量管理标签" + scope + "…", null, delegate { BatchManageTags(BatchTargets()); });
+            m.Items.Add("保存当前官方登录到号池（不切号，仅同步快照）", null, delegate { SaveCurrentLogin(); });
             m.Items.Add("打开导出中心（全格式授权文件 + 账号密码/2FA）…", null, delegate { OpenExportDialog(0); });
             m.Items.Add("账号测智（PoW 难度 / 风控 / 满血检测）…", null, delegate { OpenOpsDialog("intel"); });
             m.Items.Add("唤醒账号（触发 5h 倒计时 / Token 续期）…", null, delegate { OpenOpsDialog("wake"); });
@@ -2030,6 +2324,7 @@ namespace CodexPanel
 
         void LaunchSelectedInstance()
         {
+            if (AnyOpsRunning()) { _toast("测智 / 指纹 / 唤醒任务正在运行，暂不启动独立实例；请等待任务结束或先手动停止任务。", Theme.Amber); return; }
             var a = SelectedAccount();
             if (a == null) return;
             string msg;
