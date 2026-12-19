@@ -92,6 +92,9 @@ class WindowsServiceTests(unittest.TestCase):
     def test_login_cell_mask_format_and_invalid_input(self):
         self.run_check("totp-cell")
 
+    def test_snapshot_refresh_keeps_first_match_warnings_and_metadata(self):
+        self.run_check("snapshot-index")
+
     def test_helper_uses_panel_data_root(self):
         (self.work / "root_check.py").write_text(
             "import sys, os\n"

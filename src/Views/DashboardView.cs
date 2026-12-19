@@ -449,7 +449,8 @@ namespace CodexPanel
         public void RefreshData(bool syncSession = true)
         {
             AuthInfo curAuth;
-            var snaps = _svc.LoadSnapshots(out curAuth);
+            string activeLabel;
+            var snaps = _svc.LoadSnapshots(out curAuth, out activeLabel);
             _allAccounts.Clear();
             _allAccounts.AddRange(snaps);
 
@@ -464,10 +465,10 @@ namespace CodexPanel
                 a.Meta = _svc.GetOrCreateMeta(a.MetaKey);
             }
             // 顶部额度卡优先展示当前账号最近一次「刷新状态」写入的服务端配额（比本地 session 兜底更新）
-            var activeSnapQ = _allAccounts.FirstOrDefault(x => x.IsActive);
-            if (activeSnapQ != null && activeSnapQ.Meta != null)
+            var activeSnap = _allAccounts.FirstOrDefault(x => x.IsActive);
+            if (activeSnap != null && activeSnap.Meta != null)
             {
-                var am = activeSnapQ.Meta;
+                var am = activeSnap.Meta;
                 if (am.Cached5hUsed.HasValue || am.CachedWeekUsed.HasValue)
                 {
                     DateTime metaAt;
@@ -494,53 +495,51 @@ namespace CodexPanel
             _recommended = _svc.RecommendNextAccount(_allAccounts);
             _clientRunning = _lastAntiBan.RunningClientCount > 0;
             _protectedActiveAccountId = (_clientRunning && curAuth != null) ? (curAuth.AccountId ?? "") : "";
-            if (_clientRunning && !string.IsNullOrEmpty(_protectedActiveAccountId))
-            {
-                var protectedSnap = _allAccounts.FirstOrDefault(x => x.IsActive);
-                if (protectedSnap != null) _checkedLabels.Remove(protectedSnap.Label);
-            }
+            if (_clientRunning && !string.IsNullOrEmpty(_protectedActiveAccountId) && activeSnap != null)
+                _checkedLabels.Remove(activeSnap.Label);
 
             bool mask = _svc.Settings.PrivacyMode;
             bool loggedIn = curAuth != null && curAuth.Valid;
-            string activeLabel = loggedIn ? _svc.FindLabelByAuth(curAuth) : "";
             string expText = "";
-            if (loggedIn)
+            if (loggedIn && activeSnap != null)
             {
-                var activeSnap = _allAccounts.FirstOrDefault(x => x.IsActive);
-                if (activeSnap != null)
+                var expiry = activeSnap.SubscriptionExpiryDate;
+                if (expiry.HasValue)
                 {
-                    var expiry = activeSnap.SubscriptionExpiryDate;
-                    if (expiry.HasValue)
-                    {
-                        int days = (int)Math.Ceiling((expiry.Value - DateTime.Now).TotalDays);
-                        expText = days < 0 ? "会员已过期" : (days == 0 ? "会员今日到期" : "会员剩 " + days + " 天");
-                    }
-                    else expText = "会员 --";
+                    int days = (int)Math.Ceiling((expiry.Value - DateTime.Now).TotalDays);
+                    expText = days < 0 ? "会员已过期" : (days == 0 ? "会员今日到期" : "会员剩 " + days + " 天");
                 }
+                else expText = "会员 --";
             }
 
             _banner.SetData(
                 loggedIn ? PrivacyHelper.MaskEmail(curAuth.Email ?? "（无邮箱）", mask) : "未登录",
                 loggedIn ? curAuth.Plan : "",
-                activeLabel ?? "",
+                loggedIn ? (activeLabel ?? "") : "",
                 expText,
                 loggedIn,
                 _lastAntiBan,
                 _recommended);
 
             string activePlan = curAuth != null ? (curAuth.Plan ?? "") : "";
-            var planSnap = _allAccounts.FirstOrDefault(x => x.IsActive);
-            if (planSnap != null && planSnap.Info != null && !string.IsNullOrEmpty(planSnap.Info.Plan)) activePlan = planSnap.Info.Plan;
+            if (activeSnap != null && activeSnap.Info != null && !string.IsNullOrEmpty(activeSnap.Info.Plan)) activePlan = activeSnap.Info.Plan;
             bool activeHasFiveHour = !(string.Equals((activePlan ?? "").Trim(), "free", StringComparison.OrdinalIgnoreCase)
                 || string.Equals((activePlan ?? "").Trim(), "pro", StringComparison.OrdinalIgnoreCase));
             _quota5h.EmptyMessage = activeHasFiveHour ? "暂无本机额度记录" : "该套餐没有 5h 额度";
             _quota5h.SetData(activeHasFiveHour ? _lastQuota.FiveHour : null, _lastQuota.UpdatedAt, activeHasFiveHour ? _lastQuota.Message : "该套餐没有 5h 额度");
             _quotaWeek.SetData(_lastQuota.Weekly, _lastQuota.UpdatedAt, _lastQuota.Message);
 
-            int availCnt = _allAccounts.Count(a => a.EffectiveStatusCode == "ok");
-            int atOnlyCnt = _allAccounts.Count(a => a.EffectiveStatusCode == "at_only");
-            int expiredCnt = _allAccounts.Count(a => a.EffectiveStatusCode == "auth_expired");
-            int rateCnt = _allAccounts.Count(a => a.EffectiveStatusCode == "rate_limited");
+            int availCnt = 0, atOnlyCnt = 0, expiredCnt = 0, rateCnt = 0;
+            foreach (var account in _allAccounts)
+            {
+                switch (account.EffectiveStatusCode)
+                {
+                    case "ok": availCnt++; break;
+                    case "at_only": atOnlyCnt++; break;
+                    case "auth_expired": expiredCnt++; break;
+                    case "rate_limited": rateCnt++; break;
+                }
+            }
             int issueCnt = expiredCnt + rateCnt;
 
             string totalSub = atOnlyCnt > 0 ? ("可切号 " + availCnt + " · 仅AT " + atOnlyCnt) : ("可用 " + availCnt + " 个");

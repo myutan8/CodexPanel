@@ -49,6 +49,7 @@ namespace CodexPanel
                 case "history-json": HistoryJson(); break;
                 case "history-async": HistoryAsync(); break;
                 case "totp-cell": TotpCell(); break;
+                case "snapshot-index": SnapshotIndex(); break;
                 default: throw new ArgumentException("Unknown test");
             }
         }
@@ -547,6 +548,36 @@ namespace CodexPanel
             Check(seconds >= 1 && seconds <= 30 && display.Length >= 7 && display[3] == ' ' &&
                 display.Substring(0, 7).Count(char.IsDigit) == 6 && display.Substring(7) == " · " + seconds + "s",
                 "visible countdown format");
+        }
+
+        static void SnapshotIndex()
+        {
+            var svc = new CodexService();
+            svc.EnsureDirs();
+            string self = "{\"tokens\":{\"account_id\":\"group\"},\"email\":\"memberA\"}";
+            string other = self.Replace("memberA", "memberB");
+            File.WriteAllText(svc.AuthPath, self);
+            File.WriteAllText(svc.LastPath, self);
+            File.WriteAllText(Path.Combine(svc.AccDir, "other.json"), other);
+            File.WriteAllText(Path.Combine(svc.AccDir, "one.json"), self);
+            File.WriteAllText(Path.Combine(svc.AccDir, "two.json"), self.Replace("memberA", "MEMBERA").Replace("group", "GROUP"));
+            File.WriteAllText(Path.Combine(svc.AccDir, "unreadable.json"), "{");
+            AuthInfo cur;
+            string label;
+            var rows = svc.LoadSnapshots(out cur, out label);
+            Check(rows.Count == 4 && rows.Count(x => x.IsActive) == 2 && rows[0].IsActive && rows[1].IsActive,
+                "active, duplicate, invalid or rollback snapshot count");
+            Check(label != null && label == svc.FindLabelByAuth(cur), "first active match differs from prior lookup");
+            Check(rows.All(x => x.Warnings.Contains("重复身份") == x.IsActive), "duplicate identity warning");
+            foreach (var row in rows)
+            {
+                var fi = new FileInfo(row.FilePath);
+                Check(row.Bytes == fi.Length && row.LastModified == fi.LastWriteTime && row.ImportedAt == fi.CreationTime,
+                    "enumerated metadata differs");
+            }
+            File.Delete(svc.AuthPath);
+            rows = svc.LoadSnapshots(out cur, out label);
+            Check(label == null && cur == null && rows.All(x => !x.IsActive), "stale active label");
         }
 
         static void HelperRoot()

@@ -1269,9 +1269,17 @@ namespace CodexPanel
 
         public List<AccountSnapshot> LoadSnapshots(out AuthInfo currentAuth)
         {
+            string activeLabel;
+            return LoadSnapshots(out currentAuth, out activeLabel);
+        }
+
+        public List<AccountSnapshot> LoadSnapshots(out AuthInfo currentAuth, out string activeLabel)
+        {
             EnsureDirs();
             currentAuth = GetCurrentAuth();
+            activeLabel = null;
             var list = new List<AccountSnapshot>();
+            var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             bool metaMigrated = false;
 
             var instSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1287,16 +1295,23 @@ namespace CodexPanel
 
             try
             {
-                foreach (var f in Directory.GetFiles(AccDir, "*.json"))
+                string dir = AccDir;
+                foreach (var fi in new DirectoryInfo(dir).EnumerateFiles("*.json"))
                 {
-                    string label = Path.GetFileNameWithoutExtension(f);
+                    string label = Path.GetFileNameWithoutExtension(fi.Name);
                     if (string.Equals(label, "_last", StringComparison.OrdinalIgnoreCase)) continue;
-                    var fi = new FileInfo(f);
+                    string f = Path.Combine(dir, fi.Name);
                     var info = ReadAuthInfo(f);
+                    bool active = AuthInfo.SameIdentity(info, currentAuth);
+                    // 与 FindLabelByAuth 一致，按目录枚举次序取首个匹配项，不受列表置顶排序影响。
+                    if (active && activeLabel == null) activeLabel = label;
                     AccountMeta meta = null;
                     if (!string.IsNullOrEmpty(info.AccountId))
                     {
                         string identityKey = info.IdentityKey;
+                        int count;
+                        counts.TryGetValue(identityKey, out count);
+                        counts[identityKey] = count + 1;
                         lock (_stateLock)
                         {
                             if (!_metaByAccountId.TryGetValue(identityKey, out meta) &&
@@ -1322,7 +1337,7 @@ namespace CodexPanel
                         Bytes = fi.Length,
                         LastModified = fi.LastWriteTime,
                         ImportedAt = fi.CreationTime,
-                        IsActive = AuthInfo.SameIdentity(info, currentAuth),
+                        IsActive = active,
                         HasInstance = instSet.Contains(label)
                     });
                 }
@@ -1330,10 +1345,6 @@ namespace CodexPanel
             catch { }
 
             if (metaMigrated) SaveMeta();
-            var counts = list.Where(a => a.Info != null && !string.IsNullOrEmpty(a.Info.AccountId))
-                             .GroupBy(a => a.Info.IdentityKey, StringComparer.OrdinalIgnoreCase)
-                             .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
-
             foreach (var a in list)
             {
                 a.Warnings.Clear();
