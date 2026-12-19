@@ -74,6 +74,9 @@ class WindowsServiceTests(unittest.TestCase):
     def test_gallery_temp_path_cleanup_utf8_and_batch_roundtrip(self):
         self.run_check("gallery-write")
 
+    def test_preview_text_and_animation_recognition(self):
+        self.run_check("preview")
+
     def test_helper_uses_panel_data_root(self):
         (self.work / "root_check.py").write_text(
             "import sys, os\n"

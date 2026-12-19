@@ -1012,12 +1012,47 @@ namespace CodexPanel
             if (rec.ReasoningTokens > 0 || rec.OutputTokens > 0) metaParts.Add("推理 " + rec.ReasoningTokens + " / 输出 " + rec.OutputTokens + " tok");
             if (!string.IsNullOrEmpty(rec.PowLabel) && rec.PowLabel != "—") metaParts.Add("PoW " + rec.PowLabel);
             if (rec.LatencyMs > 0) metaParts.Add((rec.LatencyMs / 1000.0).ToString("0.0") + "s");
-            bool richAnimation = (rec.Reply ?? "").IndexOf("<html", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                 (rec.Reply ?? "").IndexOf("<!doctype", StringComparison.OrdinalIgnoreCase) >= 0;
+            string reply = rec.Reply ?? "";
+            bool richAnimation = IsHtmlReply(reply);
             if (richAnimation) metaParts.Add("静态封面 · 点「▶ 播放动画」查看完整动效");
             _lblPreviewMeta.Text = metaParts.Count > 0 ? string.Join(" · ", metaParts.ToArray()) : rec.Email;
 
             _currentPreviewSvg = rec.SvgCode ?? "";
+            _btnCopyResult.Enabled = _currentPreviewSvg.Length > 0 || reply.Length > 0 || rec.Verdict != "idle";
+            _btnPlayAnim.Enabled = _currentPreviewSvg.Length > 0 || richAnimation ||
+                reply.IndexOf("<svg", StringComparison.OrdinalIgnoreCase) >= 0;
+
+            bool pelican = CurrentIntelModeKey() == "pelican";
+            bool wantSvg = pelican && _currentPreviewSvg.Length > 0;
+            var browser = wantSvg ? EnsureSvgBrowser() : null;
+            if (browser != null)
+            {
+                // 封面模式的复制按钮直接使用 SVG，无需构造或保留整个回复的文本副本。
+                _currentPreviewText = "";
+                _txtPreview.Visible = false;
+                if (_txtPreview.TextLength > 0) _txtPreview.Clear();
+                browser.Visible = true;
+                browser.BringToFront();
+                _lastSvgSize = browser.ClientSize;
+                try { browser.DocumentText = BuildSingleSvgHtml(_currentPreviewSvg, Theme.IsLight, browser.ClientSize); } catch { }
+                return;
+            }
+
+            if (_svgBrowser != null && !_svgBrowser.IsDisposed)
+            {
+                if (!pelican) ReleaseSvgBrowser();
+                else _svgBrowser.Visible = false;
+            }
+            _currentPreviewText = BuildPreviewText(rec);
+            _txtPreview.Visible = true;
+            _txtPreview.BringToFront();
+            _txtPreview.Text = !wantSvg && rec.Verdict == "idle"
+                ? ("账号「" + rec.Label + "」待检测。\r\n\r\n勾选目标账号并点击上方「开始测智」后，可在此实时预览鹈鹕 SVG 渲染图、推理 Token 与回复原文。")
+                : _currentPreviewText;
+        }
+
+        internal static string BuildPreviewText(IntelResultRecord rec)
+        {
             var sb = new StringBuilder();
             sb.AppendLine("账号：" + rec.Label + " (" + rec.Email + ")");
             if (!string.IsNullOrEmpty(rec.Model)) sb.AppendLine((rec.TestMode == "fingerprint" ? "指纹判定模型：" : "实际返回模型：") + rec.Model);
@@ -1033,45 +1068,19 @@ namespace CodexPanel
                 sb.AppendLine(rec.TestMode == "fingerprint" ? "──────── 模型指纹报告 ────────" : "──────── 模型回复原文 ────────");
                 sb.AppendLine(rec.Reply);
             }
-            _currentPreviewText = sb.ToString();
-            _btnCopyResult.Enabled = !string.IsNullOrEmpty(_currentPreviewSvg) || !string.IsNullOrEmpty(rec.Reply) || rec.Verdict != "idle";
-            string playProbe = rec.Reply ?? "";
-            _btnPlayAnim.Enabled = !string.IsNullOrEmpty(rec.SvgCode) ||
-                playProbe.IndexOf("<svg", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                playProbe.IndexOf("<html", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                playProbe.IndexOf("<!doctype", StringComparison.OrdinalIgnoreCase) >= 0;
+            return sb.ToString();
+        }
 
-            bool wantSvg = !string.IsNullOrEmpty(_currentPreviewSvg) && CurrentIntelModeKey() == "pelican";
-            if (wantSvg)
-            {
-                var browser = EnsureSvgBrowser();
-                if (browser != null)
-                {
-                    _txtPreview.Visible = false;
-                    browser.Visible = true;
-                    browser.BringToFront();
-                    _lastSvgSize = browser.ClientSize;
-                    try { browser.DocumentText = BuildSingleSvgHtml(_currentPreviewSvg, Theme.IsLight, browser.ClientSize); } catch { }
-                }
-                else
-                {
-                    _txtPreview.Visible = true;
-                    _txtPreview.Text = _currentPreviewText;
-                }
-            }
-            else
-            {
-                if (_svgBrowser != null && !_svgBrowser.IsDisposed)
-                {
-                    if (CurrentIntelModeKey() != "pelican") ReleaseSvgBrowser();
-                    else _svgBrowser.Visible = false;
-                }
-                _txtPreview.Visible = true;
-                _txtPreview.BringToFront();
-                _txtPreview.Text = rec.Verdict == "idle"
-                    ? ("账号「" + rec.Label + "」待检测。\r\n\r\n勾选目标账号并点击上方「开始测智」后，可在此实时预览鹈鹕 SVG 渲染图、推理 Token 与回复原文。")
-                    : _currentPreviewText;
-            }
+        static bool IsHtmlReply(string text)
+        {
+            return text.IndexOf("<html", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                text.IndexOf("<!doctype", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        internal static bool HasAnimationMarkup(string text)
+        {
+            return !string.IsNullOrEmpty(text) &&
+                (text.IndexOf("<svg", StringComparison.OrdinalIgnoreCase) >= 0 || IsHtmlReply(text));
         }
 
         static string SanitizeSvg(string svg)
@@ -1121,12 +1130,6 @@ namespace CodexPanel
                    ".box{position:absolute;left:0;top:0;width:" + boxW + "px;height:" + boxH + "px;padding:6px;box-sizing:border-box;overflow:hidden;}" +
                    "svg{width:100%;height:100%;display:block;}</style></head>" +
                    "<body><div class=\"box\">" + safeSvg + "</div></body></html>";
-        }
-
-        static string HtmlEnc(string s)
-        {
-            if (string.IsNullOrEmpty(s)) return "";
-            return s.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;").Replace("\"", "&quot;");
         }
 
         void SaveIntelHistory()
@@ -1193,13 +1196,7 @@ namespace CodexPanel
 
         static string CompactSvgForHistory(string reply, string svgCode)
         {
-            string rep = reply ?? "";
-            if (string.IsNullOrEmpty(svgCode)) return "";
-            if (rep.IndexOf("<svg", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                rep.IndexOf("<html", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                rep.IndexOf("<!doctype", StringComparison.OrdinalIgnoreCase) >= 0)
-                return "";
-            return svgCode;
+            return string.IsNullOrEmpty(svgCode) || HasAnimationMarkup(reply) ? "" : svgCode;
         }
 
         void OpenHistoryDialog()
@@ -1277,10 +1274,7 @@ namespace CodexPanel
                 MessageBox.Show(this, "当前行没有可播放的结果。", "播放动画", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
-            string probe = (rec.Reply ?? "") + " " + (rec.SvgCode ?? "");
-            if (probe.IndexOf("<svg", StringComparison.OrdinalIgnoreCase) < 0 &&
-                probe.IndexOf("<html", StringComparison.OrdinalIgnoreCase) < 0 &&
-                probe.IndexOf("<!doctype", StringComparison.OrdinalIgnoreCase) < 0)
+            if (!HasAnimationMarkup(rec.Reply) && !HasAnimationMarkup(rec.SvgCode))
             {
                 MessageBox.Show(this, "当前结果没有可渲染的 HTML/SVG 动画。", "播放动画", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;

@@ -42,6 +42,7 @@ namespace CodexPanel
                 case "instances": InstanceSummary(); break;
                 case "quota-sort": QuotaSort(); break;
                 case "gallery-write": GalleryWrite(); break;
+                case "preview": Preview(); break;
                 default: throw new ArgumentException("Unknown test");
             }
         }
@@ -413,6 +414,23 @@ namespace CodexPanel
                 if (i == 0) Check(batch.Results[0].Reply == batches[0].Results[0].Reply, "reply truncated");
             }
             File.Delete(path);
+        }
+
+        static void Preview()
+        {
+            var rec = new IntelResultRecord { Label = "case", Model = "demo", TestMode = "fingerprint",
+                Reply = "first\r\nsecond", Detail = "note", LatencyMs = 250, ReasoningTokens = 10 };
+            string text = AccountOpsDialog.BuildPreviewText(rec);
+            Check(text.Contains("指纹判定模型：demo") && text.Contains("推理(Reasoning) 10") &&
+                text.Contains("明细：note") && text.EndsWith(rec.Reply + Environment.NewLine), "fingerprint preview");
+            rec.TestMode = "custom";
+            rec.Reply = "<HtML>" + new string('a', 65536) + "</html>";
+            text = AccountOpsDialog.BuildPreviewText(rec);
+            Check(text.Contains("实际返回模型：demo") && text.EndsWith(rec.Reply + Environment.NewLine), "full reply fallback");
+            Check(AccountOpsDialog.HasAnimationMarkup(rec.Reply) && AccountOpsDialog.HasAnimationMarkup("x <SvG/>") &&
+                AccountOpsDialog.HasAnimationMarkup("<!DOCTYPE html>"), "supported animation formats");
+            Check(!AccountOpsDialog.HasAnimationMarkup(null) && !AccountOpsDialog.HasAnimationMarkup("text only"),
+                "plain text must remain plain");
         }
 
         static void HelperRoot()
