@@ -9,6 +9,7 @@ if (-not (Test-Path $pkg)) {
 }
 Write-Host "安装 lmfpd 到 $dir ..."
 npm install --prefix $dir lmfpd@latest --no-audit --no-fund
+if ($LASTEXITCODE -ne 0) { throw "安装失败：npm 退出码 $LASTEXITCODE" }
 $js = Join-Path $dir 'node_modules\lmfpd\bin\fpd.js'
 if (-not (Test-Path $js)) { throw "安装失败：找不到 $js" }
 Write-Host "完成：$js"
