@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Web.Script.Serialization;
 
@@ -72,7 +73,10 @@ namespace CodexPanel
             error = "";
             try
             {
-                string path = Path.Combine(Path.GetTempPath(), prefix + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".html");
+                string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CodexPanel", "temp_gallery");
+                Directory.CreateDirectory(dir);
+                CleanupTempFiles(dir);
+                string path = Path.Combine(dir, prefix + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff") + ".html");
                 File.WriteAllText(path, html, new UTF8Encoding(false));
                 string exe = FindChromiumAppExe();
                 if (!string.IsNullOrEmpty(exe))
@@ -93,6 +97,39 @@ namespace CodexPanel
                 return true;
             }
             catch (Exception ex) { error = ex.Message; return false; }
+        }
+
+        static void CleanupTempFiles(string dir)
+        {
+            try
+            {
+                var files = new DirectoryInfo(dir).GetFiles("CodexPanel-intel-*.html")
+                    .OrderByDescending(f => f.LastWriteTimeUtc).ToList();
+                DateTime cutoff = DateTime.UtcNow.AddHours(-24);
+                for (int i = 0; i < files.Count; i++)
+                {
+                    if (i >= 8 || files[i].LastWriteTimeUtc < cutoff)
+                    {
+                        try { files[i].Delete(); } catch { }
+                    }
+                }
+                // 清理旧版本直接写在系统 %TEMP% 下的同名前缀文件（只清超过 24 小时的）。
+                try
+                {
+                    string oldTemp = Path.GetTempPath();
+                    foreach (var f in Directory.GetFiles(oldTemp, "CodexPanel-intel-*.html"))
+                    {
+                        try
+                        {
+                            var fi = new FileInfo(f);
+                            if (fi.LastWriteTimeUtc < cutoff) fi.Delete();
+                        }
+                        catch { }
+                    }
+                }
+                catch { }
+            }
+            catch { }
         }
     }
 }
