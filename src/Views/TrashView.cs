@@ -354,22 +354,34 @@ namespace CodexPanel
                     "彻底销毁选中的 " + sel.Count + " 项记录？\n\n此操作将永久删除磁盘上的凭据副本，无法再还原！",
                     "确认彻底删除", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
                 return;
-            int n = 0;
-            foreach (var it in sel) if (_svc.PurgeTrashItem(it.Id)) n++;
-            _notifyGlobalRefresh();
-            _toast("已彻底删除 " + n + " 项", Theme.Amber);
+            PurgeConfirmed(sel);
         }
 
         void EmptyAll()
         {
             if (_allItems.Count == 0) { _toast("回收站已经是空的", Theme.Sky); return; }
+            var confirmed = _allItems.ToList();
             if (MessageBox.Show(FindForm(),
-                    "确定要清空回收站中的全部 " + _allItems.Count + " 项记录？\n\n清空后将永久删除，无法恢复！",
+                    "确定要清空回收站中的全部 " + confirmed.Count + " 项记录？\n\n清空后将永久删除，无法恢复！",
                     "确认清空回收站", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
                 return;
-            int n = _svc.EmptyTrash();
+            PurgeConfirmed(confirmed);
+        }
+
+        void PurgeConfirmed(List<TrashItem> confirmed)
+        {
+            int n;
+            try { n = _svc.PurgeTrashItems(confirmed.Select(item => item.Id)); }
+            catch (Exception)
+            {
+                _notifyGlobalRefresh();
+                _toast("回收站清单读写失败，部分文件可能已删除。请检查目录权限或占用后重试", Theme.Red);
+                return;
+            }
             _notifyGlobalRefresh();
-            _toast("已清空回收站（销毁 " + n + " 项）", Theme.Amber);
+            _toast(n == confirmed.Count ? ("已彻底删除 " + n + " 项")
+                : ("已删除 " + n + " / " + confirmed.Count + " 项，请检查剩余文件是否被占用或清单是否有效"),
+                n == confirmed.Count ? Theme.Amber : Theme.Red);
         }
     }
 }

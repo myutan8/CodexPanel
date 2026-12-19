@@ -32,6 +32,7 @@ namespace CodexPanel
                 case "helper-root": HelperRoot(); break;
                 case "atomic": AtomicFailure(); break;
                 case "trash-write": TrashWriteFailure(); break;
+                case "trash-purge": TrashPurgeFailure(); break;
                 default: throw new ArgumentException("Unknown test");
             }
         }
@@ -128,6 +129,36 @@ namespace CodexPanel
             }
             Check(saveFailed && accounts.Count == 1 && svc.LoadLoginAccounts().Count == 1,
                   "failed source update changed the login list");
+        }
+
+        static void TrashPurgeFailure()
+        {
+            var svc = new CodexService();
+            var first = new LoginAccount { Email = "one@example.invalid" };
+            var second = new LoginAccount { Email = "two@example.invalid" };
+            Check(svc.MoveLoginAccountToTrash(first), "setup one");
+            var entry = svc.LoadTrashItems()[0];
+            Check(svc.MoveLoginAccountToTrash(second), "setup two");
+            string payload = Path.Combine(svc.TrashDir, entry.PayloadFile);
+            using (File.Open(payload, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                Check(svc.PurgeTrashItems(new[] { entry.Id }) == 0, "locked payload counted as purged");
+                Check(svc.PurgeTrashItems(svc.LoadTrashItems().ConvertAll(x => x.Id)) == 1, "partial purge miscounted");
+                Check(svc.LoadTrashItems().Count == 1 && svc.IsAccountFrozen(first.Email, ""),
+                      "locked payload lost its index or freeze");
+                Check(!svc.IsAccountFrozen(second.Email, ""), "deleted entry still frozen");
+            }
+            Check(svc.PurgeTrashItems(new[] { entry.Id }) == 1, "retry after unlock failed");
+            Check(!File.Exists(payload) && svc.LoadTrashItems().Count == 0, "purge left a payload");
+
+            File.WriteAllText(Path.Combine(svc.TrashDir, "other.json"), "keep");
+            const string mismatched = "[{\"id\":\"case\",\"payload_file\":\"other.json\"}]";
+            File.WriteAllText(svc.TrashManifestPath, mismatched);
+            string msg;
+            Check(!svc.RestoreTrashItem("case", out msg), "mismatched payload restored");
+            Check(svc.PurgeTrashItems(new[] { "case" }) == 0, "mismatched payload purged");
+            Check(File.ReadAllText(svc.TrashManifestPath) == mismatched &&
+                  File.Exists(Path.Combine(svc.TrashDir, "other.json")), "unrelated file changed");
         }
 
         static void HelperRoot()

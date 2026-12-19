@@ -3247,6 +3247,18 @@ namespace CodexPanel
             return accounts.RemoveAll(moved.Contains);
         }
 
+        string TrashPayloadPath(Dictionary<string, object> entry)
+        {
+            string id = Str(entry, "id");
+            string file = Str(entry, "payload_file");
+            if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(file) ||
+                file.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+                !string.Equals(file, id + ".json", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(file, "manifest.json", StringComparison.OrdinalIgnoreCase))
+                return null;
+            return Path.Combine(TrashDir, file);
+        }
+
         public bool RestoreTrashItem(string id, out string message)
         {
             var items = ReadTrashManifestRaw();
@@ -3257,7 +3269,8 @@ namespace CodexPanel
             string kind = Str(found, "kind") ?? "snapshot";
             string foundEmail = Str(found, "email") ?? "";
             string foundAccountId = Str(found, "account_id") ?? "";
-            string payloadPath = Path.Combine(TrashDir, Str(found, "payload_file") ?? "");
+            string payloadPath = TrashPayloadPath(found);
+            if (payloadPath == null) { message = "回收站文件名无效，已取消还原"; return false; }
             if (!File.Exists(payloadPath)) { message = "备份凭据文件已丢失"; return false; }
 
             try
@@ -3266,6 +3279,8 @@ namespace CodexPanel
                 {
                     EnsureDirs();
                     string origLabel = Str(found, "label") ?? "restored";
+                    if (string.IsNullOrWhiteSpace(origLabel) || origLabel.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                    { message = "回收站标签无效，已取消还原"; return false; }
                     string destLabel = File.Exists(Path.Combine(AccDir, origLabel + ".json")) ? UniqueLabel(origLabel) : origLabel;
                     AtomicCopy(payloadPath, Path.Combine(AccDir, destLabel + ".json"));
 
@@ -3318,32 +3333,27 @@ namespace CodexPanel
             catch (Exception ex) { message = "还原失败：" + ex.Message; return false; }
         }
 
-        public bool PurgeTrashItem(string id)
+        public int PurgeTrashItems(IEnumerable<string> confirmedIds)
         {
-            var items = ReadTrashManifestRaw();
-            Dictionary<string, object> found = null;
-            foreach (var d in items) { if (Str(d, "id") == id) { found = d; break; } }
-            if (found == null) return false;
-            string payloadPath = Path.Combine(TrashDir, Str(found, "payload_file") ?? "");
-            try { if (File.Exists(payloadPath)) File.Delete(payloadPath); } catch { }
-            items.Remove(found);
-            WriteTrashManifestRaw(items);
-            try { RemoveFrozenIdentity(Str(found, "email") ?? "", Str(found, "account_id") ?? ""); } catch { }
-            return true;
-        }
-
-        public int EmptyTrash()
-        {
-            var items = ReadTrashManifestRaw();
-            int n = items.Count;
-            foreach (var d in items)
+            var selected = new HashSet<string>(confirmedIds, StringComparer.Ordinal);
+            var items = ReadStoredList(TrashManifestPath, "items");
+            var removed = new List<Dictionary<string, object>>();
+            foreach (var item in items)
             {
-                string p = Path.Combine(TrashDir, Str(d, "payload_file") ?? "");
-                try { if (File.Exists(p)) File.Delete(p); } catch { }
-                try { RemoveFrozenIdentity(Str(d, "email") ?? "", Str(d, "account_id") ?? ""); } catch { }
+                if (!selected.Remove(Str(item, "id"))) continue;
+                string path = TrashPayloadPath(item);
+                if (path == null) continue;
+                // File.Delete 允许清理文件已缺失的旧记录。占用或权限错误必须保留索引和静置状态。
+                try { File.Delete(path); }
+                catch (IOException) { continue; }
+                catch (UnauthorizedAccessException) { continue; }
+                removed.Add(item);
             }
-            WriteTrashManifestRaw(new List<Dictionary<string, object>>());
-            return n;
+            if (removed.Count == 0) return 0;
+            WriteTrashManifestRaw(items.Except(removed).ToList());
+            foreach (var item in removed)
+                RemoveFrozenIdentity(Str(item, "email") ?? "", Str(item, "account_id") ?? "");
+            return removed.Count;
         }
 
         // ────────────────────────────── 快速尾部额度扫描（纯本地、不联网） ──────────────────────────────
