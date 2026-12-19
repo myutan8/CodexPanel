@@ -1018,6 +1018,9 @@ namespace CodexPanel
             if (rec.ReasoningTokens > 0 || rec.OutputTokens > 0) metaParts.Add("推理 " + rec.ReasoningTokens + " / 输出 " + rec.OutputTokens + " tok");
             if (!string.IsNullOrEmpty(rec.PowLabel) && rec.PowLabel != "—") metaParts.Add("PoW " + rec.PowLabel);
             if (rec.LatencyMs > 0) metaParts.Add((rec.LatencyMs / 1000.0).ToString("0.0") + "s");
+            bool richAnimation = (rec.Reply ?? "").IndexOf("<html", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                 (rec.Reply ?? "").IndexOf("<!doctype", StringComparison.OrdinalIgnoreCase) >= 0;
+            if (richAnimation) metaParts.Add("静态封面 · 点「▶ 播放动画」查看完整动效");
             _lblPreviewMeta.Text = metaParts.Count > 0 ? string.Join(" · ", metaParts.ToArray()) : rec.Email;
 
             _currentPreviewSvg = rec.SvgCode ?? "";
@@ -1166,7 +1169,7 @@ namespace CodexPanel
                     Model = rec.Model ?? "",
                     ModelsPreview = rec.ModelsPreview ?? "",
                     Reply = rec.Reply ?? "",
-                    SvgCode = rec.SvgCode ?? "",
+                    SvgCode = CompactSvgForHistory(rec.Reply, rec.SvgCode),
                     SvgElements = rec.SvgElements,
                     SvgGradeLabel = rec.SvgGradeLabel ?? "",
                     InputTokens = rec.InputTokens,
@@ -1180,7 +1183,20 @@ namespace CodexPanel
                 batch.Results.Add(hr);
             }
             if (!anyFinished || batch.Results.Count == 0) return;
-            if (IntelHistoryStore.SaveBatch(_svc, batch)) _runHistorySaved = true;
+            _runHistorySaved = true;
+            // 大回复序列化/落盘放到后台线程，避免测试结束时阻塞 UI；Store 内部有跨线程写锁。
+            ThreadPool.QueueUserWorkItem(delegate { try { IntelHistoryStore.SaveBatch(_svc, batch); } catch { } });
+        }
+
+        static string CompactSvgForHistory(string reply, string svgCode)
+        {
+            string rep = reply ?? "";
+            if (string.IsNullOrEmpty(svgCode)) return "";
+            if (rep.IndexOf("<svg", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                rep.IndexOf("<html", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                rep.IndexOf("<!doctype", StringComparison.OrdinalIgnoreCase) >= 0)
+                return "";
+            return svgCode;
         }
 
         void OpenHistoryDialog()
@@ -1229,7 +1245,7 @@ namespace CodexPanel
                     Model = rec.Model ?? "",
                     ModelsPreview = rec.ModelsPreview ?? "",
                     Reply = rec.Reply ?? "",
-                    SvgCode = rec.SvgCode ?? "",
+                    SvgCode = CompactSvgForHistory(rec.Reply, rec.SvgCode),
                     SvgElements = rec.SvgElements,
                     SvgGradeLabel = rec.SvgGradeLabel ?? "",
                     InputTokens = rec.InputTokens,
